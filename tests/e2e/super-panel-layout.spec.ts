@@ -142,7 +142,12 @@ test('folder transfers keep disabled members and group identities through reload
       name: 'Alpha',
       items: [shortcut('One'), muted, shortcut('Two')]
     }
-    const beta = { id: 'fixture-B', isFolder: true, name: 'Beta', items: [shortcut('Three')] }
+    const beta = {
+      id: 'fixture-B',
+      isFolder: true,
+      name: 'Beta',
+      items: [shortcut('Three'), shortcut('Four')]
+    }
     await host.evaluate(async (plugin) => {
       const api = (window as any).ztools
       const installed = (await api.dbGet('plugins')) ?? []
@@ -224,30 +229,45 @@ test('folder transfers keep disabled members and group identities through reload
     await expect(dest).toHaveAttribute('data-drop', 'merge')
     await panel.mouse.up()
     await dest.click()
-    await expect(popup.locator('.grid-name')).toHaveText(['Three', 'Two'])
+    await expect(popup.locator('.grid-name')).toHaveText(['Three', 'Four', 'Two'])
     await leave('Two')
     await panel.keyboard.press('Escape')
     await panel.mouse.up()
     await dest.click()
-    await expect(popup.locator('.grid-name')).toHaveText(['Three', 'Two'])
+    await expect(popup.locator('.grid-name')).toHaveText(['Three', 'Four', 'Two'])
     await leave('Two')
     const bounds = (await grid.boundingBox())!
     await panel.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height - 15)
     await expect(dest).toHaveAttribute('data-drop', 'after')
     await panel.mouse.up()
     await expect(grid.locator('.grid-name')).toHaveText(['Alpha', 'Beta', 'Two'])
+    // Removing a second member leaves one real shortcut and releases it immediately.
+    await dest.click()
+    await leave('Four')
+    const tail = tile(grid, 'Two')
+    await panel.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height - 15)
+    await expect(tail).toHaveAttribute('data-drop', 'after')
+    await panel.mouse.up()
+    await expect(grid.locator('.grid-name')).toHaveText(['Alpha', 'Three', 'Two', 'Four'])
     // Reload through IPC and re-enable the same plugin in the isolated database.
     await disable(false)
     await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
-    await expect(grid.locator('.grid-name')).toHaveText(['Alpha', 'Hidden top', 'Beta', 'Two'])
+    await expect(grid.locator('.grid-name')).toHaveText([
+      'Alpha',
+      'Hidden top',
+      'Three',
+      'Two',
+      'Four'
+    ])
     await tile(grid, 'Alpha').click()
     await expect(popup.locator('.grid-name')).toHaveText(['Muted', 'One'])
     const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
     expect(saved).toEqual([
       { ...alpha, items: [muted, shortcut('One')] },
       hiddenRoot,
-      beta,
-      shortcut('Two')
+      shortcut('Three'),
+      shortcut('Two'),
+      shortcut('Four')
     ])
     expect(
       await application.evaluate(({ BrowserWindow }) =>
@@ -318,6 +338,83 @@ test('panel saves only size, follows each summon point and stays hidden in backg
         .locator('.header-actions')
         .evaluate((node) => getComputedStyle(node).getPropertyValue('-webkit-app-region'))
     ).toBe('no-drag')
+
+    // Load a legacy singleton and enough tiles to measure wrapping in both grids.
+    await host.evaluate(async () => {
+      const api = (window as any).ztools
+      const items = Array.from({ length: 21 }, (_, i) => ({
+        name: 'Entry ' + i,
+        path: 'fixture/' + i,
+        type: 'app'
+      }))
+      await api.dbPut('super-panel-pinned', [
+        { id: 'single', name: 'Legacy', isFolder: true, items: [items[0]] },
+        { id: 'many', name: 'Many', isFolder: true, items },
+        ...items.slice(1)
+      ])
+    })
+    await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    const rootGrid = panel.locator('.pinned-grid')
+    const folderGrid = panel.locator('.folder-popup-grid')
+    await expect(rootGrid.locator('.grid-name').first()).toHaveText('Entry 0')
+    expect(
+      await host.evaluate(
+        async () => (await (window as any).ztools.dbGet('super-panel-pinned'))[0].name
+      )
+    ).toBe('Entry 0')
+    /**
+     * Measure rendered tracks and the first shortcut at the current native window size.
+     * @param grid Root or folder grid locator.
+     * @returns Column count, tile and icon sizes in logical pixels.
+     */
+    async function metrics(grid: typeof rootGrid) {
+      return grid.evaluate((el) => {
+        const tile = el.querySelector('.grid-item') as HTMLElement
+        const icon = tile.firstElementChild as HTMLElement
+        return [
+          getComputedStyle(el).gridTemplateColumns.split(/\s+/).length,
+          tile.offsetWidth,
+          tile.offsetHeight,
+          icon.offsetWidth,
+          icon.offsetHeight
+        ]
+      })
+    }
+    const narrow = await metrics(rootGrid)
+    expect(narrow).toEqual([3, 70, 88, 36, 36])
+    await rootGrid.locator('[data-folder]').click()
+    await expect.poll(() => metrics(folderGrid)).toEqual(narrow)
+    await application.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find((w) =>
+        w.webContents.getURL().includes('super-panel.html')
+      )!
+      win.setContentSize(540, 420)
+    })
+    await expect.poll(() => metrics(rootGrid)).toEqual([7, ...narrow.slice(1)])
+    await expect.poll(() => metrics(folderGrid)).toEqual([7, ...narrow.slice(1)])
+    await panel.locator('.super-panel').press('ArrowDown')
+    await expect(folderGrid.locator('.selected .grid-name')).toHaveText('Entry 7')
+    await panel.locator('.super-panel').press('Escape')
+    await expect(folderGrid).toHaveCount(0)
+    await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    await expect(rootGrid.locator('.selected .grid-name')).toHaveText('Entry 0')
+    await panel.locator('.super-panel').press('ArrowDown')
+    await expect(rootGrid.locator('.selected .grid-name')).toHaveText('Entry 6')
+    // Intercept the native menu in the hidden test host and choose a real partner entry.
+    await application.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('show-context-menu')
+      ipcMain.handle('show-context-menu', (event, menu) => {
+        const create = menu
+          .find((item: { id: string }) => item.id === 'add-folder-group')
+          ?.submenu.find((item: { label: string }) => item.label === '新建文件夹')
+        const partner = create?.submenu.find((item: { label: string }) => item.label === 'Entry 2')
+        if (!partner) throw new Error('Second member missing from the new-folder menu')
+        event.sender.send('context-menu-command', partner.id)
+      })
+    })
+    await rootGrid.locator('.grid-item').first().click({ button: 'right' })
+    await expect(folderGrid.locator('.grid-name')).toHaveText(['Entry 0', 'Entry 2'])
+    await expect(panel.locator('.folder-rename-input')).toBeAttached()
 
     // Emulate the native event rather than relying on setBounds, which intentionally does not save.
     await application.evaluate(({ BrowserWindow }) => {

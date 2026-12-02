@@ -1,3 +1,4 @@
+import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import { BrowserWindow, ipcMain, screen } from 'electron'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
 import { is } from '@electron-toolkit/utils'
@@ -698,10 +699,13 @@ export class SuperPanelManager {
         pinnedCommands = []
       }
 
+      const layout = normalizePanelFolders(pinnedCommands)
+      if (layout !== pinnedCommands) databaseAPI.dbPut('super-panel-pinned', layout)
+
       // 发送固定列表到超级面板窗口
       this.sendToSuperPanel('super-panel-data', {
         type: 'pinned',
-        commands: pinnedCommands,
+        commands: layout,
         disabledPluginPaths: [...pluginsAPI.getDisabledPluginSet()],
         windowInfo: this.currentWindowInfo
       })
@@ -841,7 +845,7 @@ export class SuperPanelManager {
     // 更新超级面板固定列表顺序
     this.handleIPC('super-panel:update-pinned-order', (_event, commands: any[]) => {
       try {
-        databaseAPI.dbPut('super-panel-pinned', commands)
+        databaseAPI.dbPut('super-panel-pinned', normalizePanelFolders(commands))
         this.mainWindow?.webContents.send('super-panel-pinned-changed')
         return { success: true }
       } catch (error) {

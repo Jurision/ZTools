@@ -270,7 +270,9 @@
             @click.capture="dragGrid?.guardClick($event)"
           >
             <div
-              v-for="cmd in currentFolder.items.filter(isVisible)"
+              v-for="(cmd, index) in currentFolder.items.filter(isVisible)"
+              :class="{ selected: index === folderSelection }"
+              @mouseenter="!isDragging && (folderSelection = index)"
               :key="getItemKey(cmd)"
               :data-item-key="getItemKey(cmd)"
               class="grid-item"
@@ -405,6 +407,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { normalizePanelFolders } from '../../../shared/superPanelFolders'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
 
@@ -541,6 +544,7 @@ const windowMatchBlink = ref(false)
 const showFolderPopup = ref(false)
 const currentFolder = ref<FolderItem | null>(null)
 const currentFolderIndex = ref(-1)
+const folderSelection = ref(0)
 const isRenamingFolder = ref(false)
 const folderNameInput = ref('')
 const folderNameInputRef = ref<HTMLInputElement | null>(null)
@@ -653,9 +657,25 @@ const clipboardDescription = computed(() => {
   return ''
 })
 
-// 保存固定列表
+/**
+ * Release single members locally before saving and repair popup/selection references.
+ * @returns Promise resolved once the main process has received the layout.
+ */
 async function savePinnedCommands(): Promise<void> {
   try {
+    const original = pinnedCommands.value
+    const normalized = normalizePanelFolders(original)
+    if (normalized !== original) {
+      const previous = visiblePinned.value[selectedIndex.value]
+      const selected =
+        previous && isFolder(previous) && previous.items.length === 1 ? previous.items[0] : previous
+      pinnedCommands.value = normalized
+      selectedIndex.value = Math.max(0, visiblePinned.value.indexOf(selected))
+      if (currentFolder.value) {
+        currentFolderIndex.value = normalized.indexOf(currentFolder.value)
+        if (currentFolderIndex.value < 0) closeFolderPopup()
+      }
+    }
     const plainCommands = JSON.parse(JSON.stringify(pinnedCommands.value))
     await window.ztools.updateSuperPanelPinnedOrder(plainCommands)
   } catch (error) {
@@ -725,7 +745,10 @@ function dropPinnedItem(
   } else {
     targets.splice(at + (action === 'after' ? 1 : 0), 0, source)
   }
-  if (!inside) selectedIndex.value = visiblePinned.value.indexOf(selected)
+  if (!inside)
+    selectedIndex.value = visiblePinned.value.findIndex(
+      (item) => getItemKey(item) === getItemKey(selected)
+    )
   void savePinnedCommands()
 }
 
@@ -815,13 +838,21 @@ async function handleContextMenu(cmd: GridItem): Promise<void> {
       label: f.name
     }))
 
-    addToFolderMenu.push({ id: `new-folder-with:${itemIndex}`, label: '新建文件夹' })
+    const partners = pinnedCommands.value.flatMap((item, idx) =>
+      item !== cmd && !isFolder(item) && isVisible(item)
+        ? [{ id: 'new-folder-with:' + itemIndex + ':' + idx, label: item.name }]
+        : []
+    )
 
     const menuItems = [
       {
         id: 'add-folder-group',
         label: '添加到文件夹',
-        submenu: addToFolderMenu
+        enabled: addToFolderMenu.length > 0 || partners.length > 0,
+        submenu: [
+          ...addToFolderMenu,
+          { label: '新建文件夹', enabled: partners.length > 0, submenu: partners }
+        ]
       },
       {
         id: `unpin:${JSON.stringify({ path: cmd.path, featureCode: cmd.featureCode })}`,
@@ -840,6 +871,7 @@ async function handleContextMenu(cmd: GridItem): Promise<void> {
  */
 function openFolderPopup(folder: FolderItem): void {
   currentFolder.value = folder
+  folderSelection.value = 0
   currentFolderIndex.value = pinnedCommands.value.indexOf(folder)
   showFolderPopup.value = true
   isRenamingFolder.value = false
@@ -1242,7 +1274,11 @@ async function launch(cmd: CommandItem): Promise<void> {
   }
 }
 
-// 键盘导航
+/**
+ * Navigate the active search list or rendered grid with its current number of columns.
+ * @param event Keyboard input from the super panel.
+ * @returns No value.
+ */
 function handleKeydown(event: KeyboardEvent): void {
   if (showWindowMatch.value) {
     const itemCount = getWindowMatchItemCount()
@@ -1272,45 +1308,51 @@ function handleKeydown(event: KeyboardEvent): void {
     return
   }
 
-  const list = getCurrentList()
-  if (list.length === 0) return
+  if (isRenamingFolder.value || event.target instanceof HTMLInputElement) return
+  const opened = currentFolder.value
+  const list = opened ? opened.items.filter(isVisible) : getCurrentList()
+  if (!list.length && event.key !== 'Escape') return
 
   if (mode.value === 'pinned') {
-    // 宫格模式：3 列布局，支持上下左右
-    const cols = 3
+    // Read the rendered tracks so keyboard movement follows native window resizing.
+    const grid = document.querySelector(opened ? '.folder-popup-grid' : '.pinned-grid')
+    const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(/\s+/).length : 1
+    const selection = opened ? folderSelection : selectedIndex
+    selection.value = Math.max(0, Math.min(selection.value, list.length - 1))
     switch (event.key) {
       case 'ArrowUp':
         event.preventDefault()
-        if (selectedIndex.value >= cols) {
-          selectedIndex.value -= cols
+        if (selection.value >= cols) {
+          selection.value -= cols
         }
         break
       case 'ArrowDown':
         event.preventDefault()
-        if (selectedIndex.value + cols < list.length) {
-          selectedIndex.value += cols
+        if (selection.value + cols < list.length) {
+          selection.value += cols
         }
         break
       case 'ArrowLeft':
         event.preventDefault()
-        if (selectedIndex.value > 0) {
-          selectedIndex.value--
+        if (selection.value > 0) {
+          selection.value--
         }
         break
       case 'ArrowRight':
         event.preventDefault()
-        if (selectedIndex.value < list.length - 1) {
-          selectedIndex.value++
+        if (selection.value < list.length - 1) {
+          selection.value++
         }
         break
       case 'Enter':
         event.preventDefault()
         {
-          const item = list[selectedIndex.value]
+          const item = list[selection.value]
           if (item && isFolder(item)) {
             openFolderPopup(item)
           } else if (item) {
-            launch(item as CommandItem)
+            if (opened) launchFromFolder(item as CommandItem)
+            else launch(item as CommandItem)
           }
         }
         break
@@ -1359,9 +1401,15 @@ function handleKeydown(event: KeyboardEvent): void {
   scrollToSelected()
 }
 
-// 滚动到选中项
+/**
+ * Keep the selected shortcut visible in its active scroll container.
+ * @returns No value.
+ */
 function scrollToSelected(): void {
-  const container = document.querySelector('.search-list') || document.querySelector('.pinned-grid')
+  const container =
+    document.querySelector('.folder-popup-grid') ||
+    document.querySelector('.search-list') ||
+    document.querySelector('.pinned-grid')
   if (!container) return
 
   const selectedEl = container.querySelector('.selected') as HTMLElement
@@ -1582,20 +1630,14 @@ onMounted(() => {
         }
       }
     } else if (command.startsWith('new-folder-with:')) {
-      const itemIdx = parseInt(command.replace('new-folder-with:', ''))
-      if (itemIdx >= 0 && itemIdx < pinnedCommands.value.length) {
-        const item = pinnedCommands.value[itemIdx] as CommandItem
-        if (!isFolder(item)) {
-          const folder: FolderItem = {
-            isFolder: true,
-            id: generateFolderId(),
-            name: '新文件夹',
-            items: [item]
-          }
-          pinnedCommands.value.splice(itemIdx, 1, folder)
-          savePinnedCommands()
-          // 自动触发展开改名
-          openFolderPopup(folder)
+      const [, first, second] = command.split(':')
+      const a = pinnedCommands.value[Number(first)]
+      const b = pinnedCommands.value[Number(second)]
+      if (a && b && a !== b && !isFolder(a) && !isFolder(b) && isVisible(a) && isVisible(b)) {
+        dropPinnedItem(getItemKey(b), getItemKey(a), 'merge')
+        const group = visiblePinned.value[selectedIndex.value]
+        if (group && isFolder(group)) {
+          openFolderPopup(group)
           nextTick(() => startRenameFolder())
         }
       }
@@ -1730,9 +1772,12 @@ onUnmounted(() => {
 }
 
 /* ========== 宫格模式 ========== */
-.pinned-grid {
+.pinned-grid,
+.folder-popup-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fill, 70px);
+  grid-auto-rows: 88px;
+  justify-content: space-evenly;
   align-content: start;
   gap: 2px;
   padding: 8px;
@@ -1750,8 +1795,10 @@ onUnmounted(() => {
   cursor: pointer;
   transition: background-color 0.15s;
   overflow: hidden;
-  min-height: 80px;
-  height: fit-content;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
 }
 
 .grid-item:hover,
@@ -2223,16 +2270,6 @@ onUnmounted(() => {
   outline: none;
   flex: 1;
   max-width: 160px;
-}
-
-.folder-popup-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 2px;
-  padding: 8px;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
 }
 
 /* 文件夹弹窗共用 slide-up 过渡动画 */

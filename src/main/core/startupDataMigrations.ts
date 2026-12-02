@@ -1,3 +1,4 @@
+import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import databaseAPI from '../api/shared/database.js'
 import { isDevelopmentPluginName, toDevPluginName } from '../../shared/pluginRuntimeNamespace.js'
 import { isBundledInternalPlugin } from './internalPlugins.js'
@@ -265,32 +266,13 @@ function filterLegacyWebSearchCommandList(items: any[]): { items: any[]; changed
 }
 
 /**
- * Remove obsolete commands while retaining named folders, including empty ones.
+ * Remove obsolete commands and normalize groups by actual member count.
  * @param items Stored pinned items.
  * @returns Updated items and whether a match was removed.
  */
 function filterLegacyWebSearchSuperPanelPinned(items: any[]): { items: any[]; changed: boolean } {
-  let changed = false
-  const nextItems: any[] = []
-
-  for (const item of items) {
-    if (isLegacyWebSearchCommand(item)) {
-      changed = true
-      continue
-    }
-
-    if (item?.isFolder && Array.isArray(item.items)) {
-      const filtered = filterLegacyWebSearchSuperPanelPinned(item.items)
-      if (filtered.changed) changed = true
-
-      nextItems.push(filtered.changed ? { ...item, items: filtered.items } : item)
-      continue
-    }
-
-    nextItems.push(item)
-  }
-
-  return { items: nextItems, changed }
+  const next = normalizePanelFolders(items, isLegacyWebSearchCommand)
+  return { items: next, changed: next !== items }
 }
 
 /**
