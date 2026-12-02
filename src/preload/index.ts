@@ -566,6 +566,7 @@ const api = {
     ipcRenderer.invoke('super-panel:update-pinned-order', commands),
   unpinSuperPanelCommand: (path: string, featureCode?: string) =>
     ipcRenderer.invoke('super-panel:unpin-command', path, featureCode),
+  pickSuperPanelAsset: (kind: string) => ipcRenderer.invoke('super-panel:pick-asset', kind),
   pinToSuperPanel: (command: any) => ipcRenderer.invoke('super-panel:pin-command', command),
   getSuperPanelPinned: () => ipcRenderer.invoke('super-panel:get-pinned'),
   onSuperPanelLaunch: (

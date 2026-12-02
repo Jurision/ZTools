@@ -432,6 +432,7 @@ declare global {
         path: string,
         featureCode?: string
       ) => Promise<{ success: boolean; error?: string }>
+      pickSuperPanelAsset: (kind: string) => Promise<{ value?: string; error?: string }>
       pinToSuperPanel: (command: any) => Promise<{ success: boolean; error?: string }>
       getSuperPanelPinned: () => Promise<any[]>
       onSuperPanelLaunch: (

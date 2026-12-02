@@ -1,7 +1,13 @@
+import {
+  pickPanelAsset,
+  preparePanelShortcut,
+  applyPanelShortcut,
+  type PanelDraft
+} from './superPanelShortcuts'
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import { BrowserWindow, ipcMain, screen, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { makePanelWebsite, parsePanelWebsite } from '../../shared/superPanelWebsite'
+import { parsePanelWebsite } from '../../shared/superPanelWebsite'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
 import { is } from '@electron-toolkit/utils'
 import {
@@ -64,6 +70,7 @@ interface SuperPanelConfig {
 export class SuperPanelManager {
   private disposed = false
   private readonly ipcCleanups: Array<() => void> = []
+  private pickingPanelAsset = false
   private superPanelWindow: BrowserWindow | null = null
   private mainWindow: BrowserWindow | null = null
   private pluginManager: PluginManager | null = null
@@ -518,7 +525,7 @@ export class SuperPanelManager {
 
     // 失去焦点时关闭
     win.on('blur', () => {
-      this.hideWindow()
+      if (!this.pickingPanelAsset) this.hideWindow()
     })
 
     // 窗口关闭时清理引用
@@ -771,6 +778,12 @@ export class SuperPanelManager {
     // 超级面板启动指令 → 转发给主渲染进程处理
     this.handleIPC('super-panel:launch', async (_event, command: any) => {
       try {
+        if (command.type === 'panel-file' || command.type === 'panel-folder') {
+          const error = await shell.openPath(command.path)
+          if (error) return { success: false, error: '无法打开，请检查目标是否存在' }
+          this.hideWindow()
+          return { success: true }
+        }
         // Only hand validated web addresses to the default browser.
         if (command.type === 'panel-website') {
           const url = parsePanelWebsite(command.path)
@@ -911,40 +924,46 @@ export class SuperPanelManager {
       }
     })
 
-    // 固定命令到超级面板
-    this.handleIPC('super-panel:pin-command', (_event, command: any) => {
+    this.handleIPC('super-panel:pick-asset', async (event, kind: string) => {
+      const owner = this.superPanelWindow
+      if (
+        !owner ||
+        owner.isDestroyed() ||
+        owner.webContents !== event.sender ||
+        this.pickingPanelAsset
+      )
+        return { error: '当前无法选择文件' }
+      // A native picker takes focus from its parent for the lifetime of the dialog.
+      this.pickingPanelAsset = true
       try {
+        return { value: await pickPanelAsset(owner, kind) }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : '选择失败' }
+      } finally {
+        this.pickingPanelAsset = false
+      }
+    })
+
+    // 固定命令到超级面板
+    this.handleIPC('super-panel:pin-command', async (_event, command: any) => {
+      try {
+        if (command.panelEditor || command.type === 'panel-website') {
+          const draft: PanelDraft = command.panelEditor ? command : { ...command, kind: 'website' }
+          const created = draft.original ? undefined : await preparePanelShortcut(draft)
+          // Read after async filesystem access so simultaneous updates see the latest layout.
+          const layout = databaseAPI.dbGet('super-panel-pinned') ?? []
+          const next = applyPanelShortcut(layout, draft, created)
+          const saved = databaseAPI.dbPut('super-panel-pinned', normalizePanelFolders(next))
+          if (!saved?.ok) return { success: false, error: '保存失败，请重试' }
+          this.loadPinnedCommands(draft.folderId)
+          this.mainWindow?.webContents.send('super-panel-pinned-changed')
+          return { success: true }
+        }
         let pinnedCommands = databaseAPI.dbGet('super-panel-pinned')
         if (!Array.isArray(pinnedCommands)) {
           pinnedCommands = []
         }
 
-        if (command.type === 'panel-website') {
-          const url = parsePanelWebsite(command.path)
-          if (!url) return { success: false, error: '请输入有效的网页地址' }
-          // Resolve the group against the current database, not a stale renderer snapshot.
-          const folder =
-            command.folderId &&
-            pinnedCommands.find((item: any) => item?.isFolder && item.id === command.folderId)
-          if (command.folderId && !Array.isArray(folder?.items))
-            return { success: false, error: '分组已变更，请重新打开面板' }
-          const exists = pinnedCommands.some((item: any) =>
-            (item?.isFolder ? item.items : [item])?.some(
-              (entry: any) => entry?.type === 'panel-website' && entry.path === url.href
-            )
-          )
-          if (exists) return { success: false, error: '这个网页已在超级面板中' }
-          const target = folder ? folder.items : pinnedCommands
-          target.push(makePanelWebsite(url, command.name))
-          const saved = databaseAPI.dbPut(
-            'super-panel-pinned',
-            normalizePanelFolders(pinnedCommands)
-          )
-          if (!saved?.ok) return { success: false, error: '保存失败，请重试' }
-          this.loadPinnedCommands(folder?.id)
-          this.mainWindow?.webContents.send('super-panel-pinned-changed')
-          return { success: true }
-        }
         // 检查是否已存在（避免重复添加）
         const exists = pinnedCommands.some((cmd: any) => {
           if (command.featureCode) {

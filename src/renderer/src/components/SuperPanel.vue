@@ -17,10 +17,10 @@
           <button
             type="button"
             class="header-menu-btn add-website-btn"
-            title="添加网页"
-            aria-label="添加网页"
+            title="添加快捷方式"
+            aria-label="添加快捷方式"
             @keydown.enter.stop
-            @click="openWebsiteForm"
+            @click="openShortcutForm()"
           >
             ＋
           </button>
@@ -96,14 +96,16 @@
             <div class="folder-icon">
               <template v-for="(child, i) in folderPreview(cmd)" :key="i">
                 <img
-                  v-if="child?.icon && !iconErrors.has(getItemKey(child))"
-                  :src="child.icon"
+                  v-if="
+                    child && (child.panelIcon || child.icon) && !iconErrors.has(getItemKey(child))
+                  "
+                  :src="child.panelIcon || child.icon"
                   class="folder-thumb"
                   draggable="false"
                   @error="iconErrors.add(getItemKey(child))"
                 />
                 <div v-else-if="child" class="folder-thumb-placeholder">
-                  {{ child.name.charAt(0).toUpperCase() }}
+                  {{ (child.panelName || child.name).charAt(0).toUpperCase() }}
                 </div>
                 <div v-else class="folder-thumb-empty" />
               </template>
@@ -113,16 +115,16 @@
           <!-- 普通指令图标 -->
           <template v-else>
             <img
-              v-if="cmd.icon && !iconErrors.has(getItemKey(cmd))"
-              :src="cmd.icon"
+              v-if="(cmd.panelIcon || cmd.icon) && !iconErrors.has(getItemKey(cmd))"
+              :src="cmd.panelIcon || cmd.icon"
               class="grid-icon"
               draggable="false"
               @error="iconErrors.add(getItemKey(cmd))"
             />
             <div v-else class="grid-icon-placeholder">
-              {{ cmd.name.charAt(0).toUpperCase() }}
+              {{ (cmd.panelName || cmd.name).charAt(0).toUpperCase() }}
             </div>
-            <span class="grid-name">{{ cmd.name }}</span>
+            <span class="grid-name">{{ cmd.panelName || cmd.name }}</span>
           </template>
         </div>
       </SuperPanelDragGrid>
@@ -155,10 +157,10 @@
           <button
             type="button"
             class="header-menu-btn add-website-btn"
-            title="添加网页"
-            aria-label="添加网页"
+            title="添加快捷方式"
+            aria-label="添加快捷方式"
             @keydown.enter.stop
-            @click="openWebsiteForm"
+            @click="openShortcutForm()"
           >
             ＋
           </button>
@@ -276,10 +278,10 @@
             <button
               type="button"
               class="header-menu-btn add-website-btn"
-              title="添加网页"
-              aria-label="添加网页"
+              title="添加快捷方式"
+              aria-label="添加快捷方式"
               @keydown.enter.stop
-              @click="openWebsiteForm"
+              @click="openShortcutForm()"
             >
               ＋
             </button>
@@ -313,52 +315,23 @@
               "
             >
               <img
-                v-if="cmd.icon && !iconErrors.has(getItemKey(cmd))"
-                :src="cmd.icon"
+                v-if="(cmd.panelIcon || cmd.icon) && !iconErrors.has(getItemKey(cmd))"
+                :src="cmd.panelIcon || cmd.icon"
                 class="grid-icon"
                 draggable="false"
                 @error="iconErrors.add(getItemKey(cmd))"
               />
               <div v-else class="grid-icon-placeholder">
-                {{ cmd.name.charAt(0).toUpperCase() }}
+                {{ (cmd.panelName || cmd.name).charAt(0).toUpperCase() }}
               </div>
-              <span class="grid-name">{{ cmd.name }}</span>
+              <span class="grid-name">{{ cmd.panelName || cmd.name }}</span>
             </div>
           </div>
         </div>
       </div>
     </Transition>
 
-    <dialog
-      ref="websiteDialog"
-      class="website-dialog"
-      aria-labelledby="website-heading"
-      @keydown.stop
-    >
-      <form @submit.prevent="saveWebsite" novalidate>
-        <strong id="website-heading">添加网页</strong>
-        <label
-          >网址<input
-            ref="websiteInput"
-            v-model="websiteAddress"
-            placeholder="example.com"
-            autocomplete="off"
-            spellcheck="false"
-            @input="websiteError = ''"
-        /></label>
-        <label
-          >名称（可选）<input
-            v-model="websiteName"
-            maxlength="100"
-            :placeholder="websiteHost || '默认使用域名'"
-        /></label>
-        <span v-if="websiteError" role="alert">{{ websiteError }}</span>
-        <div class="website-actions">
-          <button type="button" @click="websiteDialog?.close()">取消</button
-          ><button type="submit" :disabled="savingWebsite">保存</button>
-        </div>
-      </form>
-    </dialog>
+    <SuperPanelShortcutEditor ref="shortcutEditor" />
     <div v-if="websiteLaunchError" class="website-launch-error" role="alert">
       {{ websiteLaunchError }}
     </div>
@@ -471,12 +444,14 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { parsePanelWebsite } from '../../../shared/superPanelWebsite'
+import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
 import { normalizePanelFolders } from '../../../shared/superPanelFolders'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
 
 interface CommandItem {
+  panelName?: string
+  panelIcon?: string
   name: string
   path: string
   icon?: string
@@ -583,55 +558,20 @@ function folderPreview(folder: FolderItem): (CommandItem | undefined)[] {
 const searchResults = ref<CommandItem[]>([])
 const selectedIndex = ref(0)
 const iconErrors = ref<Set<string>>(new Set())
-const websiteDialog = ref<HTMLDialogElement | null>(null)
-const websiteInput = ref<HTMLInputElement | null>(null)
-const websiteAddress = ref('')
-const websiteName = ref('')
-const websiteError = ref('')
+const shortcutEditor = ref<InstanceType<typeof SuperPanelShortcutEditor> | null>(null)
 const websiteLaunchError = ref('')
-const savingWebsite = ref(false)
-const websiteHost = computed(() => parsePanelWebsite(websiteAddress.value)?.hostname)
-
+let menuShortcut: CommandItem | null = null
 /**
- * Open a local form, prefilled only when selected text is a website address.
+ * Open an editor for the selected command or the current drop destination.
+ * @param item Optional command to customize.
  * @returns No value.
  */
-function openWebsiteForm(): void {
-  const selected = currentClipboardContent.value?.text
-  websiteAddress.value = selected && parsePanelWebsite(selected) ? selected.trim() : ''
-  websiteName.value = ''
-  websiteError.value = ''
-  websiteLaunchError.value = ''
-  websiteDialog.value?.showModal()
-  websiteInput.value?.focus()
-}
-
-/**
- * Pin the entered URL to the current group or the root and surface save failures inline.
- * @returns Promise resolved after the persistence result is handled.
- */
-async function saveWebsite(): Promise<void> {
-  if (savingWebsite.value) return
-  if (!parsePanelWebsite(websiteAddress.value)) {
-    websiteError.value = '请输入有效的网页地址'
-    websiteInput.value?.focus()
-    return
-  }
-  savingWebsite.value = true
-  try {
-    const result = await window.ztools.pinToSuperPanel({
-      type: 'panel-website',
-      path: websiteAddress.value,
-      name: websiteName.value,
-      folderId: currentFolder.value?.id
-    })
-    if (result.success) websiteDialog.value?.close()
-    else websiteError.value = result.error || '保存失败，请重试'
-  } catch {
-    websiteError.value = '保存失败，请重试'
-  } finally {
-    savingWebsite.value = false
-  }
+function openShortcutForm(item?: CommandItem): void {
+  shortcutEditor.value?.open(
+    currentClipboardContent.value?.text ?? '',
+    currentFolder.value?.id,
+    item
+  )
 }
 // 保存当前的剪贴板内容（由搜索结果携带）
 const currentClipboardContent = ref<ClipboardContent | null>(null)
@@ -929,7 +869,11 @@ function deleteFolder(folderIndex: number): void {
   savePinnedCommands()
 }
 
-// 右键菜单
+/**
+ * Offer layout and display actions for the clicked item.
+ * @param cmd Pinned item under the pointer.
+ * @returns Completion of the native menu request.
+ */
 async function handleContextMenu(cmd: GridItem): Promise<void> {
   if (isFolder(cmd)) {
     const folderIndex = pinnedCommands.value.indexOf(cmd)
@@ -940,6 +884,7 @@ async function handleContextMenu(cmd: GridItem): Promise<void> {
     ]
     await window.ztools.showContextMenu(menuItems)
   } else {
+    menuShortcut = cmd
     const itemIndex = pinnedCommands.value.indexOf(cmd)
 
     // 查找当前可用的文件夹列表
@@ -955,11 +900,12 @@ async function handleContextMenu(cmd: GridItem): Promise<void> {
 
     const partners = pinnedCommands.value.flatMap((item, idx) =>
       item !== cmd && !isFolder(item) && isVisible(item)
-        ? [{ id: 'new-folder-with:' + itemIndex + ':' + idx, label: item.name }]
+        ? [{ id: 'new-folder-with:' + itemIndex + ':' + idx, label: item.panelName || item.name }]
         : []
     )
 
     const menuItems = [
+      { id: 'edit-panel-shortcut', label: '编辑快捷方式' },
       {
         id: 'add-folder-group',
         label: '添加到文件夹',
@@ -1029,12 +975,16 @@ function cancelRenameFolder(): void {
   isRenamingFolder.value = false
 }
 
-// ========== 文件夹弹窗内右键菜单 ==========
-async function handleFolderItemContextMenu(
-  _cmd: CommandItem,
-  indexInFolder: number
-): Promise<void> {
+/**
+ * Provide edit, move and unpin actions within the open group.
+ * @param cmd Selected shortcut.
+ * @param indexInFolder Position including hidden members.
+ * @returns Completion of the native menu request.
+ */
+async function handleFolderItemContextMenu(cmd: CommandItem, indexInFolder: number): Promise<void> {
+  menuShortcut = cmd
   const menuItems = [
+    { id: 'edit-panel-shortcut', label: '编辑快捷方式' },
     {
       id: `move-out:${currentFolderIndex.value}:${indexInFolder}`,
       label: '移出文件夹'
@@ -1378,10 +1328,10 @@ function getCurrentList(): (GridItem | CommandItem)[] {
  */
 async function launch(cmd: CommandItem): Promise<void> {
   try {
-    if (cmd.type === 'panel-website') {
+    if (['panel-website', 'panel-file', 'panel-folder'].includes(cmd.type || '')) {
       websiteLaunchError.value = ''
       const result = await window.ztools.superPanelLaunch({ type: cmd.type, path: cmd.path })
-      if (!result.success) websiteLaunchError.value = result.error || '无法打开网页'
+      if (!result.success) websiteLaunchError.value = result.error || '无法打开快捷方式'
       return
     }
     console.log('启动指令:', cmd, '剪贴板内容:', currentClipboardContent.value?.type)
@@ -1560,7 +1510,8 @@ onMounted(() => {
   // 监听超级面板数据（从主进程发送）
   window.ztools.onSuperPanelData((data) => {
     dragGrid.value?.cancel()
-    websiteDialog.value?.close()
+    shortcutEditor.value?.close()
+    iconErrors.value.clear()
     websiteLaunchError.value = ''
     closeFolderPopup()
     console.log(
@@ -1713,6 +1664,10 @@ onMounted(() => {
   cleanupContextMenuListener?.()
   cleanupContextMenuListener = window.ztools.onContextMenuCommand(async (command: string) => {
     console.log('[SuperPanel] 收到右键菜单命令:', command)
+    if (command === 'edit-panel-shortcut' && menuShortcut) {
+      openShortcutForm(menuShortcut)
+      return
+    }
     if (command.startsWith('unpin:')) {
       const jsonStr = command.replace('unpin:', '')
       try {
@@ -1792,7 +1747,7 @@ onMounted(() => {
  */
 function handleFocusOut(): void {
   // 重命名文件夹时不抢焦点，否则 input 无法输入
-  if (isRenamingFolder.value || websiteDialog.value?.open) return
+  if (isRenamingFolder.value || shortcutEditor.value?.isOpen()) return
   const panel = document.querySelector('.super-panel') as HTMLElement
   if (panel) {
     panel.focus()
@@ -1867,65 +1822,6 @@ onUnmounted(() => {
 .folder-popup-header .add-website-btn {
   margin-left: auto;
 }
-.website-dialog {
-  box-sizing: border-box;
-  width: min(320px, calc(100% - 16px));
-  max-height: calc(100% - 12px);
-  overflow: auto;
-  color: var(--text-color);
-  background: #fafafa;
-  border: 1px solid var(--divider-color);
-  border-radius: 12px;
-  padding: 12px;
-}
-@media (prefers-color-scheme: dark) {
-  .website-dialog {
-    background: #303133;
-  }
-}
-.website-dialog::backdrop {
-  background: rgb(0 0 0 / 20%);
-}
-.website-dialog form,
-.website-dialog label {
-  display: grid;
-  gap: 4px;
-  font-size: 12px;
-}
-.website-dialog form {
-  gap: 9px;
-}
-.website-dialog strong {
-  font-size: 14px;
-}
-.website-dialog input,
-.website-actions button {
-  box-sizing: border-box;
-  background: transparent;
-  color: inherit;
-  border-radius: 5px;
-  border: 1px solid var(--divider-color);
-  font: inherit;
-  padding: 4px 7px;
-  min-width: 0;
-}
-.website-dialog input {
-  width: 100%;
-  user-select: text;
-}
-.website-actions {
-  display: flex;
-  gap: 6px;
-  justify-content: flex-end;
-}
-.website-actions button {
-  cursor: pointer;
-}
-.website-actions button[type='submit'] {
-  background: var(--primary-color);
-  color: white;
-}
-.website-dialog [role='alert'],
 .website-launch-error {
   color: var(--text-color);
   font-size: 12px;
