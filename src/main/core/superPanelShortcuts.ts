@@ -1,5 +1,5 @@
-import { app, nativeImage, dialog, type BrowserWindow } from 'electron'
-import { stat } from 'node:fs/promises'
+import { dialog, type BrowserWindow } from 'electron'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { makePanelWebsite, parsePanelWebsite } from '../../shared/superPanelWebsite'
 
@@ -28,10 +28,10 @@ export interface PanelDraft {
 }
 
 /**
- * Pick a path using a window-owned dialog, or embed a small persistent copy of an icon.
+ * Pick a path or read the selected artwork itself for decoding by Chromium.
  * @param owner Active super panel.
  * @param kind Which target or artwork to pick.
- * @returns Selected path or PNG data, or an empty string on cancellation.
+ * @returns Selected path or encoded image source, or an empty string on cancellation.
  * @throws Error for unsupported inputs or undecodable artwork.
  */
 export async function pickPanelAsset(owner: BrowserWindow, kind: string): Promise<string> {
@@ -49,14 +49,18 @@ export async function pickPanelAsset(owner: BrowserWindow, kind: string): Promis
   const file = filePaths[0]
   if (canceled || !file) return ''
   if (kind !== 'icon') return file
-  // Store a small local PNG so moving the original artwork cannot break the shortcut.
+  // getFileIcon returns the Windows file association thumbnail, not the picture inside an ICO.
+  const mime: Record<string, string> = {
+    '.ico': 'image/x-icon',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg'
+  }
+  const type = mime[path.extname(file).toLowerCase()]
+  if (!type) throw new Error('请选择 PNG、JPG 或 ICO 图片')
   if ((await stat(file)).size > 16 * 1024 * 1024) throw new Error('请选择小于 16 MB 的图片')
-  const image = /\.ico$/i.test(file)
-    ? await app.getFileIcon(file, { size: 'large' })
-    : nativeImage.createFromPath(file)
-  if (image.isEmpty()) throw new Error('无法读取图片，请选择 PNG、JPG 或 ICO')
-  const { width, height } = image.getSize()
-  return image.resize(width >= height ? { width: 96 } : { height: 96 }).toDataURL()
+  const bytes = await readFile(file)
+  return 'data:' + type + ';base64,' + bytes.toString('base64')
 }
 
 /**

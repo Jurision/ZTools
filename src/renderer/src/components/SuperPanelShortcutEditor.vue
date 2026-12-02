@@ -52,13 +52,13 @@
       <label>名称（可选）<input v-model="name" maxlength="100" :placeholder="defaultName" /></label>
       <div class="icon-row">
         <img v-if="previewIcon" :src="previewIcon" alt="" />
-        <button type="button" @click="browse('icon')">选择图标</button>
+        <button type="button" :disabled="pickingIcon" @click="browse('icon')">选择图标</button>
         <button v-if="icon" type="button" @click="icon = ''">恢复默认</button>
       </div>
       <span v-if="error" role="alert">{{ error }}</span>
       <div class="actions">
         <button type="button" @click="close">取消</button
-        ><button type="submit" :disabled="busy">保存</button>
+        ><button type="submit" :disabled="busy || pickingIcon">保存</button>
       </div>
     </form>
   </dialog>
@@ -93,6 +93,7 @@ const target = ref(''),
   icon = ref(''),
   query = ref(''),
   error = ref('')
+const pickingIcon = ref(false)
 const busy = ref(false),
   loadingApps = ref(false)
 const apps = ref<AppChoice[]>([]),
@@ -142,6 +143,7 @@ function open(selection: string, destination?: string, entry?: Editable): void {
   query.value = ''
   error.value = ''
   busy.value = false
+  pickingIcon.value = false
   dialog.value?.showModal()
   void nextTick(() => addressInput.value?.focus())
 }
@@ -202,26 +204,59 @@ function chooseApp(item: AppChoice): void {
   error.value = ''
 }
 /**
+ * Decode the actual image file (including PNG- and bitmap-backed ICOs) before replacing a shortcut.
+ * @param source Selected local image encoded by the picker.
+ * @returns A self-contained PNG limited to 96 logical pixels per side.
+ * @throws If the source is invalid or has no visible pixels.
+ */
+async function decodeShortcutIcon(source: string): Promise<string> {
+  const image = new Image()
+  image.src = source
+  try {
+    await image.decode()
+  } catch {
+    throw new Error('无法读取这张图片，请选择有效的 PNG、JPG 或 ICO')
+  }
+  const scale = Math.min(1, 96 / Math.max(image.naturalWidth, image.naturalHeight))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('无法生成图标预览')
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+  // Keep the previous choice when a damaged or entirely transparent image would erase it.
+  const rgba = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+  if (!rgba.some((v, i) => i % 4 === 3 && v > 0)) throw new Error('这张图片完全透明，请换一张')
+  return canvas.toDataURL('image/png')
+}
+/**
  * Apply a native picker result only to the editor that requested it.
  * @param choice Asset being selected.
  * @returns Completion of the selection.
  */
 async function browse(choice: 'file' | 'folder' | 'app' | 'icon'): Promise<void> {
+  if (pickingIcon.value) return
   const session = generation
+  if (choice === 'icon') pickingIcon.value = true
   try {
     const result = await window.ztools.pickSuperPanelAsset(choice)
     if (session !== generation || !dialog.value?.open) return
     if (result.error) error.value = result.error
     if (!result.value) return
     error.value = ''
-    if (choice === 'icon') icon.value = result.value
-    else {
+    if (choice === 'icon') {
+      const png = await decodeShortcutIcon(result.value)
+      if (session === generation && dialog.value?.open) icon.value = png
+    } else {
       target.value = result.value
       appChoice.value = null
       query.value = ''
     }
-  } catch {
-    if (session === generation) error.value = '无法打开选择窗口'
+  } catch (cause) {
+    if (session === generation)
+      error.value = cause instanceof Error ? cause.message : '无法打开选择窗口'
+  } finally {
+    if (session === generation && choice === 'icon') pickingIcon.value = false
   }
 }
 /**
@@ -229,7 +264,7 @@ async function browse(choice: 'file' | 'folder' | 'app' | 'icon'): Promise<void>
  * @returns Completion of the database update.
  */
 async function save(): Promise<void> {
-  if (busy.value) return
+  if (busy.value || pickingIcon.value) return
   if (!original.value && kind.value === 'website' && !url.value) {
     error.value = '请输入有效的网页地址'
     addressInput.value?.focus()

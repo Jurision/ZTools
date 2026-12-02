@@ -1,4 +1,10 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import {
+  expect,
+  test,
+  _electron as electron,
+  type ElectronApplication,
+  type Locator
+} from '@playwright/test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -592,12 +598,56 @@ test('panel saves only size, follows each summon point and stays hidden in backg
   }
 })
 
+/**
+ * Read the center pixel Chromium actually drew, not just the img source attribute.
+ * @param image Shortcut image in the editor, grid or folder.
+ * @returns RGBA channels after decoding the current image.
+ */
+async function renderedIconColor(image: Locator): Promise<number[]> {
+  return image.evaluate(async (node: HTMLImageElement) => {
+    await node.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(
+      node,
+      Math.floor(node.naturalWidth / 2),
+      Math.floor(node.naturalHeight / 2),
+      1,
+      1,
+      0,
+      0,
+      1,
+      1
+    )
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data)
+  })
+}
+
+/**
+ * Wrap a PNG or a 32-bit Windows bitmap in a single-frame ICO directory.
+ * @param frame Actual image payload.
+ * @param size Square image side in pixels.
+ * @returns ICO file bytes.
+ */
+function iconFile(frame: Buffer, size: number): Buffer {
+  const header = Buffer.alloc(22)
+  header.writeUInt16LE(1, 2)
+  header.writeUInt16LE(1, 4)
+  header[6] = header[7] = size
+  header.writeUInt16LE(1, 10)
+  header.writeUInt16LE(32, 12)
+  header.writeUInt32LE(frame.length, 14)
+  header.writeUInt32LE(header.length, 18)
+  return Buffer.concat([header, frame])
+}
+
 test('edits panel presentation and adds files, directories and installed apps', async () => {
   test.setTimeout(150_000)
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-editor-'))
   const folder = path.join(dataRoot, '资料 测试'),
     file = path.join(folder, '试用.txt'),
-    art = path.join(dataRoot, '图标.png')
+    art = path.join(dataRoot, '自选图标.ico')
   await fs.mkdir(folder)
   await fs.writeFile(file, 'fixture')
   const legacy = path.join(dataRoot, 'legacy')
@@ -618,13 +668,28 @@ test('edits panel presentation and adds files, directories and installed apps', 
   try {
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
-    const png = await app.evaluate(({ nativeImage }) =>
-      nativeImage
-        .createFromBitmap(Buffer.alloc(16, 255), { width: 2, height: 2 })
-        .toPNG()
-        .toString('base64')
-    )
-    await fs.writeFile(art, Buffer.from(png, 'base64'))
+    const testColors = await app.evaluate(({ nativeImage }) => {
+      const image = nativeImage.createFromBitmap(Buffer.from([33, 66, 210, 255]), {
+        width: 1,
+        height: 1
+      })
+      return {
+        png: image.toPNG().toString('base64'),
+        jpeg: image.toJPEG(98).toString('base64'),
+        transparent: nativeImage
+          .createFromBitmap(Buffer.alloc(4), { width: 1, height: 1 })
+          .toPNG()
+          .toString('base64')
+      }
+    })
+    const png = Buffer.from(testColors.png, 'base64')
+    await fs.writeFile(art, iconFile(png, 1))
+    const transparent = path.join(dataRoot, '透明.png'),
+      jpg = path.join(dataRoot, '照片.jpg'),
+      colorPng = path.join(dataRoot, '原图.png')
+    await fs.writeFile(transparent, Buffer.from(testColors.transparent, 'base64'))
+    await fs.writeFile(jpg, Buffer.from(testColors.jpeg, 'base64'))
+    await fs.writeFile(colorPng, png)
     await host.evaluate(async () =>
       (window as any).ztools.dbPut('super-panel-pinned', [
         {
@@ -659,6 +724,13 @@ test('edits panel presentation and adds files, directories and installed apps', 
           opens.push(target)
           return ''
         }
+        const iconFiles = [
+          fixtures.art,
+          fixtures.art,
+          fixtures.transparent,
+          fixtures.jpg,
+          fixtures.colorPng
+        ]
         dialog.showOpenDialog = (async (owner: any, opts: any) => {
           if (
             owner !==
@@ -668,14 +740,14 @@ test('edits panel presentation and adds files, directories and installed apps', 
           )
             throw new Error('Expected a panel-owned picker')
           const chosen = opts.filters?.[0]?.extensions.includes('png')
-            ? fixtures.art
+            ? iconFiles.shift()!
             : opts.properties.includes('openDirectory')
               ? fixtures.folder
               : fixtures.file
           return { canceled: false, filePaths: [chosen] }
         }) as typeof dialog.showOpenDialog
       },
-      { art, folder, file }
+      { art, folder, file, transparent, jpg, colorPng }
     )
     await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
     const root = page.locator('.pinned-grid'),
@@ -691,19 +763,57 @@ test('edits panel presentation and adds files, directories and installed apps', 
     await root.locator('.grid-item').filter({ hasText: '试用.txt' }).click({ button: 'right' })
     await editor.getByLabel('名称').fill('常用文档')
     await editor.getByRole('button', { name: '选择图标' }).click()
+    const preview = editor.locator('.icon-row img')
+    await expect(preview).toHaveAttribute('src', /^data:image\/png/)
+    await expect.poll(() => renderedIconColor(preview)).toEqual([210, 66, 33, 255])
+    // Replace the file at the same path with a classic ICO containing a distinct green DIB.
+    const dib = Buffer.alloc(48)
+    dib.writeUInt32LE(40)
+    dib.writeInt32LE(1, 4)
+    dib.writeInt32LE(2, 8)
+    dib.writeUInt16LE(1, 12)
+    dib.writeUInt16LE(32, 14)
+    dib.set([35, 172, 64, 255], 40)
+    await fs.writeFile(art, iconFile(dib, 1))
+    await editor.getByRole('button', { name: '选择图标' }).click()
+    await expect.poll(() => renderedIconColor(preview)).toEqual([64, 172, 35, 255])
+    await editor.getByRole('button', { name: '选择图标' }).click()
+    await expect(editor.getByRole('alert')).toContainText('完全透明')
+    await expect.poll(() => renderedIconColor(preview)).toEqual([64, 172, 35, 255])
     await expect(editor.locator('.icon-row img')).toHaveAttribute('src', /^data:image\/png/)
     await save.click()
     await fs.unlink(art)
     await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
     const tile = root.locator('.grid-item').filter({ hasText: '常用文档' })
     await expect(tile.locator('img')).toHaveAttribute('src', /^data:image\/png/)
+    await expect.poll(() => renderedIconColor(tile.locator('img'))).toEqual([64, 172, 35, 255])
     await tile.click()
     await root.locator('[data-folder]').click()
     const group = page.locator('.folder-popup-grid')
     await group.locator('.grid-item').filter({ hasText: '原指令' }).click({ button: 'right' })
     await editor.getByLabel('名称').fill('常用计算')
+    await editor.getByRole('button', { name: '选择图标' }).click()
+    // JPEG may round the source color by a few levels. Check the actual tint and opacity.
+    await expect
+      .poll(async () => {
+        const [r, g, b, a] = await renderedIconColor(preview)
+        return Math.abs(r - 210) < 5 && Math.abs(g - 66) < 5 && Math.abs(b - 33) < 5 && a === 255
+      })
+      .toBe(true)
+    await editor.getByRole('button', { name: '选择图标' }).click()
+    await expect.poll(() => renderedIconColor(preview)).toEqual([210, 66, 33, 255])
     await save.click()
     await expect(group.getByText('常用计算')).toBeVisible()
+    await expect
+      .poll(() =>
+        renderedIconColor(
+          group.locator('.grid-item').filter({ hasText: '常用计算' }).locator('img')
+        )
+      )
+      .toEqual([210, 66, 33, 255])
+    await expect
+      .poll(() => renderedIconColor(root.locator('.folder-thumb').first()))
+      .toEqual([210, 66, 33, 255])
     await page.locator('.folder-popup-header').getByRole('button', { name: '添加快捷方式' }).click()
     await editor.getByLabel('类型').selectOption('folder')
     await editor.getByRole('button', { name: '浏览…' }).click()
