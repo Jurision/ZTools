@@ -5,6 +5,108 @@ import path from 'node:path'
 
 const projectRoot = path.resolve(__dirname, '../..')
 
+test('pinned grid distinguishes icon grouping from gap sorting and cancellation', async () => {
+  test.setTimeout(90_000)
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-panel-drag-'))
+  const legacyRoot = path.join(dataRoot, 'legacy')
+  await fs.mkdir(legacyRoot)
+  const app = await electron.launch({
+    args: [projectRoot],
+    cwd: projectRoot,
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((entry): entry is [string, string] => Boolean(entry[1]))
+      ),
+      ZTOOLS_E2E: '1',
+      ZTOOLS_BACKGROUND_TEST: '1',
+      ZTOOLS_DATA_ROOT: dataRoot,
+      ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot
+    }
+  })
+  try {
+    const host = await app.firstWindow()
+    await expect(host.locator('.search-input')).toBeAttached()
+    await preparePanel(app)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const page = app.windows().find((p) => p !== host)!
+    await expect(page.locator('.super-panel')).toBeAttached()
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()
+        .find((w) => w.webContents.getURL().includes('super-panel.html'))!
+        .webContents.setBackgroundThrottling(false)
+    })
+    const fixtures = ['Chat', 'Mail', 'Quotes', 'Music', 'Calendar'].map((name, i) => ({
+      name,
+      path: 'C:\\fixture\\' + name + (i === 2 ? '' : '.exe'),
+      type: i === 2 ? 'folder' : 'app'
+    }))
+    await page.evaluate(async (items) => {
+      await (window as any).ztools.updateSuperPanelPinnedOrder(items)
+      await (window as any).ztools.superPanelShowPinned()
+    }, fixtures)
+    const grid = page.locator('.pinned-grid')
+    const names = grid.locator('.grid-name')
+    const tile = (name: string) =>
+      grid.locator('.grid-item').filter({ has: page.getByText(name, { exact: true }) })
+    /**
+     * Drive Chromium mouse input inside the hidden panel, using its actual tile geometry.
+     * @param from Source tile title.
+     * @param to Destination tile title.
+     * @param edge Use the tile's left border for insertion.
+     * @returns Destination tile for checking its preview.
+     */
+    async function drag(from: string, to: string, edge = false) {
+      const src = (await tile(from).locator(':scope > :first-child').boundingBox())!
+      const dst = (await tile(to).locator(':scope > :first-child').boundingBox())!
+      const bounds = (await tile(to).boundingBox())!
+      await page.mouse.move(src.x + src.width / 2, src.y + src.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(edge ? bounds.x - 0.5 : dst.x + dst.width / 2, dst.y + dst.height / 2, {
+        steps: 6
+      })
+      return tile(to)
+    }
+    await expect(names).toHaveText(fixtures.map((i) => i.name))
+    await expect(await drag('Chat', 'Mail')).toHaveAttribute('data-drop', 'merge')
+    await page.mouse.up()
+    await expect(names).toHaveText(['新文件夹', 'Quotes', 'Music', 'Calendar'])
+    await expect(await drag('Quotes', '新文件夹')).toHaveAttribute('data-drop', 'merge')
+    await page.mouse.up()
+    await expect(names).toHaveText(['新文件夹', 'Music', 'Calendar'])
+    await expect(await drag('Calendar', 'Music', true)).toHaveAttribute('data-drop', 'before')
+    await page.mouse.up()
+    await expect(names).toHaveText(['新文件夹', 'Calendar', 'Music'])
+    const cancelTarget = await drag('Calendar', 'Music')
+    await expect(cancelTarget).toHaveAttribute('data-drop', 'merge')
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(names).toHaveText(['新文件夹', 'Calendar', 'Music'])
+    // Crossing a ready merge then releasing outside must also leave both entries alone.
+    await expect(await drag('Music', 'Calendar')).toHaveAttribute('data-drop', 'merge')
+    await page.mouse.move(2, 2)
+    await page.mouse.up()
+    await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    await expect(names).toHaveText(['新文件夹', 'Calendar', 'Music'])
+    await tile('新文件夹').click()
+    await expect(page.locator('.folder-popup-grid .grid-name')).toHaveText([
+      'Mail',
+      'Chat',
+      'Quotes'
+    ])
+    const stored = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
+    expect(stored[0].items).toEqual([fixtures[1], fixtures[0], fixtures[2]])
+    expect(stored.slice(1)).toEqual([fixtures[4], fixtures[3]])
+    expect(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().some((w) => w.isVisible())
+      )
+    ).toBe(false)
+  } finally {
+    await app.close()
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
 /**
  * Create or reposition the actual panel through the background-only main-process test entry.
  * @param application Isolated source Electron instance.

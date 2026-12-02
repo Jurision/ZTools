@@ -59,69 +59,62 @@
         </div>
       </div>
 
-      <!-- 固定列表：使用 Draggable 组件 -->
-      <Draggable
+      <SuperPanelDragGrid
         v-if="pinnedCommands.length > 0"
-        v-model="pinnedCommands"
+        ref="dragGrid"
         class="pinned-grid"
-        :item-key="(item: any) => getItemKey(item)"
-        :animation="200"
-        :move="onDragMove"
-        :swap-threshold="0.65"
-        :inverted-swap-threshold="0.65"
-        ghost-class="ghost"
-        chosen-class="chosen"
-        @start="onDragStart"
-        @end="onDragEnd"
+        @dragging="isDragging = $event"
+        @drop-item="dropPinnedItem"
       >
-        <template #item="{ element: cmd, index }">
-          <div
-            class="grid-item"
-            :data-item-key="getItemKey(cmd)"
-            :class="{
-              selected: index === selectedIndex
-            }"
-            style="cursor: move"
-            @click="isFolder(cmd) ? openFolderPopup(cmd, index) : launch(cmd)"
-            @mouseenter="!isDragging && (selectedIndex = index)"
-            @contextmenu.prevent="handleContextMenu(cmd)"
-          >
-            <!-- 文件夹图标：2x2 宫格 -->
-            <template v-if="isFolder(cmd)">
-              <div class="folder-icon">
-                <template v-for="i in 4" :key="i">
-                  <img
-                    v-if="cmd.items[i - 1]?.icon && !iconErrors.has(getItemKey(cmd.items[i - 1]))"
-                    :src="cmd.items[i - 1].icon"
-                    class="folder-thumb"
-                    draggable="false"
-                    @error="iconErrors.add(getItemKey(cmd.items[i - 1]))"
-                  />
-                  <div v-else-if="cmd.items[i - 1]" class="folder-thumb-placeholder">
-                    {{ cmd.items[i - 1].name.charAt(0).toUpperCase() }}
-                  </div>
-                  <div v-else class="folder-thumb-empty" />
-                </template>
-              </div>
-              <span class="grid-name">{{ cmd.name }}</span>
-            </template>
-            <!-- 普通指令图标 -->
-            <template v-else>
-              <img
-                v-if="cmd.icon && !iconErrors.has(getItemKey(cmd))"
-                :src="cmd.icon"
-                class="grid-icon"
-                draggable="false"
-                @error="iconErrors.add(getItemKey(cmd))"
-              />
-              <div v-else class="grid-icon-placeholder">
-                {{ cmd.name.charAt(0).toUpperCase() }}
-              </div>
-              <span class="grid-name">{{ cmd.name }}</span>
-            </template>
-          </div>
-        </template>
-      </Draggable>
+        <div
+          v-for="(cmd, index) in pinnedCommands"
+          :key="getItemKey(cmd)"
+          class="grid-item"
+          :data-folder="isFolder(cmd) ? '' : undefined"
+          :data-item-key="getItemKey(cmd)"
+          :class="{
+            selected: index === selectedIndex
+          }"
+          style="cursor: move"
+          @click="isFolder(cmd) ? openFolderPopup(cmd, index) : launch(cmd)"
+          @mouseenter="!isDragging && (selectedIndex = index)"
+          @contextmenu.prevent="handleContextMenu(cmd)"
+        >
+          <!-- 文件夹图标：2x2 宫格 -->
+          <template v-if="isFolder(cmd)">
+            <div class="folder-icon">
+              <template v-for="i in 4" :key="i">
+                <img
+                  v-if="cmd.items[i - 1]?.icon && !iconErrors.has(getItemKey(cmd.items[i - 1]))"
+                  :src="cmd.items[i - 1].icon"
+                  class="folder-thumb"
+                  draggable="false"
+                  @error="iconErrors.add(getItemKey(cmd.items[i - 1]))"
+                />
+                <div v-else-if="cmd.items[i - 1]" class="folder-thumb-placeholder">
+                  {{ cmd.items[i - 1].name.charAt(0).toUpperCase() }}
+                </div>
+                <div v-else class="folder-thumb-empty" />
+              </template>
+            </div>
+            <span class="grid-name">{{ cmd.name }}</span>
+          </template>
+          <!-- 普通指令图标 -->
+          <template v-else>
+            <img
+              v-if="cmd.icon && !iconErrors.has(getItemKey(cmd))"
+              :src="cmd.icon"
+              class="grid-icon"
+              draggable="false"
+              @error="iconErrors.add(getItemKey(cmd))"
+            />
+            <div v-else class="grid-icon-placeholder">
+              {{ cmd.name.charAt(0).toUpperCase() }}
+            </div>
+            <span class="grid-name">{{ cmd.name }}</span>
+          </template>
+        </div>
+      </SuperPanelDragGrid>
       <!-- 空状态 -->
       <div v-if="pinnedCommands.length === 0" class="empty-state">
         <span class="empty-text">暂无固定项目</span>
@@ -414,6 +407,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import Draggable from 'vuedraggable'
+import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
 
 interface CommandItem {
@@ -533,9 +527,7 @@ const folderNameInputRef = ref<HTMLInputElement | null>(null)
 
 // 拖拽排序相关状态
 const isDragging = ref(false)
-const dragItemKey = ref('') // 被拖拽项的 key（身份标识）
-const dragSnapshot = ref<GridItem[]>([])
-const dragItemIsFolder = ref(false) // 被拖拽项是否是文件夹
+const dragGrid = ref<InstanceType<typeof SuperPanelDragGrid>>()
 
 // 同步翻译
 function syncTranslationForClipboardContent(content: ClipboardContent | null): void {
@@ -651,14 +643,48 @@ async function savePinnedCommands(): Promise<void> {
   }
 }
 
-// 拖动排序结束后保存顺序
-async function onDragEnd(): Promise<void> {
-  isDragging.value = false
-  dragItemKey.value = ''
-  dragItemIsFolder.value = false
-  dragSnapshot.value = []
-
-  savePinnedCommands()
+/**
+ * Apply one completed gesture to the current pinned items and persist it once.
+ * @param sourceKey Stable identity of the dragged shortcut or group.
+ * @param targetKey Stable identity of the tile under the drop.
+ * @param action Previewed placement relative to the target.
+ * @returns No value.
+ */
+function dropPinnedItem(
+  sourceKey: string,
+  targetKey: string,
+  action: 'merge' | 'before' | 'after'
+): void {
+  const list = pinnedCommands.value
+  const from = list.findIndex((item) => getItemKey(item) === sourceKey)
+  const to = list.findIndex((item) => getItemKey(item) === targetKey)
+  if (from < 0 || to < 0 || from === to) return
+  const source = list[from]
+  const target = list[to]
+  if (action === 'merge') {
+    if (isFolder(source)) return
+    if (isFolder(target)) {
+      addToFolder(to, from)
+      selectedIndex.value = list.indexOf(target)
+      return
+    }
+    // Replace the destination in place before removing the source, even across rows.
+    list.splice(to, 1, {
+      id: generateFolderId(),
+      isFolder: true,
+      name: '新文件夹',
+      items: [target, source]
+    })
+    list.splice(from, 1)
+    selectedIndex.value = from < to ? to - 1 : to
+  } else {
+    const index = to + (action === 'after' ? 1 : 0) - (from < to ? 1 : 0)
+    if (from === index) return
+    list.splice(from, 1)
+    list.splice(index, 0, source)
+    selectedIndex.value = index
+  }
+  void savePinnedCommands()
 }
 
 // 添加到已有文件夹
@@ -833,22 +859,6 @@ async function handleFolderItemContextMenu(
     }
   ]
   await window.ztools.showContextMenu(menuItems)
-}
-
-function onDragStart(evt: any): void {
-  isDragging.value = true
-  const idx = evt.oldIndex ?? -1
-  const item = pinnedCommands.value[idx]
-  dragItemKey.value = item ? getItemKey(item) : ''
-  dragItemIsFolder.value = item ? isFolder(item) : false
-  dragSnapshot.value = JSON.parse(JSON.stringify(pinnedCommands.value))
-}
-
-/**
- * vuedraggable 的 move 回调。
- */
-function onDragMove(): boolean | void {
-  if (!isDragging.value || dragItemIsFolder.value) return
 }
 
 // 返回固定列表
@@ -1337,6 +1347,7 @@ let cleanupContextMenuListener: (() => void) | null = null
 onMounted(() => {
   // 监听超级面板数据（从主进程发送）
   window.ztools.onSuperPanelData((data) => {
+    dragGrid.value?.cancel()
     console.log(
       '[SuperPanel] 收到数据, type:',
       data.type,
