@@ -1,5 +1,7 @@
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
-import { BrowserWindow, ipcMain, screen } from 'electron'
+import { BrowserWindow, ipcMain, screen, shell } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { makePanelWebsite, parsePanelWebsite } from '../../shared/superPanelWebsite'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
 import { is } from '@electron-toolkit/utils'
 import {
@@ -688,9 +690,10 @@ export class SuperPanelManager {
 
   /**
    * Send the complete editable layout and a separate visibility mask for disabled plugins.
+   * @param openFolderId Folder to reopen after adding a shortcut.
    * @returns No value.
    */
-  private loadPinnedCommands(): void {
+  private loadPinnedCommands(openFolderId?: string): void {
     try {
       // 从数据库读取超级面板固定列表
       let pinnedCommands = databaseAPI.dbGet('super-panel-pinned')
@@ -700,12 +703,17 @@ export class SuperPanelManager {
       }
 
       const layout = normalizePanelFolders(pinnedCommands)
-      if (layout !== pinnedCommands) databaseAPI.dbPut('super-panel-pinned', layout)
+      // Give legacy folders persistent IDs before accepting additions to them.
+      const missingIds = layout.filter((item: any) => item?.isFolder && !item.id)
+      for (const folder of missingIds as any[]) folder.id = randomUUID()
+      if (layout !== pinnedCommands || missingIds.length)
+        databaseAPI.dbPut('super-panel-pinned', layout)
 
       // 发送固定列表到超级面板窗口
       this.sendToSuperPanel('super-panel-data', {
         type: 'pinned',
         commands: layout,
+        openFolderId,
         disabledPluginPaths: [...pluginsAPI.getDisabledPluginSet()],
         windowInfo: this.currentWindowInfo
       })
@@ -763,6 +771,18 @@ export class SuperPanelManager {
     // 超级面板启动指令 → 转发给主渲染进程处理
     this.handleIPC('super-panel:launch', async (_event, command: any) => {
       try {
+        // Only hand validated web addresses to the default browser.
+        if (command.type === 'panel-website') {
+          const url = parsePanelWebsite(command.path)
+          if (!url) return { success: false, error: '网页地址无效' }
+          try {
+            await shell.openExternal(url.href)
+          } catch {
+            return { success: false, error: '无法打开默认浏览器' }
+          }
+          this.hideWindow()
+          return { success: true }
+        }
         // 隐藏超级面板
         this.hideWindow()
 
@@ -899,6 +919,32 @@ export class SuperPanelManager {
           pinnedCommands = []
         }
 
+        if (command.type === 'panel-website') {
+          const url = parsePanelWebsite(command.path)
+          if (!url) return { success: false, error: '请输入有效的网页地址' }
+          // Resolve the group against the current database, not a stale renderer snapshot.
+          const folder =
+            command.folderId &&
+            pinnedCommands.find((item: any) => item?.isFolder && item.id === command.folderId)
+          if (command.folderId && !Array.isArray(folder?.items))
+            return { success: false, error: '分组已变更，请重新打开面板' }
+          const exists = pinnedCommands.some((item: any) =>
+            (item?.isFolder ? item.items : [item])?.some(
+              (entry: any) => entry?.type === 'panel-website' && entry.path === url.href
+            )
+          )
+          if (exists) return { success: false, error: '这个网页已在超级面板中' }
+          const target = folder ? folder.items : pinnedCommands
+          target.push(makePanelWebsite(url, command.name))
+          const saved = databaseAPI.dbPut(
+            'super-panel-pinned',
+            normalizePanelFolders(pinnedCommands)
+          )
+          if (!saved?.ok) return { success: false, error: '保存失败，请重试' }
+          this.loadPinnedCommands(folder?.id)
+          this.mainWindow?.webContents.send('super-panel-pinned-changed')
+          return { success: true }
+        }
         // 检查是否已存在（避免重复添加）
         const exists = pinnedCommands.some((cmd: any) => {
           if (command.featureCode) {

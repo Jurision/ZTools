@@ -415,6 +415,7 @@ declare global {
           type: string
           commands?: any[]
           disabledPluginPaths?: string[]
+          openFolderId?: string
           results?: any[]
           clipboardContent?: any
           windowInfo?: SuperPanelWindowInfo | null

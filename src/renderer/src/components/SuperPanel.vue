@@ -14,6 +14,16 @@
         <span class="header-text">超级面板</span>
         <div class="header-spacer" />
         <div class="header-actions">
+          <button
+            type="button"
+            class="header-menu-btn add-website-btn"
+            title="添加网页"
+            aria-label="添加网页"
+            @keydown.enter.stop
+            @click="openWebsiteForm"
+          >
+            ＋
+          </button>
           <div
             class="header-menu-btn compact-btn"
             :class="{ 'btn-disabled': !currentWindowInfo }"
@@ -142,6 +152,16 @@
         <span class="header-text">{{ clipboardDescription }}</span>
         <div class="header-spacer" />
         <div class="header-actions">
+          <button
+            type="button"
+            class="header-menu-btn add-website-btn"
+            title="添加网页"
+            aria-label="添加网页"
+            @keydown.enter.stop
+            @click="openWebsiteForm"
+          >
+            ＋
+          </button>
           <div
             class="header-menu-btn compact-btn"
             :class="{ 'btn-disabled': !currentWindowInfo }"
@@ -253,6 +273,16 @@
               @keydown.enter="confirmRenameFolder"
               @keydown.escape.stop="cancelRenameFolder"
             />
+            <button
+              type="button"
+              class="header-menu-btn add-website-btn"
+              title="添加网页"
+              aria-label="添加网页"
+              @keydown.enter.stop
+              @click="openWebsiteForm"
+            >
+              ＋
+            </button>
             <div class="header-menu-btn" title="关闭" @click="closeFolderPopup">
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <path
@@ -298,6 +328,40 @@
         </div>
       </div>
     </Transition>
+
+    <dialog
+      ref="websiteDialog"
+      class="website-dialog"
+      aria-labelledby="website-heading"
+      @keydown.stop
+    >
+      <form @submit.prevent="saveWebsite" novalidate>
+        <strong id="website-heading">添加网页</strong>
+        <label
+          >网址<input
+            ref="websiteInput"
+            v-model="websiteAddress"
+            placeholder="example.com"
+            autocomplete="off"
+            spellcheck="false"
+            @input="websiteError = ''"
+        /></label>
+        <label
+          >名称（可选）<input
+            v-model="websiteName"
+            maxlength="100"
+            :placeholder="websiteHost || '默认使用域名'"
+        /></label>
+        <span v-if="websiteError" role="alert">{{ websiteError }}</span>
+        <div class="website-actions">
+          <button type="button" @click="websiteDialog?.close()">取消</button
+          ><button type="submit" :disabled="savingWebsite">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <div v-if="websiteLaunchError" class="website-launch-error" role="alert">
+      {{ websiteLaunchError }}
+    </div>
 
     <!-- 窗口匹配底部滑出面板 -->
     <Transition name="slide-up">
@@ -407,6 +471,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { parsePanelWebsite } from '../../../shared/superPanelWebsite'
 import { normalizePanelFolders } from '../../../shared/superPanelFolders'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
@@ -518,6 +583,56 @@ function folderPreview(folder: FolderItem): (CommandItem | undefined)[] {
 const searchResults = ref<CommandItem[]>([])
 const selectedIndex = ref(0)
 const iconErrors = ref<Set<string>>(new Set())
+const websiteDialog = ref<HTMLDialogElement | null>(null)
+const websiteInput = ref<HTMLInputElement | null>(null)
+const websiteAddress = ref('')
+const websiteName = ref('')
+const websiteError = ref('')
+const websiteLaunchError = ref('')
+const savingWebsite = ref(false)
+const websiteHost = computed(() => parsePanelWebsite(websiteAddress.value)?.hostname)
+
+/**
+ * Open a local form, prefilled only when selected text is a website address.
+ * @returns No value.
+ */
+function openWebsiteForm(): void {
+  const selected = currentClipboardContent.value?.text
+  websiteAddress.value = selected && parsePanelWebsite(selected) ? selected.trim() : ''
+  websiteName.value = ''
+  websiteError.value = ''
+  websiteLaunchError.value = ''
+  websiteDialog.value?.showModal()
+  websiteInput.value?.focus()
+}
+
+/**
+ * Pin the entered URL to the current group or the root and surface save failures inline.
+ * @returns Promise resolved after the persistence result is handled.
+ */
+async function saveWebsite(): Promise<void> {
+  if (savingWebsite.value) return
+  if (!parsePanelWebsite(websiteAddress.value)) {
+    websiteError.value = '请输入有效的网页地址'
+    websiteInput.value?.focus()
+    return
+  }
+  savingWebsite.value = true
+  try {
+    const result = await window.ztools.pinToSuperPanel({
+      type: 'panel-website',
+      path: websiteAddress.value,
+      name: websiteName.value,
+      folderId: currentFolder.value?.id
+    })
+    if (result.success) websiteDialog.value?.close()
+    else websiteError.value = result.error || '保存失败，请重试'
+  } catch {
+    websiteError.value = '保存失败，请重试'
+  } finally {
+    savingWebsite.value = false
+  }
+}
 // 保存当前的剪贴板内容（由搜索结果携带）
 const currentClipboardContent = ref<ClipboardContent | null>(null)
 // 翻译结果
@@ -1256,9 +1371,19 @@ function getCurrentList(): (GridItem | CommandItem)[] {
   return mode.value === 'pinned' ? visiblePinned.value : searchResults.value
 }
 
-// 启动指令（携带剪贴板内容和窗口信息）
+/**
+ * Launch a pinned item. Website shortcuts only need their address.
+ * @param cmd Selected panel command.
+ * @returns Completion of the launch request.
+ */
 async function launch(cmd: CommandItem): Promise<void> {
   try {
+    if (cmd.type === 'panel-website') {
+      websiteLaunchError.value = ''
+      const result = await window.ztools.superPanelLaunch({ type: cmd.type, path: cmd.path })
+      if (!result.success) websiteLaunchError.value = result.error || '无法打开网页'
+      return
+    }
     console.log('启动指令:', cmd, '剪贴板内容:', currentClipboardContent.value?.type)
     // 将命令和剪贴板内容一起发送给主进程，由主进程转发给主渲染进程处理
     const launchData = JSON.parse(
@@ -1435,6 +1560,8 @@ onMounted(() => {
   // 监听超级面板数据（从主进程发送）
   window.ztools.onSuperPanelData((data) => {
     dragGrid.value?.cancel()
+    websiteDialog.value?.close()
+    websiteLaunchError.value = ''
     closeFolderPopup()
     console.log(
       '[SuperPanel] 收到数据, type:',
@@ -1462,6 +1589,10 @@ onMounted(() => {
       disabledPaths.value = new Set(data.disabledPluginPaths ?? [])
       pinnedCommands.value = data.commands || []
       ensureFolderIds(pinnedCommands.value)
+      const folder =
+        data.openFolderId &&
+        pinnedCommands.value.find((item) => isFolder(item) && item.id === data.openFolderId)
+      if (folder && isFolder(folder)) openFolderPopup(folder)
       selectedIndex.value = 0
       currentClipboardContent.value = null
       syncTranslationForClipboardContent(null)
@@ -1655,10 +1786,13 @@ onMounted(() => {
   window.ztools.superPanelReady()
 })
 
-// 键盘焦点保持
+/**
+ * Keep panel shortcuts focused while allowing text editing within forms.
+ * @returns No value.
+ */
 function handleFocusOut(): void {
   // 重命名文件夹时不抢焦点，否则 input 无法输入
-  if (isRenamingFolder.value) return
+  if (isRenamingFolder.value || websiteDialog.value?.open) return
   const panel = document.querySelector('.super-panel') as HTMLElement
   if (panel) {
     panel.focus()
@@ -1723,6 +1857,79 @@ onUnmounted(() => {
   gap: 2px;
 }
 
+.add-website-btn {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 18px;
+  padding: 0;
+}
+.folder-popup-header .add-website-btn {
+  margin-left: auto;
+}
+.website-dialog {
+  box-sizing: border-box;
+  width: min(320px, calc(100% - 16px));
+  max-height: calc(100% - 12px);
+  overflow: auto;
+  color: var(--text-color);
+  background: #fafafa;
+  border: 1px solid var(--divider-color);
+  border-radius: 12px;
+  padding: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  .website-dialog {
+    background: #303133;
+  }
+}
+.website-dialog::backdrop {
+  background: rgb(0 0 0 / 20%);
+}
+.website-dialog form,
+.website-dialog label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.website-dialog form {
+  gap: 9px;
+}
+.website-dialog strong {
+  font-size: 14px;
+}
+.website-dialog input,
+.website-actions button {
+  box-sizing: border-box;
+  background: transparent;
+  color: inherit;
+  border-radius: 5px;
+  border: 1px solid var(--divider-color);
+  font: inherit;
+  padding: 4px 7px;
+  min-width: 0;
+}
+.website-dialog input {
+  width: 100%;
+  user-select: text;
+}
+.website-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+.website-actions button {
+  cursor: pointer;
+}
+.website-actions button[type='submit'] {
+  background: var(--primary-color);
+  color: white;
+}
+.website-dialog [role='alert'],
+.website-launch-error {
+  color: var(--text-color);
+  font-size: 12px;
+}
 .compact-btn {
   width: 22px;
   height: 22px;

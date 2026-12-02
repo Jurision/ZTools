@@ -5,6 +5,118 @@ import path from 'node:path'
 
 const projectRoot = path.resolve(__dirname, '../..')
 
+test('panel creates, groups and launches websites without a shortcut file', async () => {
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-web-shortcut-'))
+  const legacyRoot = path.join(dataRoot, 'legacy')
+  await fs.mkdir(legacyRoot)
+  const app = await electron.launch({
+    args: [projectRoot],
+    cwd: projectRoot,
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((entry): entry is [string, string] => Boolean(entry[1]))
+      ),
+      ZTOOLS_E2E: '1',
+      ZTOOLS_BACKGROUND_TEST: '1',
+      ZTOOLS_DATA_ROOT: dataRoot,
+      ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot
+    }
+  })
+  try {
+    const host = await app.firstWindow()
+    await expect(host.locator('.search-input')).toBeAttached()
+    await host.evaluate(() =>
+      (window as any).ztools.dbPut('super-panel-pinned', [
+        {
+          isFolder: true,
+          name: 'Group',
+          items: [
+            { type: 'direct', path: 'fixture/1', name: 'One' },
+            { type: 'direct', path: 'fixture/2', name: 'Two' }
+          ]
+        }
+      ])
+    )
+    // Capture the final shell handoff without launching a browser or contacting the site.
+    await app.evaluate(({ shell }) => {
+      const opened: string[] = []
+      ;(globalThis as any).openedWebsites = opened
+      shell.openExternal = async (url: string) => {
+        opened.push(url)
+      }
+    })
+    await preparePanel(app)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const page = app.windows().find((w) => w !== host)!
+    await expect(page.locator('.super-panel')).toBeAttached()
+    await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    const add = page.getByRole('button', { name: '添加网页', exact: true })
+    await add.click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('网址').fill('file:///C:/example')
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(dialog.getByRole('alert')).toHaveText('请输入有效的网页地址')
+    await dialog.getByLabel('网址').fill('example.org/path?q=1#top')
+    await dialog.getByLabel('名称').fill('My Site')
+    await dialog.getByLabel('名称').press('Enter')
+    const root = page.locator('.pinned-grid')
+    await expect(root.locator('.grid-name')).toHaveText(['Group', 'My Site'])
+    await root.locator('[data-folder]').click()
+    await page.locator('.folder-popup-header').getByRole('button', { name: '添加网页' }).click()
+    await dialog.getByLabel('网址').fill('https://EXAMPLE.org/path?q=1#top')
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(dialog.getByRole('alert')).toHaveText('这个网页已在超级面板中')
+    await dialog.getByLabel('网址').fill('example.net')
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(page.locator('.folder-popup-grid .grid-name')).toHaveText([
+      'One',
+      'Two',
+      'example.net'
+    ])
+    await expect
+      .poll(() =>
+        host.evaluate(
+          async () => (await (window as any).ztools.dbGet('super-panel-pinned'))[0].items[2].path
+        )
+      )
+      .toBe('https://example.net/')
+    await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    await page.locator('.pinned-grid .grid-item').filter({ hasText: 'My Site' }).click()
+    expect(await app.evaluate(() => (globalThis as any).openedWebsites)).toEqual([
+      'https://example.org/path?q=1#top'
+    ])
+    // A selected address is offered in the search view; Esc discards it.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .find((w) => w.webContents.getURL().includes('super-panel.html'))!
+        .webContents.send('super-panel-data', {
+          type: 'search',
+          results: [],
+          clipboardContent: { type: 'text', text: 'https://example.edu/test' }
+        })
+    )
+    await add.click()
+    await expect(dialog.getByLabel('网址')).toHaveValue('https://example.edu/test')
+    await dialog.getByLabel('网址').press('Escape')
+    await expect(dialog).toHaveCount(0)
+    expect(
+      await page.evaluate(
+        async () =>
+          (
+            await (window as any).ztools.superPanelLaunch({
+              type: 'panel-website',
+              path: 'javascript:alert(1)'
+            })
+          ).success
+      )
+    ).toBe(false)
+    expect(await app.evaluate(() => (globalThis as any).openedWebsites)).toHaveLength(1)
+  } finally {
+    await app.close()
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 })
+  }
+})
+
 test('pinned grid distinguishes icon grouping from gap sorting and cancellation', async () => {
   test.setTimeout(90_000)
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-panel-drag-'))

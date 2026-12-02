@@ -538,6 +538,7 @@ const api = {
       type: string
       commands?: any[]
       disabledPluginPaths?: string[]
+      openFolderId?: string
       results?: any[]
       clipboardContent?: any
     }) => void
