@@ -32,11 +32,13 @@ if ($Action -eq 'Activate') {
         (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'ZTools.lnk'),
         (Join-Path ([Environment]::GetFolderPath('Programs')) 'ZTools.lnk')
     )
+    & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $exe -ReleasesRoot $releases
     Set-ReleaseShortcuts -Links $links -ReleaseExe $exe -ReleasesRoot $releases -OriginalExe $InstalledExe -BackupDirectory $backup | Out-Null
     @{originalExe=$InstalledExe;releaseExe=$exe;backup=$backup;activatedAt=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Encoding utf8
     & (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $exe | Out-Null
     Write-Output "Started local release. Profile backup: $backup. Windows startup settings were not changed."
 } else {
+    & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Remove -ReleaseExe $exe -ReleasesRoot $releases
     # Do not restore stale profile data automatically: newer user calculations must survive rollback.
     & (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $InstalledExe | Out-Null
     Write-Output 'Started original installation; current user data retained. Profile backups are available for deliberate recovery only.'

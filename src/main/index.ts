@@ -8,7 +8,11 @@ import {
 
 if (process.platform === 'win32') app.setAppUserModelId('top.z-tools')
 
-const gotTheLock = app.requestSingleInstanceLock()
+// Explorer supplies one absolute argument per selected shell item. Preserve argv order over IPC.
+const sendToFlag = '--ztools-send-to-panel'
+const marker = process.platform === 'win32' ? process.argv.indexOf(sendToFlag) : -1
+const panelPaths = marker < 0 ? null : process.argv.slice(marker + 1)
+const gotTheLock = app.requestSingleInstanceLock({ panelPaths })
 const runtimeCompatibility = checkRuntimeCompatibility({
   platform: process.platform,
   isPackaged: app.isPackaged,
@@ -46,8 +50,24 @@ if (!gotTheLock) {
   )
   void showBlockingRuntimePrompt()
 } else {
-  void import('./appMain').catch((error) => {
-    console.error('[Bootstrap] 加载主程序失败:', error)
-    app.exit(1)
+  const startup = import('./appMain')
+  app.on('second-instance', (_event, argv, _cwd, data) => {
+    const paths = (data as { panelPaths?: unknown } | undefined)?.panelPaths
+    void startup
+      .then(({ handleSecondInstance }) =>
+        handleSecondInstance(
+          argv,
+          Array.isArray(paths) ? paths.filter((p) => typeof p === 'string') : null
+        )
+      )
+      .catch((error) => console.error('[Bootstrap] 第二实例请求失败:', error))
   })
+  void startup
+    .then(({ receivePanelPaths }) => {
+      if (panelPaths !== null) receivePanelPaths(panelPaths)
+    })
+    .catch((error) => {
+      console.error('[Bootstrap] 加载主程序失败:', error)
+      app.exit(1)
+    })
 }

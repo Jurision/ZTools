@@ -68,7 +68,32 @@ if (platform.isMacOS) {
   app.dock?.hide()
 }
 
-app.on('second-instance', (_event, argv) => {
+const pendingPanelPaths: string[] = []
+
+/**
+ * Queue Explorer selections until the profile is ready.
+ * @param paths Selected shell item paths.
+ * @returns Nothing.
+ */
+export function receivePanelPaths(paths: string[]): void {
+  if (runtimeShuttingDown) return
+  if (!applicationInitialized) {
+    for (const path of paths) pendingPanelPaths.push(path)
+    return
+  }
+  void superPanelManager
+    .pinExplorerPaths(paths)
+    .catch((error) => console.error('[SuperPanel] 发送到失败:', error))
+}
+
+/**
+ * Route a second launch without focusing the search window for Explorer imports.
+ * @param argv Secondary process arguments.
+ * @param panelPaths Original Explorer selection or null for regular launches.
+ * @returns Nothing.
+ */
+export function handleSecondInstance(argv: string[], panelPaths: string[] | null): void {
+  if (panelPaths !== null) return receivePanelPaths(panelPaths)
   // Windows: 检查命令行参数中是否有 .zpx 文件路径
   const zpxPath = argv.find((arg) => arg.endsWith('.zpx'))
   if (zpxPath) {
@@ -84,7 +109,7 @@ app.on('second-instance', (_event, argv) => {
 
   // 当运行第二个实例时，焦点聚焦到这个实例
   if (applicationInitialized) windowManager.showWindow()
-})
+}
 
 // macOS: 监听文件打开事件（双击 .zpx 文件或拖拽到 Dock 图标）
 app.on('open-file', (event, filePath) => {
@@ -232,10 +257,13 @@ app.whenReady().then(async () => {
   }
 
   applicationInitialized = true
+  if (pendingPanelPaths.length) receivePanelPaths(pendingPanelPaths.splice(0))
 
   // 处理文件关联打开：macOS pending 文件 / Windows 命令行参数
   const zpxFromArgs =
-    pendingZpxFile || process.argv.find((arg) => arg.endsWith('.zpx') && !arg.startsWith('-'))
+    pendingZpxFile ||
+    (!process.argv.includes('--ztools-send-to-panel') &&
+      process.argv.find((arg) => arg.endsWith('.zpx') && !arg.startsWith('-')))
   if (zpxFromArgs) {
     pendingZpxFile = null
     // 等待窗口和插件系统完全初始化后再打开

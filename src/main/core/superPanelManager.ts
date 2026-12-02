@@ -1,11 +1,13 @@
 import {
   pickPanelAsset,
+  panelTargetKey,
+  type PanelEntry,
   preparePanelShortcut,
   applyPanelShortcut,
   type PanelDraft
 } from './superPanelShortcuts'
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
-import { BrowserWindow, ipcMain, screen, shell } from 'electron'
+import { BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { parsePanelWebsite } from '../../shared/superPanelWebsite'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
@@ -97,6 +99,53 @@ export class SuperPanelManager {
     this.pluginManager = pluginManager
     this.setupIPC()
     this.loadConfig()
+  }
+
+  /**
+   * Append Explorer selections to the panel root and retain customized entries in their groups.
+   * @param paths Paths supplied by the Windows SendTo destination.
+   * @returns A promise resolved after the single layout update.
+   * @throws If the database cannot save the updated layout.
+   */
+  async pinExplorerPaths(paths: string[]): Promise<void> {
+    if (!paths.length || this.disposed) return
+    const entries: PanelEntry[] = []
+    let missing = 0
+    for (const path of paths) {
+      try {
+        entries.push(await preparePanelShortcut({ kind: 'auto', path }))
+      } catch {
+        missing++
+      }
+    }
+    if (this.disposed) return
+    // Read after filesystem work, then merge and write synchronously so concurrent edits survive.
+    const layout: PanelEntry[] = databaseAPI.dbGet('super-panel-pinned') ?? []
+    const known = new Set(layout.flatMap((item) => item.items ?? [item]).map(panelTargetKey))
+    const added = entries.filter((entry) => {
+      const key = panelTargetKey(entry)
+      if (known.has(key)) return false
+      known.add(key)
+      return true
+    })
+    if (added.length) {
+      const saved = databaseAPI.dbPut('super-panel-pinned', [...layout, ...added])
+      if (!saved?.ok) throw new Error('无法保存超级面板快捷方式')
+      if (this.superPanelWindow?.isVisible()) this.loadPinnedCommands()
+      this.mainWindow?.webContents.send('super-panel-pinned-changed')
+    }
+    if (!isBackgroundTest() && Notification.isSupported()) {
+      const counts = [
+        added.length && `已添加 ${added.length} 项`,
+        entries.length > added.length && `已有 ${entries.length - added.length} 项`,
+        missing && `${missing} 项无法读取`
+      ]
+      new Notification({
+        title: '超级面板',
+        body: counts.filter(Boolean).join('，'),
+        silent: true
+      }).show()
+    }
   }
 
   /**

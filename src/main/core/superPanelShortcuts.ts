@@ -69,7 +69,9 @@ export async function pickPanelAsset(owner: BrowserWindow, kind: string): Promis
  * @returns Launchable entry with a default name and icon.
  * @throws Error for an invalid or missing target.
  */
-export async function preparePanelShortcut(draft: PanelDraft): Promise<PanelEntry> {
+export async function preparePanelShortcut(
+  draft: Omit<PanelDraft, 'kind'> & { kind: Kind | 'auto' }
+): Promise<PanelEntry> {
   if (draft.kind === 'website') {
     const url = parsePanelWebsite(draft.path)
     if (!url) throw new Error('请输入有效的网页地址')
@@ -80,17 +82,25 @@ export async function preparePanelShortcut(draft: PanelDraft): Promise<PanelEntr
     return { type: 'direct', path: draft.path, name: draft.appName, icon: draft.appIcon }
   }
   const location = draft.path.trim().replace(/^"(.*)"$/, '$1')
-  if (!['file', 'folder', 'app'].includes(draft.kind) || !path.isAbsolute(location))
+  if (!['file', 'folder', 'app', 'auto'].includes(draft.kind) || !path.isAbsolute(location))
     throw new Error('请先选择有效的本地路径')
   const target = path.normalize(location)
   const info = await stat(target).catch(() => null)
-  const macBundle = draft.kind === 'app' && process.platform === 'darwin' && target.endsWith('.app')
-  if (draft.kind === 'app' && process.platform === 'win32' && !/\.(exe|lnk)$/i.test(target))
+  const kind =
+    draft.kind === 'auto'
+      ? info?.isDirectory()
+        ? 'folder'
+        : /\.(exe|lnk)$/i.test(target)
+          ? 'app'
+          : 'file'
+      : draft.kind
+  const macBundle = kind === 'app' && process.platform === 'darwin' && target.endsWith('.app')
+  if (kind === 'app' && process.platform === 'win32' && !/\.(exe|lnk)$/i.test(target))
     throw new Error('请选择应用程序或其快捷方式（.exe、.lnk）')
-  if (!info || (draft.kind === 'folder' || macBundle ? !info.isDirectory() : !info.isFile()))
+  if (!info || (kind === 'folder' || macBundle ? !info.isDirectory() : !info.isFile()))
     throw new Error('路径不存在，或与所选类型不符')
   return {
-    type: draft.kind === 'app' ? 'direct' : 'panel-' + draft.kind,
+    type: kind === 'app' ? 'direct' : 'panel-' + kind,
     path: target,
     name: path.basename(target) || target,
     icon: 'ztools-icon://' + encodeURIComponent(target)
@@ -127,21 +137,11 @@ export function applyPanelShortcut(
       )
     : created
   if (!item) throw new Error('快捷方式已变更，请重新打开面板')
+  const key = panelTargetKey(item)
   if (
     !original &&
-    layout
-      .flatMap((x) => x.items ?? [x])
-      .some((x) => {
-        if (x.type === 'plugin' || !x.path || !item.path) return false
-        if (x.path === item.path) return true
-        return (
-          process.platform === 'win32' &&
-          path.win32.isAbsolute(x.path) &&
-          path.win32.isAbsolute(item.path) &&
-          path.win32.normalize(x.path).toLowerCase() ===
-            path.win32.normalize(item.path).toLowerCase()
-        )
-      })
+    key &&
+    layout.some((x) => (x.items ?? [x]).some((member) => panelTargetKey(member) === key))
   )
     throw new Error(
       draft.kind === 'website' ? '这个网页已在超级面板中' : '这个快捷方式已在超级面板中'
@@ -160,4 +160,16 @@ export function applyPanelShortcut(
   else delete updated.panelIcon
   const next = original ? members.map((x) => (x === item ? updated : x)) : [...members, updated]
   return folder ? layout.map((x) => (x === folder ? { ...folder, items: next } : x)) : next
+}
+
+/**
+ * Produce consistent identity keys for manual and Explorer pins, including grouped entries.
+ * @param item Existing or proposed panel command.
+ * @returns A target key or undefined for entries without a comparable path.
+ */
+export function panelTargetKey(item: PanelEntry): string | undefined {
+  if (!item.path || item.type === 'plugin') return undefined
+  return process.platform === 'win32' && path.win32.isAbsolute(item.path)
+    ? path.win32.normalize(item.path).toLowerCase()
+    : item.path
 }
