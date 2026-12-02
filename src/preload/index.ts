@@ -537,6 +537,7 @@ const api = {
     callback: (data: {
       type: string
       commands?: any[]
+      disabledPluginPaths?: string[]
       results?: any[]
       clipboardContent?: any
     }) => void

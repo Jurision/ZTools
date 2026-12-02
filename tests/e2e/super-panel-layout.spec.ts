@@ -107,6 +107,159 @@ test('pinned grid distinguishes icon grouping from gap sorting and cancellation'
   }
 })
 
+test('folder transfers keep disabled members and group identities through reload', async () => {
+  test.setTimeout(120_000)
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-folder-transfer-'))
+  const legacy = path.join(root, 'legacy')
+  await fs.mkdir(legacy)
+  const application = await electron.launch({
+    args: [projectRoot],
+    cwd: projectRoot,
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((e): e is [string, string] => !!e[1])
+      ),
+      ZTOOLS_E2E: '1',
+      ZTOOLS_BACKGROUND_TEST: '1',
+      ZTOOLS_DATA_ROOT: root,
+      ZTOOLS_LEGACY_USER_DATA_PATH: legacy,
+      ZTOOLS_SETTING_DEV_SERVER_URL: 'http://127.0.0.1:15177'
+    }
+  })
+  try {
+    const host = await application.firstWindow()
+    await expect(host.locator('.search-input')).toBeAttached()
+    await preparePanel(application)
+    await expect.poll(() => application.windows().length).toBe(2)
+    const panel = application.windows().find((w) => w !== host)!
+    await expect(panel.locator('.super-panel')).toBeAttached()
+    const shortcut = (name: string) => ({ name, type: 'app', path: 'fixture/' + name })
+    const muted = { ...shortcut('Muted'), type: 'plugin' }
+    const hiddenRoot = { ...muted, name: 'Hidden top', featureCode: 'top' }
+    const alpha = {
+      id: 'fixture-A',
+      isFolder: true,
+      name: 'Alpha',
+      items: [shortcut('One'), muted, shortcut('Two')]
+    }
+    const beta = { id: 'fixture-B', isFolder: true, name: 'Beta', items: [shortcut('Three')] }
+    await host.evaluate(async (plugin) => {
+      const api = (window as any).ztools
+      const installed = (await api.dbGet('plugins')) ?? []
+      await api.dbPut('plugins', [...installed, { name: plugin.name, path: plugin.path }])
+      await api.openTranslationSettings()
+    }, muted)
+    /**
+     * Toggle the fixture plugin via the same settings API used on the desktop.
+     * @param disabled Requested plugin state.
+     * @returns Promise resolved once the settings handler acknowledges the change.
+     */
+    async function disable(disabled: boolean) {
+      await expect
+        .poll(
+          () =>
+            application.evaluate(
+              async ({ webContents }, input) => {
+                const settings = webContents
+                  .getAllWebContents()
+                  .find((w) => w.getURL().startsWith('http://127.0.0.1:15177'))
+                if (!settings) return null
+                return settings.executeJavaScript(
+                  'window.ztools.internal.setPluginDisabled(' +
+                    JSON.stringify(input.path) +
+                    ',' +
+                    input.disabled +
+                    ')'
+                )
+              },
+              { path: muted.path, disabled }
+            ),
+          { timeout: 30000 }
+        )
+        .toMatchObject({ success: true })
+    }
+    await disable(true)
+    await panel.evaluate(
+      async ({ alpha, beta, hiddenRoot }) => {
+        const api = (window as any).ztools
+        await api.updateSuperPanelPinnedOrder([alpha, hiddenRoot, beta])
+        api.superPanelShowPinned()
+      },
+      { alpha, beta, hiddenRoot }
+    )
+    const grid = panel.locator('.pinned-grid')
+    const popup = panel.locator('.folder-popup-grid')
+    const tile = (scope: typeof grid, name: string) =>
+      scope.locator('.grid-item').filter({ has: panel.getByText(name, { exact: true }) })
+    /**
+     * Press a member and hold outside the sheet until the root grid receives the drag.
+     * @param name Visible shortcut in the open folder.
+     * @returns Promise resolved while the mouse is still down.
+     */
+    async function leave(name: string) {
+      await tile(popup, name).click({ trial: true })
+      const src = (await tile(popup, name).locator(':scope > :first-child').boundingBox())!
+      const sheet = (await panel.locator('.folder-popup-panel').boundingBox())!
+      await panel.mouse.move(src.x + src.width / 2, src.y + src.height / 2)
+      await panel.mouse.down()
+      await panel.mouse.move(src.x + src.width / 2, sheet.y / 2, { steps: 8 })
+      await expect(popup).toHaveCount(0)
+    }
+    await expect(grid.locator('.grid-name')).toHaveText(['Alpha', 'Beta'])
+    await tile(grid, 'Alpha').click()
+    await expect(popup.locator('.grid-name')).toHaveText(['One', 'Two'])
+    await tile(popup, 'Two').click({ trial: true })
+    const one = (await tile(popup, 'One').boundingBox())!
+    const two = (await tile(popup, 'Two').boundingBox())!
+    await panel.mouse.move(two.x + two.width / 2, two.y + 20)
+    await panel.mouse.down()
+    await panel.mouse.move(one.x + 4, one.y + 20, { steps: 7 })
+    await expect(tile(popup, 'One')).toHaveAttribute('data-drop', 'before')
+    await panel.mouse.up()
+    await expect(popup.locator('.grid-name')).toHaveText(['Two', 'One'])
+    await leave('Two')
+    const dest = tile(grid, 'Beta')
+    const icon = (await dest.locator(':scope > :first-child').boundingBox())!
+    await panel.mouse.move(icon.x + icon.width / 2, icon.y + icon.height / 2)
+    await expect(dest).toHaveAttribute('data-drop', 'merge')
+    await panel.mouse.up()
+    await dest.click()
+    await expect(popup.locator('.grid-name')).toHaveText(['Three', 'Two'])
+    await leave('Two')
+    await panel.keyboard.press('Escape')
+    await panel.mouse.up()
+    await dest.click()
+    await expect(popup.locator('.grid-name')).toHaveText(['Three', 'Two'])
+    await leave('Two')
+    const bounds = (await grid.boundingBox())!
+    await panel.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height - 15)
+    await expect(dest).toHaveAttribute('data-drop', 'after')
+    await panel.mouse.up()
+    await expect(grid.locator('.grid-name')).toHaveText(['Alpha', 'Beta', 'Two'])
+    // Reload through IPC and re-enable the same plugin in the isolated database.
+    await disable(false)
+    await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    await expect(grid.locator('.grid-name')).toHaveText(['Alpha', 'Hidden top', 'Beta', 'Two'])
+    await tile(grid, 'Alpha').click()
+    await expect(popup.locator('.grid-name')).toHaveText(['Muted', 'One'])
+    const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
+    expect(saved).toEqual([
+      { ...alpha, items: [muted, shortcut('One')] },
+      hiddenRoot,
+      beta,
+      shortcut('Two')
+    ])
+    expect(
+      await application.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().some((w) => w.isVisible())
+      )
+    ).toBe(false)
+  } finally {
+    await application.close()
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 3 })
+  }
+})
+
 /**
  * Create or reposition the actual panel through the background-only main-process test entry.
  * @param application Isolated source Electron instance.

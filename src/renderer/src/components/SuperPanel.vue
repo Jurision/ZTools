@@ -60,14 +60,15 @@
       </div>
 
       <SuperPanelDragGrid
-        v-if="pinnedCommands.length > 0"
+        v-if="visiblePinned.length > 0"
         ref="dragGrid"
         class="pinned-grid"
         @dragging="isDragging = $event"
         @drop-item="dropPinnedItem"
+        @leave-folder="closeFolderPopup"
       >
         <div
-          v-for="(cmd, index) in pinnedCommands"
+          v-for="(cmd, index) in visiblePinned"
           :key="getItemKey(cmd)"
           class="grid-item"
           :data-folder="isFolder(cmd) ? '' : undefined"
@@ -76,23 +77,23 @@
             selected: index === selectedIndex
           }"
           style="cursor: move"
-          @click="isFolder(cmd) ? openFolderPopup(cmd, index) : launch(cmd)"
+          @click="isFolder(cmd) ? openFolderPopup(cmd) : launch(cmd)"
           @mouseenter="!isDragging && (selectedIndex = index)"
           @contextmenu.prevent="handleContextMenu(cmd)"
         >
           <!-- 文件夹图标：2x2 宫格 -->
           <template v-if="isFolder(cmd)">
             <div class="folder-icon">
-              <template v-for="i in 4" :key="i">
+              <template v-for="(child, i) in folderPreview(cmd)" :key="i">
                 <img
-                  v-if="cmd.items[i - 1]?.icon && !iconErrors.has(getItemKey(cmd.items[i - 1]))"
-                  :src="cmd.items[i - 1].icon"
+                  v-if="child?.icon && !iconErrors.has(getItemKey(child))"
+                  :src="child.icon"
                   class="folder-thumb"
                   draggable="false"
-                  @error="iconErrors.add(getItemKey(cmd.items[i - 1]))"
+                  @error="iconErrors.add(getItemKey(child))"
                 />
-                <div v-else-if="cmd.items[i - 1]" class="folder-thumb-placeholder">
-                  {{ cmd.items[i - 1].name.charAt(0).toUpperCase() }}
+                <div v-else-if="child" class="folder-thumb-placeholder">
+                  {{ child.name.charAt(0).toUpperCase() }}
                 </div>
                 <div v-else class="folder-thumb-empty" />
               </template>
@@ -116,7 +117,7 @@
         </div>
       </SuperPanelDragGrid>
       <!-- 空状态 -->
-      <div v-if="pinnedCommands.length === 0" class="empty-state">
+      <div v-if="visiblePinned.length === 0" class="empty-state">
         <span class="empty-text">暂无固定项目</span>
       </div>
     </template>
@@ -263,37 +264,35 @@
               </svg>
             </div>
           </div>
-          <draggable
-            v-if="currentFolder"
-            v-model="currentFolder.items"
+          <div
             class="folder-popup-grid"
-            :item-key="(item: any) => getItemKey(item)"
-            :animation="200"
-            ghost-class="ghost"
-            chosen-class="chosen"
-            @end="savePinnedCommands"
+            @pointerdown="dragGrid?.press($event, currentFolder.id)"
+            @click.capture="dragGrid?.guardClick($event)"
           >
-            <template #item="{ element: cmd, index: idx }">
-              <div
-                class="grid-item"
-                style="cursor: move"
-                @click="launchFromFolder(cmd)"
-                @contextmenu.prevent="handleFolderItemContextMenu(cmd, idx)"
-              >
-                <img
-                  v-if="cmd.icon && !iconErrors.has(getItemKey(cmd))"
-                  :src="cmd.icon"
-                  class="grid-icon"
-                  draggable="false"
-                  @error="iconErrors.add(getItemKey(cmd))"
-                />
-                <div v-else class="grid-icon-placeholder">
-                  {{ cmd.name.charAt(0).toUpperCase() }}
-                </div>
-                <span class="grid-name">{{ cmd.name }}</span>
+            <div
+              v-for="cmd in currentFolder.items.filter(isVisible)"
+              :key="getItemKey(cmd)"
+              :data-item-key="getItemKey(cmd)"
+              class="grid-item"
+              style="cursor: move"
+              @click="launchFromFolder(cmd)"
+              @contextmenu.prevent="
+                handleFolderItemContextMenu(cmd, currentFolder.items.indexOf(cmd))
+              "
+            >
+              <img
+                v-if="cmd.icon && !iconErrors.has(getItemKey(cmd))"
+                :src="cmd.icon"
+                class="grid-icon"
+                draggable="false"
+                @error="iconErrors.add(getItemKey(cmd))"
+              />
+              <div v-else class="grid-icon-placeholder">
+                {{ cmd.name.charAt(0).toUpperCase() }}
               </div>
-            </template>
-          </draggable>
+              <span class="grid-name">{{ cmd.name }}</span>
+            </div>
+          </div>
         </div>
       </div>
     </Transition>
@@ -406,7 +405,6 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import Draggable from 'vuedraggable'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
 
@@ -492,6 +490,28 @@ type FileLocationAddressBarTarget = Pick<
 
 const mode = ref<'pinned' | 'search' | 'loading'>('loading')
 const pinnedCommands = ref<GridItem[]>([])
+const disabledPaths = ref(new Set<string>())
+const visiblePinned = computed(() => pinnedCommands.value.filter(isVisible))
+
+/**
+ * Exclude disabled shortcuts only from rendering and keyboard navigation.
+ * @param item Stored shortcut or folder.
+ * @returns Whether the entry should be shown.
+ */
+function isVisible(item: GridItem): boolean {
+  return isFolder(item) || item.type !== 'plugin' || !disabledPaths.value.has(item.path)
+}
+
+/**
+ * Supply four visible thumbnail slots without changing the stored membership.
+ * @param folder Group whose icon is being rendered.
+ * @returns Four slots in display order.
+ */
+function folderPreview(folder: FolderItem): (CommandItem | undefined)[] {
+  const items = folder.items.filter(isVisible)
+  return Array.from({ length: 4 }, (_, index) => items[index])
+}
+
 const searchResults = ref<CommandItem[]>([])
 const selectedIndex = ref(0)
 const iconErrors = ref<Set<string>>(new Set())
@@ -648,42 +668,64 @@ async function savePinnedCommands(): Promise<void> {
  * @param sourceKey Stable identity of the dragged shortcut or group.
  * @param targetKey Stable identity of the tile under the drop.
  * @param action Previewed placement relative to the target.
+ * @param originId Folder containing the source, when dragging from a folder.
+ * @param inside True when reordering within that source folder.
  * @returns No value.
  */
 function dropPinnedItem(
   sourceKey: string,
   targetKey: string,
-  action: 'merge' | 'before' | 'after'
+  action: 'merge' | 'before' | 'after',
+  originId?: string,
+  inside = false
 ): void {
-  const list = pinnedCommands.value
-  const from = list.findIndex((item) => getItemKey(item) === sourceKey)
-  const to = list.findIndex((item) => getItemKey(item) === targetKey)
-  if (from < 0 || to < 0 || from === to) return
-  const source = list[from]
-  const target = list[to]
-  if (action === 'merge') {
-    if (isFolder(source)) return
-    if (isFolder(target)) {
-      addToFolder(to, from)
-      selectedIndex.value = list.indexOf(target)
-      return
-    }
-    // Replace the destination in place before removing the source, even across rows.
-    list.splice(to, 1, {
-      id: generateFolderId(),
-      isFolder: true,
-      name: '新文件夹',
-      items: [target, source]
-    })
-    list.splice(from, 1)
-    selectedIndex.value = from < to ? to - 1 : to
-  } else {
-    const index = to + (action === 'after' ? 1 : 0) - (from < to ? 1 : 0)
-    if (from === index) return
-    list.splice(from, 1)
-    list.splice(index, 0, source)
-    selectedIndex.value = index
+  const root = pinnedCommands.value
+  const folder = originId
+    ? root.find((item): item is FolderItem => isFolder(item) && item.id === originId)
+    : undefined
+  if (originId && !folder) return
+  const sources: GridItem[] = folder?.items ?? root
+  const targets: GridItem[] = inside ? sources : root
+  const source = sources.find((item) => getItemKey(item) === sourceKey)
+  const target = targets.find((item) => getItemKey(item) === targetKey)
+  if (!source || !target || source === target || !isVisible(source) || !isVisible(target)) return
+  // Validate the complete drop before detaching anything from its original group.
+  if (action === 'merge' && (inside || isFolder(source) || target === folder)) return
+  if (sources === targets && action !== 'merge') {
+    // Preserve the disabled members' slots when a user reorders visible shortcuts.
+    const visible = sources.filter(isVisible)
+    visible.splice(visible.indexOf(source), 1)
+    visible.splice(visible.indexOf(target) + (action === 'after' ? 1 : 0), 0, source)
+    let next = 0
+    sources.splice(
+      0,
+      sources.length,
+      ...sources.map((item) => (isVisible(item) ? visible[next++] : item))
+    )
+    if (!inside) selectedIndex.value = visible.indexOf(source)
+    void savePinnedCommands()
+    return
   }
+  sources.splice(sources.indexOf(source), 1)
+  const at = targets.indexOf(target)
+  let selected: GridItem = source
+  if (action === 'merge' && !isFolder(source)) {
+    if (isFolder(target)) {
+      target.items.push(source)
+      selected = target
+    } else {
+      selected = {
+        id: generateFolderId(),
+        isFolder: true,
+        name: '新文件夹',
+        items: [target, source]
+      }
+      targets.splice(at, 1, selected)
+    }
+  } else {
+    targets.splice(at + (action === 'after' ? 1 : 0), 0, source)
+  }
+  if (!inside) selectedIndex.value = visiblePinned.value.indexOf(selected)
   void savePinnedCommands()
 }
 
@@ -700,7 +742,12 @@ function addToFolder(folderIndex: number, draggedIndex: number): void {
   savePinnedCommands()
 }
 
-// 移出文件夹
+/**
+ * Move a member next to its folder while retaining the folder itself.
+ * @param folderIndex Stored top-level position.
+ * @param itemIndex Stored member position, including hidden members.
+ * @returns No value.
+ */
 function moveOutOfFolder(folderIndex: number, itemIndex: number): void {
   const folder = pinnedCommands.value[folderIndex]
   if (!isFolder(folder)) return
@@ -708,33 +755,20 @@ function moveOutOfFolder(folderIndex: number, itemIndex: number): void {
   const item = folder.items.splice(itemIndex, 1)[0]
   pinnedCommands.value.splice(folderIndex + 1, 0, item)
 
-  // 文件夹只剩 1 个指令时自动解散
-  if (folder.items.length <= 1) {
-    const lastItem = folder.items[0]
-    pinnedCommands.value.splice(folderIndex, 1, ...(lastItem ? [lastItem] : []))
-    closeFolderPopup()
-  } else if (showFolderPopup.value && currentFolder.value) {
-    // 更新弹窗中的文件夹引用
-    currentFolder.value = folder
-  }
-
   savePinnedCommands()
 }
 
-// 从文件夹中取消固定
+/**
+ * Unpin the selected member without dissolving the remaining group.
+ * @param folderIndex Stored top-level position.
+ * @param itemIndex Stored member position, including hidden members.
+ * @returns No value.
+ */
 function unpinFromFolder(folderIndex: number, itemIndex: number): void {
   const folder = pinnedCommands.value[folderIndex]
   if (!isFolder(folder)) return
 
   folder.items.splice(itemIndex, 1)
-
-  if (folder.items.length <= 1) {
-    const lastItem = folder.items[0]
-    pinnedCommands.value.splice(folderIndex, 1, ...(lastItem ? [lastItem] : []))
-    closeFolderPopup()
-  } else if (showFolderPopup.value && currentFolder.value) {
-    currentFolder.value = folder
-  }
 
   savePinnedCommands()
 }
@@ -799,9 +833,14 @@ async function handleContextMenu(cmd: GridItem): Promise<void> {
 }
 
 // ========== 文件夹弹窗 ==========
-function openFolderPopup(folder: FolderItem, index: number): void {
+/**
+ * Open a folder and resolve its stored position even when sibling plugins are hidden.
+ * @param folder Folder to display.
+ * @returns No value.
+ */
+function openFolderPopup(folder: FolderItem): void {
   currentFolder.value = folder
-  currentFolderIndex.value = index
+  currentFolderIndex.value = pinnedCommands.value.indexOf(folder)
   showFolderPopup.value = true
   isRenamingFolder.value = false
 }
@@ -1182,7 +1221,7 @@ function getItemKey(item: GridItem): string {
 
 // 获取当前显示的列表
 function getCurrentList(): (GridItem | CommandItem)[] {
-  return mode.value === 'pinned' ? pinnedCommands.value : searchResults.value
+  return mode.value === 'pinned' ? visiblePinned.value : searchResults.value
 }
 
 // 启动指令（携带剪贴板内容和窗口信息）
@@ -1269,7 +1308,7 @@ function handleKeydown(event: KeyboardEvent): void {
         {
           const item = list[selectedIndex.value]
           if (item && isFolder(item)) {
-            openFolderPopup(item, selectedIndex.value)
+            openFolderPopup(item)
           } else if (item) {
             launch(item as CommandItem)
           }
@@ -1348,6 +1387,7 @@ onMounted(() => {
   // 监听超级面板数据（从主进程发送）
   window.ztools.onSuperPanelData((data) => {
     dragGrid.value?.cancel()
+    closeFolderPopup()
     console.log(
       '[SuperPanel] 收到数据, type:',
       data.type,
@@ -1371,6 +1411,7 @@ onMounted(() => {
 
     if (data.type === 'pinned') {
       mode.value = 'pinned'
+      disabledPaths.value = new Set(data.disabledPluginPaths ?? [])
       pinnedCommands.value = data.commands || []
       ensureFolderIds(pinnedCommands.value)
       selectedIndex.value = 0
@@ -1507,7 +1548,7 @@ onMounted(() => {
       const folderIndex = parseInt(command.replace('rename-folder:', ''))
       const folder = pinnedCommands.value[folderIndex]
       if (folder && isFolder(folder)) {
-        openFolderPopup(folder, folderIndex)
+        openFolderPopup(folder)
         nextTick(() => startRenameFolder())
       }
     } else if (command.startsWith('ungroup-folder:')) {
@@ -1554,7 +1595,7 @@ onMounted(() => {
           pinnedCommands.value.splice(itemIdx, 1, folder)
           savePinnedCommands()
           // 自动触发展开改名
-          openFolderPopup(folder, itemIdx)
+          openFolderPopup(folder)
           nextTick(() => startRenameFolder())
         }
       }

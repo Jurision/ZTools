@@ -264,6 +264,11 @@ function filterLegacyWebSearchCommandList(items: any[]): { items: any[]; changed
   }
 }
 
+/**
+ * Remove obsolete commands while retaining named folders, including empty ones.
+ * @param items Stored pinned items.
+ * @returns Updated items and whether a match was removed.
+ */
 function filterLegacyWebSearchSuperPanelPinned(items: any[]): { items: any[]; changed: boolean } {
   let changed = false
   const nextItems: any[] = []
@@ -277,17 +282,6 @@ function filterLegacyWebSearchSuperPanelPinned(items: any[]): { items: any[]; ch
     if (item?.isFolder && Array.isArray(item.items)) {
       const filtered = filterLegacyWebSearchSuperPanelPinned(item.items)
       if (filtered.changed) changed = true
-
-      if (filtered.items.length === 0) {
-        changed = true
-        continue
-      }
-
-      if (filtered.items.length === 1) {
-        changed = true
-        nextItems.push(filtered.items[0])
-        continue
-      }
 
       nextItems.push(filtered.changed ? { ...item, items: filtered.items } : item)
       continue

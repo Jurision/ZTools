@@ -103,7 +103,11 @@ describe('startupDataMigrations', () => {
 
     expect(mockDbPut).toHaveBeenCalledTimes(1)
     expect(mockDbPut).toHaveBeenCalledWith('super-panel-pinned', [
-      { path: '/system', type: 'plugin', featureCode: 'clear' }
+      {
+        ...stores['super-panel-pinned'][0],
+        items: [{ path: '/system', type: 'plugin', featureCode: 'clear' }]
+      },
+      { ...stores['super-panel-pinned'][1], items: [] }
     ])
   })
 

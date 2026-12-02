@@ -13,6 +13,12 @@ function matchesPinnedCommand(item: any, match: SuperPanelPinnedCommandMatch): b
   return match.featureCode !== undefined || match.path !== undefined
 }
 
+/**
+ * Unpin matching commands without flattening or removing folders.
+ * @param items Stored pinned items.
+ * @param match Fields identifying the command to unpin.
+ * @returns Updated items and whether a match was removed.
+ */
 export function filterSuperPanelPinnedCommands(
   items: any[],
   match: SuperPanelPinnedCommandMatch
@@ -26,21 +32,10 @@ export function filterSuperPanelPinnedCommands(
       continue
     }
 
-    // 递归处理文件夹内部的指令；文件夹为空则移除，只剩 1 个指令时自动解散。
+    // 递归处理文件夹内部的指令；保留命名分组及其余成员。
     if (item?.isFolder && Array.isArray(item.items)) {
       const filtered = filterSuperPanelPinnedCommands(item.items, match)
       if (filtered.changed) changed = true
-
-      if (filtered.items.length === 0) {
-        changed = true
-        continue
-      }
-
-      if (filtered.items.length === 1) {
-        changed = true
-        nextItems.push(filtered.items[0])
-        continue
-      }
 
       nextItems.push(filtered.changed ? { ...item, items: filtered.items } : item)
       continue

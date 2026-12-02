@@ -15,13 +15,25 @@ import { onBeforeUnmount, ref } from 'vue'
 type Drop = 'merge' | 'before' | 'after'
 type Intent = { tile: HTMLElement; action: Drop }
 const emit = defineEmits<{
-  dropItem: [source: string, target: string, action: Drop]
+  dropItem: [source: string, target: string, action: Drop, originId?: string, inside?: boolean]
   dragging: [active: boolean]
+  leaveFolder: []
 }>()
 const grid = ref<HTMLElement>()
-let pointer: { id: number; source: HTMLElement; x: number; y: number } | undefined
+let pointer:
+  | {
+      id: number
+      source: HTMLElement
+      sourceGrid: HTMLElement
+      originId?: string
+      x: number
+      y: number
+    }
+  | undefined
 let ghost: HTMLElement | undefined
 let intent: Intent | undefined
+let insideFolder = false
+let outsideSince: number | undefined
 let readyAt = 0
 let frame = 0
 let x = 0
@@ -39,10 +51,11 @@ function clearIntent(): void {
 
 /**
  * Find the nearest top-level tile, allowing a pointer to land in the grid gap.
+ * @param surface Grid currently receiving the drag.
  * @param bounds Visible scrolling viewport.
  * @returns Proposed action or no destination.
  */
-function destination(bounds: DOMRect): Intent | undefined {
+function destination(surface: HTMLElement, bounds: DOMRect): Intent | undefined {
   if (
     !grid.value ||
     !pointer ||
@@ -54,7 +67,7 @@ function destination(bounds: DOMRect): Intent | undefined {
     return
   let nearest: HTMLElement | undefined
   let distance = Infinity
-  for (const tile of grid.value.children as HTMLCollectionOf<HTMLElement>) {
+  for (const tile of surface.children as HTMLCollectionOf<HTMLElement>) {
     const r = tile.getBoundingClientRect()
     const dx = Math.max(r.left - x, x - r.right, 0)
     const dy = Math.max(r.top - y, y - r.bottom, 0)
@@ -65,11 +78,18 @@ function destination(bounds: DOMRect): Intent | undefined {
     }
     if (d === 0) break
   }
+  // A shortcut leaving a folder can land in the unused space after the last tile.
+  const last = surface.lastElementChild as HTMLElement | null
+  if (pointer.originId && !insideFolder && last && distance > 144) {
+    const end = last.getBoundingClientRect()
+    if (y >= end.bottom || (y >= end.top && x > end.right)) return { tile: last, action: 'after' }
+  }
   if (!nearest || nearest === pointer.source || distance > 144) return
   // Use the visible icon, independently of label wrapping and panel width.
   const icon = nearest.firstElementChild!.getBoundingClientRect()
   const mid = (icon.left + icon.right) / 2
   if (
+    !insideFolder &&
     !pointer.source.hasAttribute('data-folder') &&
     Math.abs(x - mid) <= icon.width * 0.55 &&
     y >= icon.top - 3 &&
@@ -86,13 +106,27 @@ function destination(bounds: DOMRect): Intent | undefined {
  * @returns No value.
  */
 function preview(now: number, scroll: boolean): void {
-  if (!grid.value || !ghost) return
-  const bounds = grid.value.getBoundingClientRect()
-  if (scroll && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom) {
-    if (y < bounds.top + 16) grid.value.scrollTop -= 6
-    else if (y > bounds.bottom - 16) grid.value.scrollTop += 6
+  if (!grid.value || !ghost || !pointer) return
+  if (insideFolder) {
+    const popup = pointer.sourceGrid.closest('.folder-popup-panel')?.getBoundingClientRect()
+    const outside =
+      popup && (y < popup.top || y > popup.bottom || x < popup.left || x > popup.right)
+    if (!outside) outsideSince = undefined
+    else if (outsideSince === undefined) outsideSince = now
+    else if (now - outsideSince >= 220) {
+      // Capture belongs to the root grid, so closing the popup keeps this gesture alive.
+      insideFolder = false
+      clearIntent()
+      emit('leaveFolder')
+    }
   }
-  const next = destination(bounds)
+  const surface = insideFolder ? pointer.sourceGrid : grid.value
+  const bounds = surface.getBoundingClientRect()
+  if (scroll && x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom) {
+    if (y < bounds.top + 16) surface.scrollTop -= 6
+    else if (y > bounds.bottom - 16) surface.scrollTop += 6
+  }
+  const next = destination(surface, bounds)
   if (next?.tile !== intent?.tile || next?.action !== intent?.action) {
     clearIntent()
     intent = next
@@ -122,6 +156,8 @@ function tick(now: number): void {
 function cancel(): void {
   const old = pointer
   pointer = undefined
+  insideFolder = false
+  outsideSince = undefined
   cancelAnimationFrame(frame)
   clearIntent()
   if (ghost) {
@@ -141,14 +177,24 @@ function cancel(): void {
 /**
  * Start tracking only the primary button on a top-level tile.
  * @param event Initial pointer event.
+ * @param originId Source folder when the popup forwards a press.
  * @returns No value.
  */
-function press(event: PointerEvent): void {
+function press(event: PointerEvent, originId?: string): void {
   if (event.button !== 0 || !event.isPrimary || pointer) return
   suppressClick = false
   const source = (event.target as HTMLElement).closest<HTMLElement>('[data-item-key]')
-  if (!source || source.parentElement !== grid.value) return
-  pointer = { id: event.pointerId, source, x: event.clientX, y: event.clientY }
+  const sourceGrid = originId ? (event.currentTarget as HTMLElement) : grid.value
+  if (!source || !sourceGrid || source.parentElement !== sourceGrid) return
+  insideFolder = !!originId
+  pointer = {
+    id: event.pointerId,
+    source,
+    sourceGrid,
+    originId,
+    x: event.clientX,
+    y: event.clientY
+  }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', release)
   window.addEventListener('pointercancel', lostCapture)
@@ -188,12 +234,14 @@ function release(event: PointerEvent): void {
   x = event.clientX
   y = event.clientY
   preview(performance.now(), false)
+  const { originId } = pointer
+  const inside = insideFolder
   const from = pointer.source.dataset.itemKey
   const to = intent?.tile.dataset.itemKey
   const action = intent?.tile.dataset.drop
   cancel()
   if (from && to && (action === 'merge' || action === 'before' || action === 'after'))
-    emit('dropItem', from, to, action)
+    emit('dropItem', from, to, action, originId, inside)
 }
 
 /**
@@ -231,24 +279,24 @@ function guardClick(event: MouseEvent): void {
   }
 }
 
-defineExpose({ cancel })
+defineExpose({ cancel, press, guardClick })
 onBeforeUnmount(cancel)
 </script>
 
-<style scoped>
-:deep(.drag-origin) {
+<style>
+:is(.pinned-grid, .folder-popup-grid) > .drag-origin {
   opacity: 0.5;
 }
-:deep([data-item-key]) {
+:is(.pinned-grid, .folder-popup-grid) > [data-item-key] {
   position: relative;
   touch-action: none;
 }
-:deep([data-drop='merge']) {
+:is(.pinned-grid, .folder-popup-grid) > [data-drop='merge'] {
   background: var(--active-bg);
   box-shadow: inset 0 0 0 2px var(--primary-color);
 }
-:deep([data-drop='before'])::before,
-:deep([data-drop='after'])::after {
+:is(.pinned-grid, .folder-popup-grid) > [data-drop='before']::before,
+:is(.pinned-grid, .folder-popup-grid) > [data-drop='after']::after {
   content: '';
   position: absolute;
   top: 10%;
@@ -258,13 +306,13 @@ onBeforeUnmount(cancel)
   background: var(--primary-color);
   pointer-events: none;
 }
-:deep([data-drop='before'])::before {
+:is(.pinned-grid, .folder-popup-grid) > [data-drop='before']::before {
   left: 0;
 }
-:deep([data-drop='after'])::after {
+:is(.pinned-grid, .folder-popup-grid) > [data-drop='after']::after {
   right: 0;
 }
-:global(.panel-drag-ghost) {
+.panel-drag-ghost {
   position: fixed;
   top: 0;
   left: 0;

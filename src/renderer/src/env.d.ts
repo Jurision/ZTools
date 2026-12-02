@@ -414,6 +414,7 @@ declare global {
         callback: (data: {
           type: string
           commands?: any[]
+          disabledPluginPaths?: string[]
           results?: any[]
           clipboardContent?: any
           windowInfo?: SuperPanelWindowInfo | null

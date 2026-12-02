@@ -685,39 +685,9 @@ export class SuperPanelManager {
     }
   }
 
-  private filterPinnedCommandsForDisplay(commands: any[]): any[] {
-    const disabledPluginPaths = pluginsAPI.getDisabledPluginSet()
-    const visibleCommands: any[] = []
-
-    for (const command of commands) {
-      if (command?.isFolder && Array.isArray(command.items)) {
-        const visibleItems = command.items.filter(
-          (item: any) => !(item?.type === 'plugin' && disabledPluginPaths.has(item.path))
-        )
-
-        if (visibleItems.length === 1) {
-          visibleCommands.push(visibleItems[0])
-        } else if (visibleItems.length > 1) {
-          visibleCommands.push({
-            ...command,
-            items: visibleItems
-          })
-        }
-        continue
-      }
-
-      if (command?.type === 'plugin' && disabledPluginPaths.has(command.path)) {
-        continue
-      }
-
-      visibleCommands.push(command)
-    }
-
-    return visibleCommands
-  }
-
   /**
-   * 加载固定列表
+   * Send the complete editable layout and a separate visibility mask for disabled plugins.
+   * @returns No value.
    */
   private loadPinnedCommands(): void {
     try {
@@ -728,12 +698,11 @@ export class SuperPanelManager {
         pinnedCommands = []
       }
 
-      const visiblePinnedCommands = this.filterPinnedCommandsForDisplay(pinnedCommands)
-
       // 发送固定列表到超级面板窗口
       this.sendToSuperPanel('super-panel-data', {
         type: 'pinned',
-        commands: visiblePinnedCommands,
+        commands: pinnedCommands,
+        disabledPluginPaths: [...pluginsAPI.getDisabledPluginSet()],
         windowInfo: this.currentWindowInfo
       })
     } catch (error) {
