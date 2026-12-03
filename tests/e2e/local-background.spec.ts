@@ -330,6 +330,49 @@ test('original calculator behavior is preserved with chronological saving in a h
     expect(await inPlugin(app, name, 'window.ztools.db.allDocs("paper/")')).toEqual(
       persistedBeforeSearch
     )
+    // Use the host sub-input and both create entry points with the destination date folded.
+    for (const trigger of [
+      "document.querySelector('#history-new').click()",
+      "window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyN',ctrlKey:true,bubbles:true}))"
+    ]) {
+      await inPlugin(
+        app,
+        name,
+        `${namedRow}.closest('details').querySelector('summary').click();true`
+      )
+      await host.locator('.search-input').fill('报价备注')
+      await expect
+        .poll(() => inPlugin(app!, name, `${namedRow}.querySelector('small').textContent`))
+        .toBe('报价备注 · 200000*1.5')
+      expect(await inPlugin(app, name, `${namedRow}.querySelector('span').textContent`)).toBe(
+        '测试 USD'
+      )
+      await inPlugin(
+        app,
+        name,
+        `document.querySelector('#history-list').style.maxHeight='78px'; ${trigger};true`
+      )
+      await expect(host.locator('.search-input')).toHaveValue('')
+      await expect
+        .poll(() =>
+          inPlugin(
+            app!,
+            name,
+            `(() => {
+        const list = document.querySelector('#history-list')
+        const item = list.querySelector('.history-item[aria-current="true"]')
+        const bounds = list.getBoundingClientRect(), row = item?.getBoundingClientRect()
+        return [item?.textContent, item?.closest('details').open, row && row.top >= bounds.top - 1 && row.bottom <= bounds.bottom + 1, document.activeElement?.matches('.calc textarea')]
+      })()`
+          )
+        )
+        .toEqual(['空白稿纸', true, true, true])
+      await inPlugin(
+        app,
+        name,
+        `document.querySelector('#history-list').style.maxHeight='';window.PaperHistory.active.navigate(${JSON.stringify(firstId)}); true`
+      )
+    }
     // All destructive steps below touch only the temporary profile seeded by this test.
     const deleteTarget = persistedBeforeSearch.find((doc: any) => doc._id !== firstId)._id
     const targetRow = `Array.from(document.querySelectorAll('.history-item')).find(item=>item.dataset.id===${JSON.stringify(deleteTarget)}).closest('.history-row')`

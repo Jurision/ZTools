@@ -696,3 +696,51 @@ test('pinned papers from different dates form one reorderable section', () => {
   )
   assert.equal(f.history.move('days', 'pinned', 'other', false), false)
 })
+
+test('unnamed previews prefer the first nonempty remark and fall back to the first expression', () => {
+  const f = fixture()
+  const paper = f.store.current()
+  const rows = [
+    { expression: '70*2', remark: '  ' },
+    { expression: '80*3', remark: '运费' },
+    { expression: '90+4', remark: '费用小计' }
+  ]
+  f.app.state.calcList = rows
+  const preview = () => {
+    const previews = new Map()
+    f.history.visibleGroups(previews)
+    return previews.get(paper._id)
+  }
+  assert.deepEqual(preview(), { title: '运费', detail: '' })
+  f.history.search('９０＋４')
+  assert.deepEqual(preview(), { title: '90+4 · 费用小计', detail: '' })
+  paper.label = '账目'
+  assert.deepEqual(preview(), { title: '账目', detail: '90+4 · 费用小计' })
+  f.history.search('费用')
+  assert.deepEqual(preview(), { title: '账目', detail: '费用小计 · 90+4' })
+  f.history.search('账目')
+  assert.deepEqual(preview(), { title: '账目', detail: '' })
+  f.history.search('')
+  paper.label = core.defaultTitle(paper.createAt)
+  rows.forEach((row) => {
+    row.remark = ' '
+  })
+  assert.deepEqual(preview(), { title: '70*2', detail: '' })
+  assert.equal(f.records.size, 0)
+})
+test('new paper clears the query only after current changes have been saved', () => {
+  const f = fixture()
+  const original = f.store.currentId
+  f.app.state.calcList = [{ expression: '17*3', remark: '运费' }]
+  f.history.search('运费')
+  f.fail()
+  assert.equal(f.history.navigate(), false)
+  assert.equal(f.history.query, '运费')
+  assert.equal(f.store.currentId, original)
+  f.recover()
+  assert.equal(f.history.navigate(), true)
+  assert.equal(f.history.query, '')
+  assert.notEqual(f.store.currentId, original)
+  assert.equal(f.records.get(original).calcList[0].remark, '运费')
+  assert.ok(f.history.visiblePapers().some((p) => p._id === f.store.currentId))
+})
