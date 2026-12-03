@@ -580,3 +580,45 @@ test('reopening an empty-row record restores an input without rewriting stored h
   assert.equal(f.history.flush(), true)
   assert.equal(f.records.get(id).calcList[0].expression, '6*7')
 })
+
+test('pins survive reload and deletion undo, keep search order and preserve the active sheet', () => {
+  const ids = ['paper/1500000000000', 'paper/1600000000000', 'paper/1650000000000']
+  const f = fixture(
+    ids.map((_id) => ({ _id, _rev: '1', label: '报价', calcList: [{ expression: '1+2' }] }))
+  )
+  const blank = f.store.currentId
+  assert.equal(f.history.togglePin(blank), false)
+  assert.equal(f.history.togglePin(ids[1]), true)
+  assert.equal(f.history.togglePin(ids[0]), true)
+  assert.equal(f.store.currentId, blank)
+  f.history.search('报价')
+  const order = () => f.history.visiblePapers().map((p) => p._id)
+  assert.deepEqual(order(), [ids[1], ids[0], ids[2]])
+  const reopened = fixture([...f.records.values()])
+  reopened.history.search('报价')
+  assert.deepEqual(
+    reopened.history.visiblePapers().map((p) => p._id),
+    order()
+  )
+  assert.equal(f.history.remove(ids[0]), true)
+  assert.equal(f.history.undoRemove(), true)
+  assert.equal(f.records.get(ids[0]).pinned, true)
+  assert.deepEqual(order(), [ids[1], ids[0], ids[2]])
+  assert.equal(f.history.togglePin(ids[1]), true)
+  assert.deepEqual(order(), [ids[0], ids[2], ids[1]])
+  assert.equal(f.records.get(ids[1]).pinned, undefined)
+})
+
+test('failed pin preserves persisted state and concurrent editor contents', () => {
+  const id = 'paper/1500000000000'
+  const f = fixture([{ _id: id, _rev: '1', calcList: [{ expression: '1+2' }] }])
+  f.fail()
+  assert.equal(f.history.togglePin(id), false)
+  assert.equal(f.history.visiblePapers().find((p) => p._id === id).pinned, undefined)
+  assert.equal(f.records.get(id).pinned, undefined)
+  assert.equal(f.feedback.at(-1)[1], true)
+  f.recover()
+  f.app.state.calcList[0].expression = '7*6'
+  assert.equal(f.history.togglePin(id), true)
+  assert.equal(f.records.get(f.store.currentId).calcList[0].expression, '7*6')
+})

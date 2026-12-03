@@ -83,16 +83,51 @@
       },
       /**
        * Read matching papers, including edits that have not reached autosave yet.
-       * @returns {Array} Matching records in their existing chronological order.
+       * @returns {Array} Matching records, pinned first and chronological within each group.
        */
       visiblePapers() {
-        return store.papers.filter((paper) =>
-          matchesPaper(
-            paper,
-            api.query,
-            paper._id === store.currentId ? app.state.calcList : paper.calcList
+        return store.papers
+          .filter((paper) =>
+            matchesPaper(
+              paper,
+              api.query,
+              paper._id === store.currentId ? app.state.calcList : paper.calcList
+            )
           )
-        )
+          .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true))
+      },
+      /**
+       * Persist a pin without selecting that sheet or losing editor changes on conflict.
+       * @param {string} id Identity of the history row.
+       * @returns {boolean} Whether the pin change was saved.
+       */
+      togglePin(id) {
+        const paper = store.papers.find((item) => item._id === id)
+        if (!paper || !api.flush() || scope.PaperCore.isUntouched(paper)) return false
+        // Commit a copy with the revision obtained by flushing pending edits first.
+        const next = { ...paper }
+        if (next.pinned) delete next.pinned
+        else next.pinned = true
+        try {
+          const result = store.db.put(next)
+          if (!result?.ok || !result.rev) {
+            notify(
+              result?.name === 'conflict'
+                ? '置顶状态未保存：稿纸已被其他窗口修改，请重新打开'
+                : '置顶状态保存失败，请重试',
+              true
+            )
+            return false
+          }
+          paper._rev = result.rev
+          if (next.pinned) paper.pinned = true
+          else delete paper.pinned
+          notify(next.pinned ? '已置顶' : '已取消置顶')
+          return true
+        } catch {
+          notify('置顶状态保存失败，请重试', true)
+          return false
+        }
       },
       /**
        * Capture mutations made directly by original row components.
@@ -384,7 +419,7 @@
         row.className = 'history-row'
         row.setAttribute('aria-current', String(paper._id === history.store.currentId))
         const untouched = scope.PaperCore.isUntouched(paper)
-        const date = document.createElement('span')
+        const date = document.createElement('small')
         date.textContent = untouched ? '空白稿纸' : paperDate(paper.createAt)
         if (untouched) date.title = '输入后自动保存'
         const automatic = scope.PaperCore.defaultTitle(paper.createAt)
@@ -397,12 +432,12 @@
         item.className = 'history-item'
         item.dataset.id = paper._id
         item.setAttribute('aria-current', row.getAttribute('aria-current'))
-        item.append(date)
-        if (paper.label && paper.label !== automatic) {
-          const label = document.createElement('small')
-          label.textContent = paper.label
-          item.append(label)
-        }
+        const custom = paper.label && paper.label !== automatic
+        const title = document.createElement('span')
+        title.textContent = custom ? paper.label : date.textContent
+        item.title = untouched ? '输入后自动保存' : title.textContent
+        item.append(title)
+        if (custom) item.append(date)
         item.onclick = () => history.navigate(paper._id)
         item.ondblclick = () => startEditing(paper)
         const rename = document.createElement('button')
@@ -420,7 +455,17 @@
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>'
         remove.onclick = () => history.remove(paper._id)
         row.append(item, rename)
-        if (!untouched) row.append(remove)
+        if (!untouched) {
+          const pin = document.createElement('button')
+          pin.className = 'history-pin'
+          pin.title = paper.pinned ? '取消置顶' : '置顶稿纸'
+          pin.setAttribute('aria-label', pin.title)
+          pin.setAttribute('aria-pressed', String(paper.pinned === true))
+          pin.innerHTML =
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 7 3 3v2H6v-2l3-3-1-7Z"/><path d="M12 15v6"/></svg>'
+          pin.onclick = () => history.togglePin(paper._id)
+          row.append(pin, remove)
+        }
         list.append(row)
       }
       const input = list.querySelector('.history-rename-input')
@@ -487,7 +532,7 @@
       input.onblur = () => {
         if (!rebuilding) finishEditing(true)
       }
-      block.append(date, input)
+      block.append(input, date)
       return block
     }
     return render

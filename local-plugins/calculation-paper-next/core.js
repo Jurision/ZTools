@@ -276,6 +276,7 @@
       ...(typeof raw._rev === 'string' ? { _rev: raw._rev } : {}),
       label: typeof raw.label === 'string' ? raw.label.slice(0, 120) : defaultTitle(createAt),
       createAt,
+      ...(raw.pinned === true ? { pinned: true } : {}),
       updateAt: Number.isFinite(raw.updateAt) ? raw.updateAt : createAt,
       calcList,
       ...(typeof raw.sourceId === 'string' ? { sourceId: raw.sourceId } : {})

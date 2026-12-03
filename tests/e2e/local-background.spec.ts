@@ -201,6 +201,23 @@ test('original calculator behavior is preserved with chronological saving in a h
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelector("#history-status").textContent'))
       .toContain('已自动保存')
+    const namedRow = `document.querySelector('.history-item[data-id="${firstId}"]')`
+    expect(await inPlugin(app, name, `${namedRow}.querySelector('span').textContent`)).toBe(
+      '测试 USD'
+    )
+    expect(await inPlugin(app, name, `${namedRow}.querySelector('small').textContent`)).toMatch(
+      /\d{4}\/\d{2}\/\d{2}/
+    )
+    const pin = `${namedRow}.closest('.history-row').querySelector('.history-pin')`
+    await inPlugin(app, name, `${pin}.click(); true`)
+    expect(await inPlugin(app, name, "document.querySelector('.history-item').dataset.id")).toBe(
+      firstId
+    )
+    expect(await inPlugin(app, name, `${pin}.getAttribute('aria-pressed')`)).toBe('true')
+    await inPlugin(app, name, `${pin}.click(); true`)
+    expect(
+      await inPlugin(app, name, "document.querySelector('.history-item').dataset.id")
+    ).not.toBe(firstId)
     const persistedBeforeSearch = await inPlugin(app, name, 'window.ztools.db.allDocs("paper/")')
     await host.locator('.search-input').fill('测试')
     await expect

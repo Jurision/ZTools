@@ -51,13 +51,16 @@
   padding: 10px 8px;
   margin-bottom: 4px;
 }
+.history-item > span,
 .history-item small {
   display: block;
-  color: #888;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.history-item small {
   margin-top: 3px;
+  color: #737373;
 }
 .history-item[aria-current='true'] {
   background: #e8e4dc !important;
@@ -67,11 +70,8 @@
 }
 .history-item:not(.editing) {
   box-sizing: border-box;
-  min-height: 58px;
-  padding-right: 8px;
-}
-.history-item small {
-  padding-right: 44px;
+  min-height: 62px;
+  padding-right: 24px;
 }
 .history-item.editing {
   box-sizing: border-box;
@@ -90,20 +90,28 @@
   background: #fff;
   outline: none;
 }
+#paper-history .history-pin,
 #paper-history .history-rename,
 #paper-history .history-delete {
   position: absolute;
-  top: 30px;
-  right: 4px;
+  top: 0;
+  right: 0;
   width: 22px;
-  height: 22px;
+  height: 20px;
   padding: 3px;
   opacity: 0;
   color: #888;
 }
 #paper-history .history-rename {
-  right: 28px;
+  top: 20px;
 }
+#paper-history .history-delete {
+  top: 40px;
+}
+#paper-history .history-pin[aria-pressed='true'],
+#paper-history .history-row:hover .history-pin,
+#paper-history .history-row:focus-within .history-pin,
+#paper-history .history-row[aria-current='true'] .history-pin,
 #paper-history .history-row:hover .history-rename,
 #paper-history .history-row[aria-current='true'] .history-rename,
 #paper-history .history-rename:focus-visible,
@@ -112,11 +120,16 @@
 #paper-history .history-delete:focus-visible {
   opacity: 1;
 }
+#paper-history .history-pin:hover,
 #paper-history .history-rename:hover,
 #paper-history .history-delete:hover {
   color: inherit;
   background: rgba(0, 0, 0, 0.06);
 }
+.history-pin[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+.history-pin svg,
 .history-rename svg,
 .history-delete svg {
   width: 16px;
@@ -183,9 +196,13 @@
     background: #262729;
     border-color: #5d5850;
   }
+  #paper-history .history-pin:hover,
   #paper-history .history-rename:hover,
   #paper-history .history-delete:hover {
     background: rgba(255, 255, 255, 0.08);
+  }
+  .history-item small {
+    color: #bdbdbd;
   }
   #history-delete-toast {
     background: #eee;
