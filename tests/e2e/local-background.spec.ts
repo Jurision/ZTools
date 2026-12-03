@@ -147,10 +147,26 @@ test('original calculator behavior is preserved with chronological saving in a h
       .toContain('已自动保存')
     const firstId = await inPlugin(app, name, 'window.PaperHistory.active.store.currentId')
     await inPlugin(app, name, 'document.querySelector("#history-new").click()')
-    await enterFormula(app, name, '100/4')
+    await enterFormula(app, name, '783450')
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelector("#history-status").textContent'))
       .toContain('已自动保存')
+    // Numeric-only unnamed papers keep the same time label before and during a content search.
+    const currentRow = '.history-item[aria-current="true"]'
+    const timeLabel = await inPlugin(
+      app,
+      name,
+      `document.querySelector('${currentRow}').textContent`
+    )
+    expect(timeLabel).toMatch(/^\d{2}:\d{2}$/)
+    await host.locator('.search-input').fill('783450')
+    await expect
+      .poll(() => inPlugin(app!, name, 'document.querySelectorAll(".history-item").length'))
+      .toBe(1)
+    expect(await inPlugin(app, name, `document.querySelector('${currentRow}').textContent`)).toBe(
+      timeLabel
+    )
+    await host.locator('.search-input').fill('')
     await inPlugin(app, name, `window.PaperHistory.active.navigate(${JSON.stringify(firstId)})`)
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelector(".calc textarea").value'))
@@ -342,8 +358,11 @@ test('original calculator behavior is preserved with chronological saving in a h
       )
       await host.locator('.search-input').fill('报价备注')
       await expect
+        .poll(() => inPlugin(app!, name, 'document.querySelectorAll(".history-item").length'))
+        .toBe(1)
+      await expect
         .poll(() => inPlugin(app!, name, `${namedRow}.querySelector('small').textContent`))
-        .toBe('报价备注 · 200000*1.5')
+        .toMatch(/^\d{2}:\d{2}$/)
       expect(await inPlugin(app, name, `${namedRow}.querySelector('span').textContent`)).toBe(
         '测试 USD'
       )

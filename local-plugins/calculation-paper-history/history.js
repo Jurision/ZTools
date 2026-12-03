@@ -29,59 +29,29 @@
     })
   }
   /**
-   * Normalize search text for matching full-width characters and mixed case.
-   * @param {string} value Search text or an editable field.
-   * @returns {string} Case-folded text.
+   * Match history metadata and editable content without changing stored records.
+   * @param {object} paper History record.
+   * @param {string} query User search text.
+   * @param {Array} rows Latest editor rows, or the stored rows for inactive papers.
+   * @returns {boolean} Whether the paper contains the query.
    */
-  function normalized(value) {
-    return String(value || '')
+  function matchesPaper(paper, query, rows = paper.calcList) {
+    const needle = String(query || '')
       .normalize('NFKC')
       .trim()
       .toLowerCase()
-  }
-  /**
-   * Derive a sidebar preview without assigning a name to the saved paper.
-   * @param {object} paper History record.
-   * @param {string} needle Normalized search query.
-   * @param {Array} rows Latest editable rows, including pending edits.
-   * @returns {object|null} Primary and secondary text, or null for an unmatched paper.
-   */
-  function paperPreview(paper, needle, rows) {
-    const custom =
-      paper.label !== scope.PaperCore.defaultTitle(paper.createAt) ? paper.label?.trim() : ''
-    let firstRemark = ''
-    let firstExpression = ''
-    let match = ''
-    for (const row of rows) {
-      const remark = row.remark?.trim() || ''
-      const expression = row.expression?.trim() || ''
-      firstRemark ||= remark
-      firstExpression ||= expression
-      if (!needle && (custom || firstRemark)) break
-      if (!needle) continue
-      // Show both fields from the first matching row, leading with the field that matched.
-      const remarkHit = normalized(remark).includes(needle)
-      if (remarkHit || normalized(expression).includes(needle)) {
-        const fields = remarkHit ? [remark, expression] : [expression, remark]
-        match = [...new Set(fields.filter(Boolean))].join(' · ')
-        break
-      }
-    }
-    if (needle && !match && !normalized(paper.label).includes(needle)) {
-      const date = paperDate(paper.createAt)
-      if (!date.includes(needle) && !date.replaceAll('/', '-').includes(needle)) return null
-    }
-    return { title: custom || match || firstRemark || firstExpression, detail: custom ? match : '' }
-  }
-  /**
-   * Test a query using the same rules as the preview.
-   * @param {object} paper History record.
-   * @param {string} query User query.
-   * @param {Array} rows Active or saved rows.
-   * @returns {boolean} Whether the paper is visible.
-   */
-  function matchesPaper(paper, query, rows = paper.calcList) {
-    return paperPreview(paper, normalized(query), rows) !== null
+    if (!needle) return true
+    const date = paperDate(paper.createAt)
+    const text = [
+      paper.label,
+      date,
+      date.replaceAll('/', '-'),
+      ...rows.flatMap(({ expression, remark }) => [expression, remark])
+    ]
+      .join('\n')
+      .normalize('NFKC')
+      .toLowerCase()
+    return text.includes(needle)
   }
   const layoutKey = 'history/sidebar-order'
   const daysScope = 'days'
@@ -166,22 +136,14 @@
       },
       /**
        * Build the sidebar using the full layout before applying a search filter.
-       * @param {Map} previews Optional destination for the text displayed by each matching row.
        * @returns {Map} Nonempty groups of matching sheets.
        */
-      visibleGroups(previews) {
-        const needle = normalized(api.query)
+      visibleGroups() {
         const groups = groupPapers(store.papers, layout.orders || {})
         for (const [key, papers] of groups) {
-          const matches = papers.filter((p) => {
-            const preview = paperPreview(
-              p,
-              needle,
-              p._id === store.currentId ? app.state.calcList : p.calcList
-            )
-            if (preview) previews?.set(p._id, preview)
-            return preview !== null
-          })
+          const matches = papers.filter((p) =>
+            matchesPaper(p, api.query, p._id === store.currentId ? app.state.calcList : p.calcList)
+          )
           if (matches.length) groups.set(key, matches)
           else groups.delete(key)
         }
@@ -632,8 +594,7 @@
       rebuilding = true
       list.replaceChildren()
       rebuilding = false
-      const previews = new Map()
-      const groups = history.visibleGroups(previews)
+      const groups = history.visibleGroups()
       if (history.query !== previousQuery) searchFolded.clear()
       previousQuery = history.query
       const collapsed = history.query.trim() ? searchFolded : folded
@@ -675,8 +636,9 @@
               ? paperDate(paper.createAt)
               : timeFormat.format(paper.createAt)
           date.title = untouched ? '输入后自动保存' : paperDate(paper.createAt)
+          const automatic = scope.PaperCore.defaultTitle(paper.createAt)
           if (editing?.id === paper._id) {
-            row.append(editor(date, scope.PaperCore.defaultTitle(paper.createAt)))
+            row.append(editor(date, automatic))
             section.append(row)
             continue
           }
@@ -689,17 +651,12 @@
             item.dataset.sortGroup = key
           }
           item.setAttribute('aria-current', row.getAttribute('aria-current'))
-          const preview = previews.get(paper._id)
+          const custom = paper.label && paper.label !== automatic
           const title = document.createElement('span')
-          title.textContent = preview.title || date.textContent
+          title.textContent = custom ? paper.label : date.textContent
           item.title = untouched ? '输入后自动保存' : title.textContent
           item.append(title)
-          if (preview.detail) {
-            date.textContent = preview.detail
-            date.title = preview.detail
-            item.title = [title.textContent, preview.detail].join('\n')
-          }
-          if (preview.title) item.append(date)
+          if (custom) item.append(date)
           item.onclick = () => history.navigate(paper._id)
           item.ondblclick = () => startEditing(paper)
           const rename = document.createElement('button')
