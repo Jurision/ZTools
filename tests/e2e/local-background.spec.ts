@@ -160,10 +160,54 @@ test('original calculator behavior is preserved with chronological saving in a h
     const records = await inPlugin(app, name, 'window.ztools.db.allDocs("paper/")')
     expect(records).toHaveLength(2)
     expect(records.find((doc: any) => doc._id === firstId).calcList[0].expression).toBe('128*3+61')
+    // Exercise the sidebar's native drag event handlers without directing the desktop mouse.
+    const movedIds = await inPlugin(
+      app,
+      name,
+      `(() => {
+      const items = [...document.querySelectorAll('.history-day .history-item[draggable="true"]')]
+      const [newer, older] = items
+      const transfer = new DataTransfer()
+      const fire = (node, type) => node.dispatchEvent(new DragEvent(type,{ bubbles:true,cancelable:true,dataTransfer:transfer,clientY:newer.getBoundingClientRect().top + 1 }))
+      fire(older,'dragstart')
+      fire(newer,'dragover')
+      fire(newer,'drop')
+      return [older.dataset.id,newer.dataset.id]
+    })()`
+    )
+    expect(
+      await inPlugin(
+        app,
+        name,
+        "[...document.querySelectorAll('.history-item[draggable=true]')].map(n=>n.dataset.id)"
+      )
+    ).toEqual(movedIds)
     await inPlugin(app, name, 'location.reload(); true')
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelectorAll(".history-item").length'))
       .toBe(3)
+    expect(
+      await inPlugin(
+        app,
+        name,
+        "[...document.querySelectorAll('.history-item[draggable=true]')].map(n=>n.dataset.id)"
+      )
+    ).toEqual(movedIds)
+    expect(
+      await inPlugin(
+        app,
+        name,
+        `(() => {
+      const day = document.querySelector('.history-day')
+      const heading = day.querySelector('summary')
+      const wasOpen = day.open
+      heading.click()
+      const closed = !day.open
+      heading.click()
+      return [wasOpen,closed,day.open,Math.round(day.querySelector('.history-item').getBoundingClientRect().height)]
+    })()`
+      )
+    ).toEqual([true, true, true, 40])
     await inPlugin(app, name, `window.PaperHistory.active.navigate(${JSON.stringify(firstId)})`)
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelector(".calc .result")?.textContent'))
@@ -206,7 +250,7 @@ test('original calculator behavior is preserved with chronological saving in a h
       '测试 USD'
     )
     expect(await inPlugin(app, name, `${namedRow}.querySelector('small').textContent`)).toMatch(
-      /\d{4}\/\d{2}\/\d{2}/
+      /^\d{2}:\d{2}$/
     )
     const pin = `${namedRow}.closest('.history-row').querySelector('.history-pin')`
     await inPlugin(app, name, `${pin}.click(); true`)
@@ -219,6 +263,12 @@ test('original calculator behavior is preserved with chronological saving in a h
       await inPlugin(app, name, "document.querySelector('.history-item').dataset.id")
     ).not.toBe(firstId)
     const persistedBeforeSearch = await inPlugin(app, name, 'window.ztools.db.allDocs("paper/")')
+    await inPlugin(
+      app,
+      name,
+      `${namedRow}.closest('details').querySelector('summary').click();true`
+    )
+    expect(await inPlugin(app, name, `${namedRow}.closest('details').open`)).toBe(false)
     await host.locator('.search-input').fill('测试')
     await expect
       .poll(() =>
@@ -229,10 +279,17 @@ test('original calculator behavior is preserved with chronological saving in a h
         )
       )
       .toEqual([firstId])
+    expect(await inPlugin(app, name, `${namedRow}.closest('details').open`)).toBe(true)
     await host.locator('.search-input').fill('')
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelectorAll(".history-item").length'))
       .toBe(3)
+    expect(await inPlugin(app, name, `${namedRow}.closest('details').open`)).toBe(false)
+    await inPlugin(
+      app,
+      name,
+      `${namedRow}.closest('details').querySelector('summary').click();true`
+    )
     // Background mode intentionally rejects detached windows; test the real main-host bridge.
     for (const text of ['测试', 'usd', '200000*1.5', '报价备注']) {
       await host.locator('.search-input').fill(text)

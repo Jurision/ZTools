@@ -53,6 +53,58 @@
       .toLowerCase()
     return text.includes(needle)
   }
+  const layoutKey = 'history/sidebar-order'
+  const daysScope = 'days'
+  const pinnedGroup = 'pinned'
+  const dayFormat = new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  })
+  const timeFormat = new Intl.DateTimeFormat('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  })
+
+  /**
+   * Keep new entries at the front and apply saved order to existing entries.
+   * @param {string[]} ids Current identities in creation order.
+   * @param {string[]} saved Previously ordered identities, possibly including removed records.
+   * @returns {string[]} Current identities in display order.
+   */
+  function orderedIds(ids, saved) {
+    if (!Array.isArray(saved)) return ids
+    const current = new Set(ids)
+    const ordered = [...new Set(saved)].filter((id) => current.delete(id))
+    return [...current, ...ordered]
+  }
+
+  /**
+   * Group by local creation day, with a separate section for pins from any date.
+   * @param {Array} papers Papers in chronological order.
+   * @param {object} orders Saved sequences keyed by group.
+   * @returns {Map} Ordered group keys and ordered member lists.
+   */
+  function groupPapers(papers, orders) {
+    const groups = new Map()
+    for (const paper of papers) {
+      const key = paper.pinned ? pinnedGroup : dayFormat.format(paper.createAt)
+      if (!groups.has(key)) groups.set(key, new Map())
+      groups.get(key).set(paper._id, paper)
+    }
+    const days = orderedIds(
+      [...groups.keys()].filter((key) => key !== pinnedGroup),
+      orders[daysScope]
+    )
+    if (groups.has(pinnedGroup)) days.unshift(pinnedGroup)
+    return new Map(
+      days.map((key) => {
+        const members = groups.get(key)
+        return [key, orderedIds([...members.keys()], orders[key]).map((id) => members.get(id))]
+      })
+    )
+  }
   /**
    * Synchronize the original calculator with revision-aware paper storage.
    * @param {object} app Original calculator instance.
@@ -68,6 +120,7 @@
     let undoTimer
     let undoDeadline = 0
     let deleted = []
+    let layout = store.db.get(layoutKey) || { _id: layoutKey, orders: {} }
     const api = {
       app,
       store,
@@ -82,19 +135,60 @@
         notify()
       },
       /**
-       * Read matching papers, including edits that have not reached autosave yet.
-       * @returns {Array} Matching records, pinned first and chronological within each group.
+       * Build the sidebar using the full layout before applying a search filter.
+       * @returns {Map} Nonempty groups of matching sheets.
+       */
+      visibleGroups() {
+        const groups = groupPapers(store.papers, layout.orders || {})
+        for (const [key, papers] of groups) {
+          const matches = papers.filter((p) =>
+            matchesPaper(p, api.query, p._id === store.currentId ? app.state.calcList : p.calcList)
+          )
+          if (matches.length) groups.set(key, matches)
+          else groups.delete(key)
+        }
+        return groups
+      },
+      /**
+       * List matching records in their sidebar order.
+       * @returns {Array} Matching records.
        */
       visiblePapers() {
-        return store.papers
-          .filter((paper) =>
-            matchesPaper(
-              paper,
-              api.query,
-              paper._id === store.currentId ? app.state.calcList : paper.calcList
-            )
-          )
-          .sort((a, b) => Number(b.pinned === true) - Number(a.pinned === true))
+        return [...api.visibleGroups().values()].flat()
+      },
+      /**
+       * Persist one group or row move without changing timestamps or editor contents.
+       * @param {string} group Date, pinned section, or day headers.
+       * @param {string} from Dragged identity.
+       * @param {string} to Drop target identity.
+       * @param {boolean} after Drop below the target.
+       * @returns {boolean} Whether a valid move was accepted.
+       */
+      move(group, from, to, after) {
+        if (from === to) return false
+        try {
+          // Read the latest revision so another window's changes to a different group survive.
+          layout = store.db.get(layoutKey) || { _id: layoutKey, orders: {} }
+          const groups = groupPapers(store.papers, layout.orders || {})
+          const sequence =
+            group === daysScope
+              ? [...groups.keys()].filter((k) => k !== pinnedGroup)
+              : (groups.get(group) || [])
+                  .filter((p) => !scope.PaperCore.isUntouched(p))
+                  .map((p) => p._id)
+          if (!sequence.includes(from) || !sequence.includes(to)) return false
+          const next = sequence.filter((id) => id !== from)
+          next.splice(next.indexOf(to) + Number(after), 0, from)
+          const doc = { ...layout, orders: { ...layout.orders, [group]: next } }
+          const saved = store.db.put(doc)
+          if (!saved?.ok || !saved.rev) throw new Error('order')
+          layout = { ...doc, _rev: saved.rev }
+          notify()
+          return true
+        } catch {
+          notify('排序未保存，请重试', true)
+          return false
+        }
       },
       /**
        * Persist a pin without selecting that sheet or losing editor changes on conflict.
@@ -391,6 +485,53 @@
     // Rename state survives list rebuilds triggered by autosave feedback.
     let editing = null
     let rebuilding = false
+    const folded = new Set()
+    const searchFolded = new Set()
+    let previousQuery = ''
+    let drag = null
+    let indicated = null
+    /**
+     * Finish the native drag session and clear its insertion mark.
+     * @returns {void} No return value.
+     */
+    function endDrag() {
+      if (indicated) delete indicated.dataset.drop
+      indicated = null
+      drag = null
+    }
+    list.addEventListener('dragstart', (event) => {
+      const source = event.target.closest('[data-sort-id]')
+      if (!source || !event.dataTransfer) return
+      drag = { group: source.dataset.sortGroup, id: source.dataset.sortId }
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-ztools-paper-order', drag.id)
+    })
+    list.addEventListener('dragover', (event) => {
+      if (indicated) delete indicated.dataset.drop
+      indicated = null
+      const target = event.target.closest('[data-sort-id]')
+      if (!drag || target?.dataset.sortGroup !== drag.group || target.dataset.sortId === drag.id)
+        return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      const rect = target.getBoundingClientRect()
+      target.dataset.drop = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+      indicated = target
+    })
+    list.addEventListener('drop', (event) => {
+      const target = event.target.closest('[data-sort-id]')
+      if (!drag || !target || target !== indicated) return
+      event.preventDefault()
+      const { group, id } = drag
+      const after = target.dataset.drop === 'after'
+      endDrag()
+      history.move(group, id, target.dataset.sortId, after)
+      render()
+    })
+    list.addEventListener('dragend', () => {
+      endDrag()
+      render()
+    })
     let last = ['', false]
     /**
      * Refresh matching history rows without navigating away from the current paper.
@@ -403,70 +544,104 @@
       renderToast()
       status.textContent = message
       status.dataset.error = String(error)
+      // A pending autosave may finish during a drag. Keep the source DOM until drop or cancellation.
+      if (drag) return
       rebuilding = true
       list.replaceChildren()
       rebuilding = false
-      const papers = history.visiblePapers()
-      if (!papers.length) {
+      const groups = history.visibleGroups()
+      if (history.query !== previousQuery) searchFolded.clear()
+      previousQuery = history.query
+      const collapsed = history.query.trim() ? searchFolded : folded
+      if (!groups.size) {
         const empty = document.createElement('p')
         empty.id = 'history-empty'
         empty.setAttribute('role', 'status')
         empty.textContent = '没有匹配的稿纸，清空搜索可查看全部'
         list.append(empty)
       }
-      for (const paper of papers) {
-        const row = document.createElement('div')
-        row.className = 'history-row'
-        row.setAttribute('aria-current', String(paper._id === history.store.currentId))
-        const untouched = scope.PaperCore.isUntouched(paper)
-        const date = document.createElement('small')
-        date.textContent = untouched ? '空白稿纸' : paperDate(paper.createAt)
-        if (untouched) date.title = '输入后自动保存'
-        const automatic = scope.PaperCore.defaultTitle(paper.createAt)
-        if (editing?.id === paper._id) {
-          row.append(editor(date, automatic))
-          list.append(row)
-          continue
+      for (const [key, papers] of groups) {
+        const section = document.createElement('details')
+        section.className = 'history-day'
+        section.open = !collapsed.has(key)
+        const heading = document.createElement('summary')
+        heading.textContent = key === pinnedGroup ? '置顶' : key
+        if (key !== pinnedGroup) {
+          heading.draggable = true
+          heading.dataset.sortGroup = daysScope
+          heading.dataset.sortId = key
         }
-        const item = document.createElement('button')
-        item.className = 'history-item'
-        item.dataset.id = paper._id
-        item.setAttribute('aria-current', row.getAttribute('aria-current'))
-        const custom = paper.label && paper.label !== automatic
-        const title = document.createElement('span')
-        title.textContent = custom ? paper.label : date.textContent
-        item.title = untouched ? '输入后自动保存' : title.textContent
-        item.append(title)
-        if (custom) item.append(date)
-        item.onclick = () => history.navigate(paper._id)
-        item.ondblclick = () => startEditing(paper)
-        const rename = document.createElement('button')
-        rename.className = 'history-rename'
-        rename.title = '重命名'
-        rename.setAttribute('aria-label', '重命名')
-        rename.innerHTML =
-          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>'
-        rename.onclick = () => startEditing(paper)
-        const remove = document.createElement('button')
-        remove.className = 'history-delete'
-        remove.title = '删除稿纸'
-        remove.setAttribute('aria-label', '删除稿纸')
-        remove.innerHTML =
-          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>'
-        remove.onclick = () => history.remove(paper._id)
-        row.append(item, rename)
-        if (!untouched) {
-          const pin = document.createElement('button')
-          pin.className = 'history-pin'
-          pin.title = paper.pinned ? '取消置顶' : '置顶稿纸'
-          pin.setAttribute('aria-label', pin.title)
-          pin.setAttribute('aria-pressed', String(paper.pinned === true))
-          pin.innerHTML =
-            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 7 3 3v2H6v-2l3-3-1-7Z"/><path d="M12 15v6"/></svg>'
-          pin.onclick = () => history.togglePin(paper._id)
-          row.append(pin, remove)
+        heading.onclick = (event) => {
+          event.preventDefault()
+          section.open = !section.open
+          if (section.open) collapsed.delete(key)
+          else collapsed.add(key)
         }
-        list.append(row)
+        section.append(heading)
+        list.append(section)
+        for (const paper of papers) {
+          const row = document.createElement('div')
+          row.className = 'history-row'
+          row.setAttribute('aria-current', String(paper._id === history.store.currentId))
+          const untouched = scope.PaperCore.isUntouched(paper)
+          const date = document.createElement('small')
+          date.textContent = untouched
+            ? '空白稿纸'
+            : key === pinnedGroup
+              ? paperDate(paper.createAt)
+              : timeFormat.format(paper.createAt)
+          date.title = untouched ? '输入后自动保存' : paperDate(paper.createAt)
+          const automatic = scope.PaperCore.defaultTitle(paper.createAt)
+          if (editing?.id === paper._id) {
+            row.append(editor(date, automatic))
+            section.append(row)
+            continue
+          }
+          const item = document.createElement('button')
+          item.className = 'history-item'
+          item.dataset.id = paper._id
+          if (!untouched) {
+            item.draggable = true
+            item.dataset.sortId = paper._id
+            item.dataset.sortGroup = key
+          }
+          item.setAttribute('aria-current', row.getAttribute('aria-current'))
+          const custom = paper.label && paper.label !== automatic
+          const title = document.createElement('span')
+          title.textContent = custom ? paper.label : date.textContent
+          item.title = untouched ? '输入后自动保存' : title.textContent
+          item.append(title)
+          if (custom) item.append(date)
+          item.onclick = () => history.navigate(paper._id)
+          item.ondblclick = () => startEditing(paper)
+          const rename = document.createElement('button')
+          rename.className = 'history-rename'
+          rename.title = '重命名'
+          rename.setAttribute('aria-label', '重命名')
+          rename.innerHTML =
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/></svg>'
+          rename.onclick = () => startEditing(paper)
+          const remove = document.createElement('button')
+          remove.className = 'history-delete'
+          remove.title = '删除稿纸'
+          remove.setAttribute('aria-label', '删除稿纸')
+          remove.innerHTML =
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>'
+          remove.onclick = () => history.remove(paper._id)
+          row.append(item, rename)
+          if (!untouched) {
+            const pin = document.createElement('button')
+            pin.className = 'history-pin'
+            pin.title = paper.pinned ? '取消置顶' : '置顶稿纸'
+            pin.setAttribute('aria-label', pin.title)
+            pin.setAttribute('aria-pressed', String(paper.pinned === true))
+            pin.innerHTML =
+              '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 7 3 3v2H6v-2l3-3-1-7Z"/><path d="M12 15v6"/></svg>'
+            pin.onclick = () => history.togglePin(paper._id)
+            row.append(pin, remove)
+          }
+          section.append(row)
+        }
       }
       const input = list.querySelector('.history-rename-input')
       if (input) {

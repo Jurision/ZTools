@@ -19,7 +19,11 @@ function fixture(initial = []) {
   const feedback = []
   let tick = 1700000000000
   const db = {
-    allDocs: () => [...records.values()].map((doc) => structuredClone(doc)),
+    get: (id) => structuredClone(records.get(id)),
+    allDocs: (prefix) =>
+      [...records.values()]
+        .filter((p) => p._id.startsWith(prefix))
+        .map((doc) => structuredClone(doc)),
     put: (doc) => {
       if (
         failed ||
@@ -621,4 +625,74 @@ test('failed pin preserves persisted state and concurrent editor contents', () =
   f.app.state.calcList[0].expression = '7*6'
   assert.equal(f.history.togglePin(id), true)
   assert.equal(f.records.get(f.store.currentId).calcList[0].expression, '7*6')
+})
+
+test('day headers and saved sheets can be reordered separately without changing their contents', () => {
+  const times = [
+    new Date(2023, 9, 1, 8),
+    new Date(2023, 9, 1, 12),
+    new Date(2023, 9, 1, 17),
+    new Date(2023, 9, 2, 10)
+  ]
+  const docs = times.map((d, i) => ({
+    _id: 'paper/' + d.getTime(),
+    _rev: '1',
+    createAt: d.getTime(),
+    label: i === 1 ? 'other' : 'match',
+    calcList: [{ expression: String(i) }]
+  }))
+  const f = fixture(docs)
+  const [a, b, c, d] = docs.map((p) => p._id)
+  f.history.search('match')
+  const [second, first] = [...f.history.visibleGroups().keys()]
+  assert.ok(first && second && first !== second)
+  assert.equal(f.history.move(first, a, c, false), true)
+  assert.equal(f.history.move(first, d, a, true), false)
+  assert.equal(f.history.move('days', first, second, false), true)
+  assert.deepEqual(
+    f.history.visiblePapers().map((p) => p._id),
+    [a, c, d]
+  )
+  const restored = fixture([...f.records.values()])
+  assert.deepEqual(
+    restored.history
+      .visibleGroups()
+      .get(first)
+      .map((p) => p._id),
+    [a, c, b]
+  )
+  restored.history.search('match')
+  assert.deepEqual([...restored.history.visibleGroups().keys()], [first, second])
+  assert.equal(restored.history.move(first, a, c, true), true)
+  assert.deepEqual(
+    restored.history.visiblePapers().map((p) => p._id),
+    [c, a, d]
+  )
+  assert.deepEqual(
+    docs,
+    docs.map((p) => f.records.get(p._id))
+  )
+  f.fail()
+  assert.equal(f.history.move(first, c, a, false), false)
+  assert.deepEqual(
+    f.history.visiblePapers().map((p) => p._id),
+    [a, c, d]
+  )
+  assert.equal(f.feedback.at(-1)[1], true)
+})
+
+test('pinned papers from different dates form one reorderable section', () => {
+  const ids = ['paper/1500000000000', 'paper/1600000000000']
+  const f = fixture(
+    ids.map((_id) => ({ _id, _rev: '1', pinned: true, calcList: [{ expression: '1' }] }))
+  )
+  assert.equal(f.history.move('pinned', ids[0], ids[1], false), true)
+  assert.deepEqual(
+    f.history
+      .visibleGroups()
+      .get('pinned')
+      .map((p) => p._id),
+    ids
+  )
+  assert.equal(f.history.move('days', 'pinned', 'other', false), false)
 })
