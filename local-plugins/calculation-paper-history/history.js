@@ -491,9 +491,15 @@
     }
     const button = document.createElement('button')
     button.id = 'history-new'
+    button.type = 'button'
+    button.title = '新建稿纸'
+    button.setAttribute('aria-label', '新建稿纸')
     button.innerHTML =
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新建稿纸</span>'
-    button.onclick = createPaper
+    button.onclick = (event) => {
+      event.stopPropagation()
+      void createPaper()
+    }
     const list = document.createElement('nav')
     list.id = 'history-list'
     const status = document.createElement('button')
@@ -624,6 +630,9 @@
     const render = (message = last[0], error = last[1]) => {
       last = [message, error]
       aside.hidden = history.sidebarHidden
+      // Keep the same new-paper control reachable when its usual parent is hidden.
+      const buttonParent = aside.hidden ? document.body : aside
+      if (button.parentElement !== buttonParent) buttonParent.append(button)
       document.body.classList.toggle('paper-history-hidden', aside.hidden)
       toggle.setAttribute('aria-expanded', String(!aside.hidden))
       toggle.title = aside.hidden ? '展开稿纸历史' : '收起稿纸历史'

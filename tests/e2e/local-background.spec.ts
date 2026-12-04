@@ -542,6 +542,47 @@ test('original calculator behavior is preserved with chronological saving in a h
         inPlugin(app!, name, 'document.querySelector(".calc .result")?.textContent.trim()')
       )
       .toBe('81')
+    await inPlugin(app, name, 'document.querySelector("#history-toggle").click()')
+    // A programmatic click on a hidden button would pass; hit-test the on-screen plus first.
+    expect(
+      await inPlugin(
+        app,
+        name,
+        `(() => {
+      const b = document.querySelector('#history-new')
+      const r = b.getBoundingClientRect()
+      return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    })()`
+      )
+    ).toBe(true)
+    await inPlugin(app, name, 'document.querySelector("#history-new").click()')
+    await expect
+      .poll(() => inPlugin(app!, name, 'document.querySelector(".calc textarea").value'))
+      .toBe('')
+    expect(await inPlugin(app, name, 'window.PaperHistory.active.store.currentId')).not.toBe(
+      emptyId
+    )
+    expect(
+      await inPlugin(
+        app,
+        name,
+        `window.ztools.db.get(${JSON.stringify(emptyId)}).calcList[0].expression`
+      )
+    ).toBe('9*9')
+    await enterFormula(app, name, '12÷3')
+    await inPlugin(
+      app,
+      name,
+      "window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyN',ctrlKey:true,bubbles:true}))"
+    )
+    await expect
+      .poll(() => inPlugin(app!, name, 'document.querySelector(".calc textarea").value'))
+      .toBe('')
+    expect(await inPlugin(app, name, 'document.querySelector("#paper-history").hidden')).toBe(true)
+    await inPlugin(app, name, 'document.querySelector("#history-toggle").click()')
+    expect(
+      await inPlugin(app, name, 'document.querySelectorAll("#paper-history #history-new").length')
+    ).toBe(1)
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((win) => win.isVisible())
