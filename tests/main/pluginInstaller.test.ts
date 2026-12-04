@@ -1,16 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import AdmZip from 'adm-zip'
 import { packZpx } from '../../src/main/utils/zpxArchive'
 
-const state = vi.hoisted(() => ({
-  pluginDir: `/tmp/ztools-plugin-installer-${process.pid}`
-}))
+const state = await vi.hoisted(async () => {
+  // 安装器在导入时读取路径，提前为本次测试分配独立的系统临时目录。
+  const { mkdtemp } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const tempDir = await mkdtemp(join(tmpdir(), 'ztools-plugin-installer-'))
+  return { tempDir, pluginDir: join(tempDir, 'plugins') }
+})
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/tmp' },
+  app: { getPath: () => state.tempDir },
   shell: { showItemInFolder: vi.fn() }
 }))
 
@@ -47,6 +52,10 @@ import {
 import { requestPluginMarket } from '../../src/main/api/renderer/pluginMarketConfig'
 
 const tempDirs: string[] = []
+
+afterAll(async () => {
+  await fs.rm(state.tempDir, { recursive: true, force: true })
+})
 
 async function createPackage(
   version: string,
