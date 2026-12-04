@@ -92,7 +92,7 @@ test('original calculator behavior is preserved with chronological saving in a h
     await expect(
       host.locator('.app-item, .list-item').filter({ hasText: '计算稿纸' }).first()
     ).toBeVisible({ timeout: 30_000 })
-    const expressions = ['200000*1.5', '4/34', '30*1.15', '0.1+0.2', '(3+4)×2', '100÷8'],
+    const expressions = ['200000*1.5', '4/34', '30*1.15', '0.1+0.2', '(3+4)×2', '12÷3×2', '100÷8'],
       baseline: string[] = []
     for (const name of names) {
       await host.evaluate(
@@ -114,10 +114,11 @@ test('original calculator behavior is preserved with chronological saving in a h
         // Feed supported ASCII operators to the untouched original editor, then compare its output.
         const normalized = expression.replace(/×/g, '*').replace(/÷/g, '/')
         expect(quick!.expression).toBe(normalized)
-        await enterFormula(app, name, normalized)
+        const input = name === names[0] ? normalized : expression
+        await enterFormula(app, name, input)
         await expect
           .poll(() => inPlugin(app!, name, 'document.querySelector(".calc textarea").value'))
-          .toBe(normalized)
+          .toBe(input)
         await expect
           .poll(() =>
             inPlugin(app!, name, 'document.querySelector(".calc .result")?.textContent.trim()')
@@ -139,6 +140,7 @@ test('original calculator behavior is preserved with chronological saving in a h
       '34.5',
       '0.3',
       '14',
+      '8',
       '12.5'
     ])
     const name = names[1]
@@ -170,7 +172,12 @@ test('original calculator behavior is preserved with chronological saving in a h
     await inPlugin(app, name, `window.PaperHistory.active.navigate(${JSON.stringify(firstId)})`)
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelector(".calc textarea").value'))
-      .toBe('100/8')
+      .toBe('100÷8')
+    await expect
+      .poll(() =>
+        inPlugin(app!, name, 'document.querySelector(".calc .result").textContent.trim()')
+      )
+      .toBe('12.5')
     await enterFormula(app, name, '128*3+61')
     await inPlugin(app, name, 'window.dispatchEvent(new Event("blur")); true')
     const records = await inPlugin(app, name, 'window.ztools.db.allDocs("paper/")')
@@ -198,10 +205,20 @@ test('original calculator behavior is preserved with chronological saving in a h
         "[...document.querySelectorAll('.history-item[draggable=true]')].map(n=>n.dataset.id)"
       )
     ).toEqual(movedIds)
+    // Collapsing frees the sidebar width; reopening the plugin restores the saved choice.
+    const editorWidth =
+      'Math.round(document.querySelector(".normal").getBoundingClientRect().width)'
+    const expandedWidth = await inPlugin(app, name, editorWidth)
+    await inPlugin(app, name, 'document.querySelector("#history-toggle").click()')
+    expect(await inPlugin(app, name, editorWidth)).toBe(expandedWidth + 166)
     await inPlugin(app, name, 'location.reload(); true')
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelectorAll(".history-item").length'))
       .toBe(3)
+    expect(await inPlugin(app, name, 'document.querySelector("#paper-history").hidden')).toBe(true)
+    expect(await inPlugin(app, name, editorWidth)).toBe(expandedWidth + 166)
+    await inPlugin(app, name, 'document.querySelector("#history-toggle").click()')
+    expect(await inPlugin(app, name, editorWidth)).toBe(expandedWidth)
     expect(
       await inPlugin(
         app,
@@ -220,10 +237,14 @@ test('original calculator behavior is preserved with chronological saving in a h
       heading.click()
       const closed = !day.open
       heading.click()
-      return [wasOpen,closed,day.open,Math.round(day.querySelector('.history-item').getBoundingClientRect().height)]
+      const style = getComputedStyle(heading)
+      const line = getComputedStyle(heading, '::after')
+      return [wasOpen,closed,day.open,Math.round(day.querySelector('.history-item').getBoundingClientRect().height),
+        style.fontSize, style.fontWeight, style.color !== getComputedStyle(day.querySelector('.history-item')).color,
+        line.borderTopStyle === 'solid' && parseFloat(line.borderTopWidth) > 0 && parseFloat(line.borderTopWidth) <= 1]
     })()`
       )
-    ).toEqual([true, true, true, 40])
+    ).toEqual([true, true, true, 40, '11px', '400', true, true])
     await inPlugin(app, name, `window.PaperHistory.active.navigate(${JSON.stringify(firstId)})`)
     await expect
       .poll(() => inPlugin(app!, name, 'document.querySelector(".calc .result")?.textContent'))

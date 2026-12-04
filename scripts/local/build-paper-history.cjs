@@ -35,6 +35,11 @@ script = once(
   'r.splice(r.indexOf(a),1),n(r)',
   'window.PaperHistory.removed(a._id),r.splice(r.indexOf(a),1),n(r)'
 )
+// Translate printed operators only at the two evaluator inputs. Keep the editor and saved rows verbatim.
+for (const argument of ['t', 'e']) {
+  const evaluate = `Iw.evaluate(${argument})`
+  script = once(script, evaluate, `Iw.evaluate(${argument}.replace(/×/g,"*").replace(/÷/g,"/"))`)
+}
 fs.mkdirSync(output, { recursive: true })
 for (const name of [
   'logo.png',
@@ -49,7 +54,7 @@ for (const name of [
 }
 const manifest = JSON.parse(asar.extractFile(source, 'plugin.json').toString())
 manifest.name = 'calculation-paper-next'
-manifest.version = '0.2.8'
+manifest.version = '0.2.9'
 manifest.pluginName = manifest.title = '计算稿纸（本地历史增强）'
 manifest.description = '保留原版计算稿纸，新增自动保存和日期历史'
 fs.writeFileSync(path.join(output, 'plugin.json'), JSON.stringify(manifest, null, 2))

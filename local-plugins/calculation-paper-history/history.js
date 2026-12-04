@@ -126,6 +126,31 @@
       store,
       query: '',
       /**
+       * Read the saved visibility, with older layouts expanded by default.
+       * @returns {boolean} Whether history is collapsed.
+       */
+      get sidebarHidden() {
+        return layout.sidebarHidden === true
+      },
+      /**
+       * Save the sidebar preference alongside the latest drag order.
+       * @param {boolean} hidden Whether the editor uses the full window width.
+       * @returns {boolean} Whether the preference was saved.
+       */
+      setSidebarHidden(hidden) {
+        try {
+          // Merge with the latest layout so another window's sorting survives this toggle.
+          const doc = { ...(store.db.get(layoutKey) || { _id: layoutKey }), sidebarHidden: hidden }
+          const saved = store.db.put(doc)
+          if (!saved?.ok || !saved.rev) throw new Error('layout')
+          layout = { ...doc, _rev: saved.rev }
+          notify()
+          return true
+        } catch {
+          return false
+        }
+      },
+      /**
        * Filter only the sidebar; keep the active editor and pending save untouched.
        * @param {string} text Search text from the host sub-input.
        * @returns {void} No return value.
@@ -453,6 +478,17 @@
     const aside = document.createElement('aside')
     aside.id = 'paper-history'
     aside.setAttribute('aria-label', '稿纸历史')
+    const toggle = document.createElement('button')
+    toggle.id = 'history-toggle'
+    toggle.type = 'button'
+    toggle.setAttribute('aria-controls', aside.id)
+    toggle.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>'
+    toggle.onclick = (event) => {
+      event.stopPropagation()
+      if (!history.setSidebarHidden(!history.sidebarHidden)) {
+        history.app.showMessage('侧栏状态未能保存，请重试', 'error')
+      }
+    }
     const button = document.createElement('button')
     button.id = 'history-new'
     button.innerHTML =
@@ -473,7 +509,7 @@
     undo.textContent = '撤回'
     undo.onclick = () => history.undoRemove()
     toast.append(toastText, undo)
-    aside.append(list, status, button, toast)
+    aside.append(list, status, button)
     let toastTimer
     /**
      * Update only the small undo toast while its deadline is running.
@@ -489,7 +525,8 @@
     }
     // Original window click handler focuses the last formula; history owns its clicks.
     aside.addEventListener('click', (event) => event.stopPropagation())
-    document.body.append(aside)
+    toast.addEventListener('click', (event) => event.stopPropagation())
+    document.body.append(aside, toggle, toast)
     // Rename state survives list rebuilds triggered by autosave feedback.
     let editing = null
     let rebuilding = false
@@ -586,6 +623,11 @@
      */
     const render = (message = last[0], error = last[1]) => {
       last = [message, error]
+      aside.hidden = history.sidebarHidden
+      document.body.classList.toggle('paper-history-hidden', aside.hidden)
+      toggle.setAttribute('aria-expanded', String(!aside.hidden))
+      toggle.title = aside.hidden ? '展开稿纸历史' : '收起稿纸历史'
+      toggle.setAttribute('aria-label', toggle.title)
       renderToast()
       status.textContent = message
       status.dataset.error = String(error)

@@ -1,3 +1,37 @@
+body {
+  --history-width: 166px;
+}
+body.paper-history-hidden {
+  --history-width: 0px;
+}
+#paper-history[hidden] {
+  display: none;
+}
+#history-toggle {
+  position: fixed;
+  top: 50%;
+  right: var(--history-width);
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px 0 0 5px;
+  background: #edf0f2;
+  color: #596d7d;
+  cursor: pointer;
+}
+#history-toggle svg {
+  width: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+#history-toggle[aria-expanded='false'] svg {
+  transform: rotate(180deg);
+}
 #paper-history {
   position: fixed;
   right: 0;
@@ -142,7 +176,7 @@
 }
 #history-delete-toast {
   position: fixed;
-  left: calc((100% - 166px) / 2);
+  left: calc((100% - var(--history-width)) / 2);
   bottom: 18px;
   transform: translateX(-50%);
   display: flex;
@@ -159,7 +193,11 @@
 #history-delete-toast[hidden] {
   display: none;
 }
-#paper-history #history-delete-undo {
+#history-delete-toast #history-delete-undo {
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
   padding: 3px 5px;
   color: #a8d0ff;
 }
@@ -175,13 +213,13 @@
   color: #c34436 !important;
 }
 .normal {
-  width: calc(100% - 166px) !important;
+  width: calc(100% - var(--history-width)) !important;
 }
 .btns {
-  left: calc((100% - 166px) / 2) !important;
+  left: calc((100% - var(--history-width)) / 2) !important;
 }
 .remark-it {
-  width: calc(100% - 166px) !important;
+  width: calc(100% - var(--history-width)) !important;
 }
 @media (prefers-color-scheme: dark) {
   #paper-history {
@@ -209,7 +247,11 @@
     background: #eee;
     color: #222;
   }
-  #paper-history #history-delete-undo {
+  #history-toggle {
+    background: #383d41;
+    color: #a2b3c1;
+  }
+  #history-delete-toast #history-delete-undo {
     color: #175fa8;
   }
 }
@@ -225,6 +267,26 @@
 }
 .history-day + .history-day {
   margin-top: 3px;
+}
+.history-day > summary[data-sort-id] {
+  font-size: 11px;
+  font-weight: 400;
+  color: #596d7d;
+  opacity: 1;
+}
+.history-day > summary[data-sort-id]::after {
+  content: '';
+  display: inline-block;
+  width: 20px;
+  margin-inline-start: 6px;
+  vertical-align: middle;
+  border-top: 1px solid currentColor;
+  opacity: 0.45;
+}
+@media (prefers-color-scheme: dark) {
+  .history-day > summary[data-sort-id] {
+    color: #a2b3c1;
+  }
 }
 [data-sort-id][data-drop='before'] {
   box-shadow: inset 0 2px Highlight;

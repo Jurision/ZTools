@@ -3,6 +3,24 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const core = require('../calculation-paper-next/core.js')
 const { PaperStore } = core
+
+test('sidebar visibility survives reopening and preserves other windows’ saved order', () => {
+  const id = 'history/sidebar-order'
+  const f = fixture([{ _id: id, orders: {} }])
+  assert.equal(f.history.sidebarHidden, false)
+  const orders = { days: ['2026/12/03', '2026/12/02'] }
+  f.records.set(id, { _id: id, _rev: '3', orders })
+  assert.equal(f.history.setSidebarHidden(true), true)
+  assert.deepEqual(f.records.get(id).orders, orders)
+  const reopened = fixture([...f.records.values()])
+  assert.equal(reopened.history.sidebarHidden, true)
+  reopened.fail()
+  assert.equal(reopened.history.setSidebarHidden(false), false)
+  assert.equal(reopened.history.sidebarHidden, true)
+  reopened.recover()
+  assert.equal(reopened.history.setSidebarHidden(false), true)
+  assert.equal(fixture([...reopened.records.values()]).history.sidebarHidden, false)
+})
 globalThis.PaperCore = core
 require('./history.js')
 /**
