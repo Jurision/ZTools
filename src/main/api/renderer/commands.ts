@@ -1,3 +1,7 @@
+import {
+  readPackagedWebAppIdentities,
+  mergePackagedWebApps
+} from '../../core/commandScanner/packagedWebApps'
 import { ipcMain, shell } from 'electron'
 import { execFile } from 'child_process'
 import type { PluginManager } from '../../managers/pluginManager'
@@ -5,7 +9,9 @@ import { promises as fs } from 'fs'
 import path from 'path'
 import { normalizeIconPath, toZToolsIconUrl } from '../../common/iconUtils'
 import { launchApp, type ConfirmDialogOptions } from '../../core/commandLauncher'
-import { scanApplications } from '../../core/commandScanner'
+import { scanApplications, type Command } from '../../core/commandScanner'
+import { applicationResultKey, normalizeApplicationPath } from '@shared/applicationIdentity'
+import { readInstalledRegistrationSnapshot } from '../../core/commandScanner/installedRegistrationSnapshot'
 import {
   hasStaleUwpIconCache,
   hasUwpPackageSnapshotChanged
@@ -33,6 +39,7 @@ interface LastMatchState {
 interface AppsCacheRefreshResult {
   apps: any[]
   cacheUpdated: boolean
+  complete: boolean
 }
 
 interface UwpAppsScanResult {
@@ -57,10 +64,11 @@ export class AppsAPI {
     this.catalogProvider = provider
     this.catalogInvalidator = invalidate
   }
-  // v5: Windows Start Menu 整体递归、桌面仅扫描顶层，并废弃可能仅含 UWP 的旧缓存。
-  private static readonly APP_CACHE_VERSION = 5
+  // Reconcile indexes left stale by the previous all-or-nothing Windows scan.
+  private static readonly APP_CACHE_VERSION = 17
   private static readonly APP_CACHE_VERSION_KEY = 'cached-commands-version'
   private static readonly UWP_PACKAGE_SNAPSHOT_KEY = 'cached-uwp-package-snapshot'
+  private static readonly INSTALLATION_SNAPSHOT_KEY = 'cached-installed-registration-snapshot'
   private mainWindow: Electron.BrowserWindow | null = null
   private pluginManager: PluginManager | null = null
   private launchParam: any = null
@@ -69,6 +77,21 @@ export class AppsAPI {
   private isLocalAppSearchEnabled = true
   private afterFirstAppsReadyCallback: (() => void) | null = null
   private hasNotifiedFirstAppsReady = false
+  private refreshQueue: Promise<unknown> = Promise.resolve()
+
+  /**
+   * Serialize all cache writers, including manual refresh, startup repair and package events.
+   * @param operation Scan/merge operation; it reads the latest cache after entering the queue.
+   * @returns Operation result; a rejected scan does not poison subsequent refreshes.
+   */
+  private runAppsRefresh<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.refreshQueue.then(operation, operation)
+    this.refreshQueue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
   /** 由外部注入，用于在多屏场景下正确显示窗口（跟随光标所在屏幕） */
   private showWindowCallback?: () => void
 
@@ -273,7 +296,7 @@ export class AppsAPI {
         }
 
         if (cacheVersion !== AppsAPI.APP_CACHE_VERSION) {
-          console.log('[Commands] 检测到旧版应用缓存，将重新扫描以刷新本地化名称索引...')
+          console.log('[Commands] 检测到旧版应用缓存，将重新扫描以刷新应用名称和启动身份...')
         } else if (hasOldFormat) {
           console.log('[Commands] 检测到旧格式图标缓存，将重新扫描并更新为 ztools-icon 协议...')
         } else if (hasStaleUwpIcons || hasUwpPackageChanges) {
@@ -281,7 +304,7 @@ export class AppsAPI {
             // Win32 缓存仍然有效时只替换 UWP 条目，避免包变化触发快捷方式全量扫描。
             const reason = hasStaleUwpIcons ? '失效的 UWP 图标缓存' : 'UWP 包注册变化'
             console.log(`[Commands] 检测到${reason}，仅刷新 UWP 应用...`)
-            const apps = this.replaceCachedUwpApps(cachedApps, currentUwpPackageSnapshot)
+            const apps = await this.replaceCachedUwpApps(cachedApps, currentUwpPackageSnapshot)
             this.notifyFirstAppsReady()
             return apps
           } catch (error) {
@@ -311,10 +334,10 @@ export class AppsAPI {
    * 扫描当前用户的 UWP 应用并生成缓存命令。
    *
    * @param knownUwpPackageSnapshot 调用方已经读取的包注册快照。
-   * @returns UWP 命令和可用的包注册快照。
+   * @returns 完成包内网页应用身份核对后的 UWP 命令及注册快照 Promise。
    * @throws UWP 应用枚举失败时抛出。
    */
-  private scanUwpApps(knownUwpPackageSnapshot?: string[]): UwpAppsScanResult {
+  private async scanUwpApps(knownUwpPackageSnapshot?: string[]): Promise<UwpAppsScanResult> {
     const uwpApps = UwpManager.getUwpApps()
     const apps: any[] = []
     const seenPaths = new Set<string>()
@@ -342,8 +365,10 @@ export class AppsAPI {
       }
     }
 
-    console.log(`获取到 ${uwpApps.length} 个 UWP 应用，去重后 ${apps.length} 个`)
-    return { apps, packageSnapshot }
+    const identities = await readPackagedWebAppIdentities(uwpApps)
+    const resolved = mergePackagedWebApps(apps, identities)
+    console.log(`获取到 ${uwpApps.length} 个 UWP 应用，去重后 ${resolved.length} 个`)
+    return { apps: resolved, packageSnapshot }
   }
 
   /**
@@ -351,25 +376,33 @@ export class AppsAPI {
    *
    * @param cachedApps 已确认版本有效的应用缓存。
    * @param knownUwpPackageSnapshot 调用方已经读取的包注册快照。
-   * @returns 替换 UWP 条目后的完整应用列表。
+   * @returns 替换 UWP 条目后的完整应用列表 Promise。
    * @throws UWP 枚举或数据库写入失败时抛出。
    */
-  private replaceCachedUwpApps(cachedApps: any[], knownUwpPackageSnapshot?: string[]): any[] {
-    const uwpScan = this.scanUwpApps(knownUwpPackageSnapshot)
+  private async replaceCachedUwpApps(
+    cachedApps: any[],
+    knownUwpPackageSnapshot?: string[]
+  ): Promise<any[]> {
+    return this.runAppsRefresh(async () => {
+      // Another refresh may have added native applications while this package event was queued.
+      const latest = databaseAPI.dbGet('cached-commands')
+      if (Array.isArray(latest)) cachedApps = latest
+      const uwpScan = await this.scanUwpApps(knownUwpPackageSnapshot)
 
-    // 保留全部非 UWP 命令，只替换 path 带 uwp: 前缀的缓存条目。
-    const apps = [
-      ...cachedApps.filter(
-        (app) => typeof app?.path !== 'string' || !app.path.toLowerCase().startsWith('uwp:')
-      ),
-      ...uwpScan.apps
-    ]
-    databaseAPI.dbPut('cached-commands', apps)
-    if (uwpScan.packageSnapshot) {
-      databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpScan.packageSnapshot)
-    }
-    console.log(`[Commands] UWP 应用缓存已独立刷新，共 ${apps.length} 个应用`)
-    return apps
+      // 保留全部非 UWP 命令，只替换 path 带 uwp: 前缀的缓存条目。
+      const apps = [
+        ...cachedApps.filter(
+          (app) => typeof app?.path !== 'string' || !app.path.toLowerCase().startsWith('uwp:')
+        ),
+        ...uwpScan.apps
+      ]
+      databaseAPI.dbPut('cached-commands', apps)
+      if (uwpScan.packageSnapshot) {
+        databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpScan.packageSnapshot)
+      }
+      console.log(`[Commands] UWP 应用缓存已独立刷新，共 ${apps.length} 个应用`)
+      return apps
+    })
   }
 
   /**
@@ -379,6 +412,17 @@ export class AppsAPI {
    * @returns 扫描结果和持久化缓存是否发生更新。
    */
   private async scanAndCacheApps(
+    knownUwpPackageSnapshot?: string[]
+  ): Promise<AppsCacheRefreshResult> {
+    return this.runAppsRefresh(() => this.performAppsScan(knownUwpPackageSnapshot))
+  }
+
+  /**
+   * Publish verified additions or replace an authoritative inventory while holding the cache writer queue.
+   * @param knownUwpPackageSnapshot Optional startup package snapshot.
+   * @returns Published entries and separate flags for cache changes and successful reconciliation.
+   */
+  private async performAppsScan(
     knownUwpPackageSnapshot?: string[]
   ): Promise<AppsCacheRefreshResult> {
     let fallbackApps: any[] = []
@@ -395,21 +439,41 @@ export class AppsAPI {
     console.log(`扫描到 ${apps.length} 个本地应用`)
 
     if (!scanResult.complete) {
-      console.error('[Commands] 本地应用扫描不完整，不覆盖现有缓存:', scanResult.errors)
-      if (fallbackApps.length > 0) {
-        return { apps: fallbackApps, cacheUpdated: false }
-      }
-
-      // 首次启动没有旧缓存时允许临时展示成功来源，但保持数据库为空以便下次重试。
+      console.warn('[Commands] 部分来源未完成，合并已发现的应用并保留旧入口:', scanResult.errors)
       if (process.platform === 'win32') {
         try {
-          const uwpScan = this.scanUwpApps(knownUwpPackageSnapshot)
-          apps.push(...uwpScan.apps)
+          apps.push(...(await this.scanUwpApps(knownUwpPackageSnapshot)).apps)
         } catch (error) {
           console.error('[Commands] 部分扫描后获取 UWP 应用失败:', error)
         }
       }
-      return { apps, cacheUpdated: false }
+      // Preserve richer saved identities during a partial scan. A shared executable or name
+      // alone is insufficient to identify different installations or hosted apps.
+      const routes = new Set<string>()
+      const identities = new Set<string>()
+      for (const item of fallbackApps as Command[]) {
+        for (const route of [
+          item.path,
+          ...(item.sourcePaths || []),
+          ...(item.launchVariants || []).map((v) => v.path)
+        ]) {
+          routes.add(normalizeApplicationPath(route))
+        }
+        identities.add(applicationResultKey(item))
+      }
+      const additions = apps.filter(
+        (item) =>
+          !routes.has(normalizeApplicationPath(item.path)) &&
+          !(item.sourcePaths || []).some((route) => routes.has(normalizeApplicationPath(route))) &&
+          !identities.has(applicationResultKey(item))
+      )
+      const merged = [...fallbackApps, ...additions]
+      // Invalidate the completed snapshot so reconciliation survives an application restart.
+      if (databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)) {
+        databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, null)
+      }
+      if (additions.length) databaseAPI.dbPut('cached-commands', merged)
+      return { apps: merged, cacheUpdated: additions.length > 0, complete: false }
     }
 
     let uwpPackageSnapshot = knownUwpPackageSnapshot
@@ -418,7 +482,7 @@ export class AppsAPI {
     // Windows 平台：获取 UWP 应用并合并
     if (process.platform === 'win32') {
       try {
-        const uwpScan = this.scanUwpApps(knownUwpPackageSnapshot)
+        const uwpScan = await this.scanUwpApps(knownUwpPackageSnapshot)
         apps.push(...uwpScan.apps)
         uwpPackageSnapshot = uwpScan.packageSnapshot
         console.log(`合并 UWP 后共 ${apps.length} 个应用`)
@@ -442,24 +506,31 @@ export class AppsAPI {
     try {
       databaseAPI.dbPut('cached-commands', apps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
+      const complete = process.platform !== 'win32' || uwpScanSucceeded
+      if (!complete || scanResult.registrationSnapshot)
+        databaseAPI.dbPut(
+          AppsAPI.INSTALLATION_SNAPSHOT_KEY,
+          complete ? scanResult.registrationSnapshot : null
+        )
       if (process.platform === 'win32' && uwpScanSucceeded && uwpPackageSnapshot) {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpPackageSnapshot)
       }
       console.log('[Commands] 应用列表已缓存到数据库')
-      return { apps, cacheUpdated: true }
+      return { apps, cacheUpdated: true, complete }
     } catch (error) {
       console.error('[Commands] 缓存应用列表失败:', error)
-      return { apps, cacheUpdated: false }
+      return { apps, cacheUpdated: false, complete: false }
     }
   }
 
   /**
    * 刷新应用缓存（当检测到应用文件夹变化时调用）
+   * @returns 是否成功刷新；false 要求监听器稍后重试。
    */
-  public async refreshAppsCache(): Promise<void> {
+  public async refreshAppsCache(): Promise<boolean> {
     if (!this.isLocalAppSearchEnabled) {
       console.log('[Commands] 本地应用搜索已关闭，跳过刷新缓存')
-      return
+      return true
     }
 
     console.log('[Commands] 开始刷新应用缓存...')
@@ -467,40 +538,41 @@ export class AppsAPI {
       const result = await this.scanAndCacheApps()
       if (result.cacheUpdated) {
         this.invalidateCommandsCache(true)
-        console.log('[Commands] 应用缓存刷新成功')
-      } else {
-        console.warn('[Commands] 应用扫描不完整，已保留原缓存')
       }
+      return result.complete
     } catch (error) {
       console.error('[Commands] 刷新应用缓存失败:', error)
+      return false
     }
   }
 
   /**
    * 仅刷新持久化缓存中的 UWP 应用，避免包事件触发 Win32 快捷方式扫描。
    *
-   * @returns 刷新完成后的 Promise；缓存不可用或刷新失败时保留原缓存。
+   * @returns 是否成功刷新；缓存不可用或刷新失败时保留原缓存并要求重试。
    */
-  public async refreshUwpAppsCache(): Promise<void> {
-    if (process.platform !== 'win32' || !this.isLocalAppSearchEnabled) return
+  public async refreshUwpAppsCache(): Promise<boolean> {
+    if (process.platform !== 'win32' || !this.isLocalAppSearchEnabled) return true
 
     try {
       const cachedApps = databaseAPI.dbGet('cached-commands')
       const cacheVersion = databaseAPI.dbGet(AppsAPI.APP_CACHE_VERSION_KEY)
       if (!Array.isArray(cachedApps) || cachedApps.length === 0) {
         console.log('[Commands] 尚无完整应用缓存，跳过独立 UWP 刷新并等待首次扫描')
-        return
+        return false
       }
       if (cacheVersion !== AppsAPI.APP_CACHE_VERSION) {
         console.log('[Commands] 应用缓存版本过旧，跳过独立 UWP 刷新并等待修复性扫描')
-        return
+        return false
       }
 
-      this.replaceCachedUwpApps(cachedApps)
+      await this.replaceCachedUwpApps(cachedApps)
       this.invalidateCommandsCache(true)
+      return true
     } catch (error) {
       // 保持旧快照或旧缓存版本，让下一次事件或启动校验继续重试。
       console.error('[Commands] 独立刷新 UWP 应用失败，将在后续重试:', error)
+      return false
     }
   }
 
@@ -524,6 +596,17 @@ export class AppsAPI {
       // 复核失败不影响实时监听和下次启动校验。
       console.error('[Commands] PackageCatalog 建立后的包快照复核失败:', error)
     }
+  }
+
+  /**
+   * Detect registry-only installs or offline changes using a lightweight fingerprint.
+   * @returns Whether current registrations still need a complete application scan.
+   */
+  public async haveInstalledRegistrationsChanged(): Promise<boolean> {
+    if (process.platform !== 'win32' || !this.isLocalAppSearchEnabled) return false
+    const previous = databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)
+    // A pending repair must still run if the lightweight probe itself is unavailable.
+    return !previous || previous !== (await readInstalledRegistrationSnapshot())
   }
 
   /**

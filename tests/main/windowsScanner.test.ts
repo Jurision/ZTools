@@ -85,11 +85,13 @@ describe('deduplicateCommands', () => {
       {
         name: 'App',
         path: 'C:\\Users\\test\\Start Menu\\Programs\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\Program Files\\App\\app.exe'
       },
       {
         name: 'App',
         path: 'C:\\ProgramData\\Start Menu\\Programs\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\Program Files\\App\\app.exe'
       }
     ]
@@ -105,11 +107,13 @@ describe('deduplicateCommands', () => {
       {
         name: 'App',
         path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\Program Files\\App\\app.exe'
       },
       {
         name: 'App',
         path: 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\Program Files\\App\\app.exe'
       }
     ]
@@ -118,22 +122,24 @@ describe('deduplicateCommands', () => {
     expect(result[0].name).toBe('App')
   })
 
-  it('应保留不同名但同目标的应用（核心特性）', () => {
+  it('同目标同参数的不同名称合并并保留搜索别名', () => {
     const apps = [
       {
         name: '原神',
         path: 'C:\\Users\\test\\Start Menu\\原神.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\miHoYo\\launcher.exe'
       },
       {
         name: '米哈游启动器',
         path: 'C:\\Users\\test\\Start Menu\\米哈游启动器.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\miHoYo\\launcher.exe'
       }
     ]
     const result = deduplicateCommands(apps)
-    expect(result).toHaveLength(2)
-    expect(result.map((a) => a.name).sort()).toEqual(['原神', '米哈游启动器'].sort())
+    expect(result).toHaveLength(1)
+    expect(result[0].aliases).toContain('米哈游启动器')
   })
 
   it('应保留同名但不同目标的应用', () => {
@@ -141,11 +147,13 @@ describe('deduplicateCommands', () => {
       {
         name: 'App',
         path: 'C:\\Users\\test\\Start Menu\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\v1\\app.exe'
       },
       {
         name: 'App',
         path: 'C:\\ProgramData\\Start Menu\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\v2\\app.exe'
       }
     ]
@@ -158,11 +166,13 @@ describe('deduplicateCommands', () => {
       {
         name: 'App',
         path: 'C:\\Users\\Start Menu\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\App\\APP.EXE'
       },
       {
         name: 'app',
         path: 'C:\\ProgramData\\Start Menu\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'c:\\app\\app.exe'
       }
     ]
@@ -172,8 +182,20 @@ describe('deduplicateCommands', () => {
 
   it('应保留第一个出现的重复项', () => {
     const apps = [
-      { name: 'App', path: 'C:\\first\\App.lnk', icon: 'icon1', _dedupeTarget: 'C:\\app.exe' },
-      { name: 'App', path: 'C:\\second\\App.lnk', icon: 'icon2', _dedupeTarget: 'C:\\app.exe' }
+      {
+        name: 'App',
+        path: 'C:\\first\\App.lnk',
+        icon: 'icon1',
+        launchSignature: 'default',
+        _dedupeTarget: 'C:\\app.exe'
+      },
+      {
+        name: 'App',
+        path: 'C:\\second\\App.lnk',
+        icon: 'icon2',
+        launchSignature: 'default',
+        _dedupeTarget: 'C:\\app.exe'
+      }
     ]
     const result = deduplicateCommands(apps)
     expect(result[0].icon).toBe('icon1')
@@ -184,6 +206,7 @@ describe('deduplicateCommands', () => {
       {
         name: 'App',
         path: 'C:\\Users\\Start Menu\\App.lnk',
+        launchSignature: 'default',
         _dedupeTarget: 'C:\\app.exe'
       }
     ]
@@ -197,74 +220,7 @@ describe('deduplicateCommands', () => {
   })
 })
 
-// ========== parseUrlFile ==========
-
-describe('parseUrlFile', () => {
-  it('应正确解析含应用协议的 .url 文件', async () => {
-    vi.mock('fs/promises', () => ({
-      default: {
-        readFile: vi.fn()
-      }
-    }))
-
-    const fsPromises = (await import('fs/promises')).default
-    const mockedReadFile = vi.mocked(fsPromises.readFile)
-    mockedReadFile.mockResolvedValue(
-      '[InternetShortcut]\nURL=steam://rungameid/12345\nIconFile=C:\\steam.ico'
-    )
-
-    const { parseUrlFile } = await import('../../src/main/core/commandScanner/windowsScanner')
-    const result = await parseUrlFile('test.url')
-
-    expect(result).not.toBeNull()
-    expect(result!.url).toBe('steam://rungameid/12345')
-    expect(result!.iconFile).toBe('C:\\steam.ico')
-  })
-
-  it('应返回 null 对于 http:// 链接', async () => {
-    const fsPromises = (await import('fs/promises')).default
-    const mockedReadFile = vi.mocked(fsPromises.readFile)
-    mockedReadFile.mockResolvedValue('[InternetShortcut]\nURL=http://example.com')
-
-    const { parseUrlFile } = await import('../../src/main/core/commandScanner/windowsScanner')
-    const result = await parseUrlFile('test.url')
-
-    expect(result).toBeNull()
-  })
-
-  it('应返回 null 对于 https:// 链接', async () => {
-    const fsPromises = (await import('fs/promises')).default
-    const mockedReadFile = vi.mocked(fsPromises.readFile)
-    mockedReadFile.mockResolvedValue('[InternetShortcut]\nURL=https://example.com')
-
-    const { parseUrlFile } = await import('../../src/main/core/commandScanner/windowsScanner')
-    const result = await parseUrlFile('test.url')
-
-    expect(result).toBeNull()
-  })
-
-  it('应返回 null 当文件无 URL 字段时', async () => {
-    const fsPromises = (await import('fs/promises')).default
-    const mockedReadFile = vi.mocked(fsPromises.readFile)
-    mockedReadFile.mockResolvedValue('[InternetShortcut]\nIconFile=test.ico')
-
-    const { parseUrlFile } = await import('../../src/main/core/commandScanner/windowsScanner')
-    const result = await parseUrlFile('test.url')
-
-    expect(result).toBeNull()
-  })
-
-  it('应返回 null 当文件读取失败时', async () => {
-    const fsPromises = (await import('fs/promises')).default
-    const mockedReadFile = vi.mocked(fsPromises.readFile)
-    mockedReadFile.mockRejectedValue(new Error('File not found'))
-
-    const { parseUrlFile } = await import('../../src/main/core/commandScanner/windowsScanner')
-    const result = await parseUrlFile('nonexistent.url')
-
-    expect(result).toBeNull()
-  })
-})
+// URL parsing is owned by the native scanner; its TS conversion contract is covered in windowsScannerFlat.test.ts.
 
 // ========== 配置常量 ==========
 

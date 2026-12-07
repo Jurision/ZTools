@@ -1,9 +1,16 @@
+import { discoverInstalledApplications, mergeInstalledApplications } from './windowsInstalledApps'
 import { extractAcronym } from '../../utils/common'
 import { getWindowsFlatScanPaths, getWindowsRecursiveScanPaths } from '../../utils/systemPaths'
 import { toZToolsIconUrl } from '../../common/iconUtils'
 import { WindowsShortcutScanner, type WindowsShortcutInfo } from '../native/index'
 import type { ApplicationScanResult, Command } from './types'
+import { deduplicateApplications } from '@shared/applicationIdentity'
 import { pLimit } from './utils'
+import {
+  reconcileInstalledLaunchers,
+  extendInstallationSnapshot,
+  getRetainedLauncherCommands
+} from './installedLaunchers'
 
 // ========== 配置 ==========
 
@@ -77,12 +84,42 @@ export function getIconUrl(appPath: string): string {
 }
 
 /**
+ * Identify document/file launch entries without treating executable shortcuts as files.
+ * @param target Resolved shortcut target or direct path.
+ * @returns Whether the target is a known document or web link rather than an application.
+ */
+function isDocumentSearchTarget(target: string): boolean {
+  return (
+    /\.(?:txt|md|pdf|docx?|xlsx?|pptx?|rtf|html?|csv|png|jpe?g|gif|webp|zip|7z|rar)$/i.test(
+      target
+    ) || /^https?:\/\//i.test(target)
+  )
+}
+
+/**
+ * Classify a resolved Windows shortcut target conservatively.
+ * @param target Actual launch target supplied by the native scanner.
+ * @returns Optional non-application source; known executables and application protocols stay apps.
+ */
+function classifyResolvedSearchTarget(target: string): 'files' | 'systemSettings' | undefined {
+  const value = target.trim()
+  if (/^ms-settings:/i.test(value) || /\.(?:msc|cpl)$/i.test(value)) return 'systemSettings'
+  if (/^(?:https?|file):/i.test(value)) return 'files'
+  // Drive letters are paths, not application protocols. Keep Steam/UWP/custom app protocols.
+  if (/^[a-z][a-z0-9+.-]+:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) return undefined
+  if (/\.(?:exe|com|bat|cmd|app|desktop)$/i.test(value)) return undefined
+  return 'files'
+}
+
+/**
  * 将原生模块扫描结果转换为 Command。
  *
  * desktop.ini 本地化名称、MUI 解析、.url 解析、.lnk 目标解析已迁移到原生模块实现；
- * TS 层只保留名称过滤、图标协议封装、首字母缩写和去重字段整理。
+ * TS 层保留名称过滤、图标协议封装、搜索来源分类和去重字段整理。
+ * @param entry 原生扫描器返回的快捷方式。
+ * @returns 带搜索来源元数据的指令，或过滤后的空值。
  */
-function toCommand(entry: WindowsShortcutInfo): (Command & { _dedupeTarget?: string }) | null {
+function toCommand(entry: WindowsShortcutInfo): Command | null {
   if (!entry.name || !entry.path) {
     return null
   }
@@ -100,7 +137,13 @@ function toCommand(entry: WindowsShortcutInfo): (Command & { _dedupeTarget?: str
     path: entry.path,
     icon: getIconUrl(entry.icon || entry.path),
     acronym: extractAcronym(entry.name),
-    _dedupeTarget: entry.targetPath || undefined
+    targetPath: entry.targetPath,
+    searchSource: entry.targetPath
+      ? classifyResolvedSearchTarget(entry.targetPath)
+      : isDocumentSearchTarget(entry.path)
+        ? 'files'
+        : undefined,
+    launchSignature: entry.launchSignature
   }
 }
 
@@ -142,23 +185,17 @@ async function scanSourceSafely(source: WindowsScanSource): Promise<WindowsScanS
 }
 
 /**
- * 去重：按名称+目标路径的组合去重（允许不同名但同目标的应用共存）
- * 对于 .lnk 快捷方式，使用 _dedupeTarget（目标路径）而非 .lnk 路径去重
- * 这样同名同目标但位于不同目录（用户/系统开始菜单）的快捷方式只保留一个
+ * Group installed applications while preserving alternative names and original launch actions.
+ * @param apps Scanned entries, optionally including the legacy temporary target field.
+ * @returns Clean commands; aliases and unresolved shortcuts remain available.
  */
 export function deduplicateCommands(apps: (Command & { _dedupeTarget?: string })[]): Command[] {
-  const uniqueApps = new Map<string, Command>()
-  apps.forEach((app) => {
-    // 优先使用 _dedupeTarget（快捷方式的目标路径）去重，降级为 path
-    const dedupeTarget = app._dedupeTarget || app.path
-    const dedupeKey = `${app.name.toLowerCase()}|${dedupeTarget.toLowerCase()}`
-    if (!uniqueApps.has(dedupeKey)) {
-      // 清除内部去重字段，不泄漏到外部
-      const { _dedupeTarget, ...cleanApp } = app
-      uniqueApps.set(dedupeKey, cleanApp)
-    }
-  })
-  return Array.from(uniqueApps.values())
+  return deduplicateApplications(
+    apps.map(({ _dedupeTarget, ...entry }) => ({
+      ...entry,
+      ...(_dedupeTarget && !entry.targetPath ? { targetPath: _dedupeTarget } : {})
+    }))
+  )
 }
 
 /**
@@ -167,6 +204,7 @@ export function deduplicateCommands(apps: (Command & { _dedupeTarget?: string })
  * @returns 扫描出的应用、完整性标记和失败来源摘要。
  */
 export async function scanApplications(): Promise<ApplicationScanResult> {
+  let available: Command[] = []
   try {
     // 每个来源使用独立 runner，单个目录超时或崩溃时仍保留其他来源结果。
     const sources: WindowsScanSource[] = [
@@ -200,23 +238,57 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
         const command = toCommand(entry)
         if (command) apps.push(command)
       } catch (error) {
+        errors.push(`shortcut:${entry.path}: ${getErrorMessage(error)}`)
         console.error(`[Scanner] Windows 快捷方式转换失败，已跳过 ${entry.path}:`, error)
       }
     }
 
-    const deduplicatedApps = deduplicateCommands(apps)
+    available = apps
+    let retained: Command[] = []
+    try {
+      retained = await getRetainedLauncherCommands()
+    } catch (error) {
+      errors.push(`retained:${getErrorMessage(error)}`)
+    }
+    const scanEntries = [...retained, ...apps]
+    const installed = await discoverInstalledApplications(scanEntries)
+    // Preserve the previous full cache when any discovery source is partial or unavailable.
+    if (!installed.complete) errors.push(`installed:${installed.error || 'Incomplete discovery'}`)
+    let independent = { commands: apps as Command[], metadata: installed.shortcuts || [] }
+    if (!errors.length) {
+      try {
+        independent = await reconcileInstalledLaunchers(
+          scanEntries,
+          independent.metadata,
+          installed.registrations || []
+        )
+      } catch (error) {
+        // The private inventory may be unavailable; native shortcuts and registry candidates are independent.
+        errors.push(`launchers:${getErrorMessage(error)}`)
+      }
+    }
+    const deduplicatedApps = mergeInstalledApplications(
+      independent.commands,
+      installed.candidates,
+      independent.metadata,
+      installed.registrations
+    )
 
+    available = deduplicatedApps
     console.log(
       `[Scanner] native 扫描完成: ${nativeEntries.length} 个条目 -> ${deduplicatedApps.length} 个应用`
     )
 
     return {
       apps: deduplicatedApps,
+      ...(installed.registrationSnapshot
+        ? { registrationSnapshot: await extendInstallationSnapshot(installed.registrationSnapshot) }
+        : {}),
       complete: errors.length === 0,
       errors
     }
   } catch (error) {
     console.error('[Scanner] native Windows 应用扫描失败:', error)
-    return { apps: [], complete: false, errors: [getErrorMessage(error)] }
+    return { apps: available, complete: false, errors: [getErrorMessage(error)] }
   }
 }

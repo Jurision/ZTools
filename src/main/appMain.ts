@@ -145,8 +145,8 @@ app.whenReady().then(async () => {
   // 创建主窗口
   const mainWindow = windowManager.createWindow()
 
-  if (isE2ETest) {
-    // 测试模式直接展示窗口，让自动化驱动无需依赖全局快捷键。
+  if (isE2ETest && process.env.ZTOOLS_BACKGROUND_TEST !== '1') {
+    // 可见界面测试直接展示窗口，让自动化驱动无需依赖全局快捷键。
     mainWindow.once('ready-to-show', () => windowManager.showWindow())
   }
 
