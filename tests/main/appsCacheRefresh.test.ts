@@ -81,7 +81,7 @@ describe('AppsAPI 应用缓存刷新', () => {
       { name: 'Fixture Cloud', path: 'D:/Three/Cloud.exe' }
     ]
     mocks.store.set('cached-commands', old)
-    mocks.store.set('cached-commands-version', 16)
+    mocks.store.set('cached-commands-version', 17)
     let finish!: (value: any) => void
     mocks.scanApplications.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -120,15 +120,15 @@ describe('AppsAPI 应用缓存刷新', () => {
     mocks.readPackagedWebAppIdentities.mockResolvedValue([])
   })
 
-  it('rebuilds version 15 cache once to collect shortcut-independent installations', async () => {
+  it('rebuilds a stale version 16 cache once on upgrade', async () => {
     mocks.store.set('cached-commands', [{ name: 'Old App', path: 'C:/Fixture/old.exe' }])
-    mocks.store.set('cached-commands-version', 15)
+    mocks.store.set('cached-commands-version', 16)
     mocks.store.set('cached-uwp-package-snapshot', [])
     const discovered = [{ name: '百度网盘', path: 'D:/Fixture/BaiduNetdisk.exe' }]
     mocks.scanApplications.mockResolvedValue({ apps: discovered, complete: true, errors: [] })
     const api = new AppsAPI() as unknown as { getApps: () => Promise<unknown[]> }
     expect(await api.getApps()).toEqual(discovered)
-    expect(mocks.store.get('cached-commands-version')).toBe(16)
+    expect(mocks.store.get('cached-commands-version')).toBe(17)
     expect(await api.getApps()).toEqual(discovered)
     expect(mocks.scanApplications).toHaveBeenCalledTimes(1)
   })
@@ -136,7 +136,7 @@ describe('AppsAPI 应用缓存刷新', () => {
   it('keeps the old cache version after failed repair so the next request can retry', async () => {
     const oldApps = [{ name: 'Old App', path: 'C:/Fixture/old.exe' }]
     mocks.store.set('cached-commands', oldApps)
-    mocks.store.set('cached-commands-version', 15)
+    mocks.store.set('cached-commands-version', 16)
     mocks.store.set('cached-uwp-package-snapshot', [])
     mocks.scanApplications.mockResolvedValue({
       apps: [],
@@ -145,7 +145,7 @@ describe('AppsAPI 应用缓存刷新', () => {
     })
     const api = new AppsAPI() as unknown as { getApps: () => Promise<unknown[]> }
     expect(await api.getApps()).toEqual(oldApps)
-    expect(mocks.store.get('cached-commands-version')).toBe(15)
+    expect(mocks.store.get('cached-commands-version')).toBe(16)
     expect(mocks.dbPut).not.toHaveBeenCalled()
   })
 
@@ -175,27 +175,57 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.readPackagedWebAppIdentities).toHaveBeenCalledTimes(2)
   })
 
-  it('Windows 来源扫描不完整时保留旧缓存且不写数据库', async () => {
+  it('publishes a newly found shortcut during a partial scan, keeps old entries and removes them only after a complete retry', async () => {
     const oldApps = [{ name: 'Old App', path: 'C:\\OldApp.lnk' }]
     mocks.store.set('cached-commands', oldApps)
-    mocks.store.set('cached-commands-version', 16)
+    mocks.store.set('cached-commands-version', 17)
     mocks.scanApplications.mockResolvedValue({
       apps: [{ name: 'Partial App', path: 'C:\\PartialApp.lnk' }],
       complete: false,
       errors: ['flat:C:\\Desktop: scan timed out']
     })
-    const api = new AppsAPI() as unknown as {
-      scanAndCacheApps: () => Promise<{ apps: unknown[]; cacheUpdated: boolean }>
-    }
-
-    const result = await api.scanAndCacheApps()
-
-    expect(result).toEqual({ apps: oldApps, cacheUpdated: false })
-    expect(mocks.dbPut).not.toHaveBeenCalled()
-    expect(mocks.getUwpApps).not.toHaveBeenCalled()
+    const api = new AppsAPI()
+    const notify = vi.spyOn(api, 'invalidateCommandsCache')
+    const fresh = { name: 'Partial App', path: 'C:/PartialApp.lnk' }
+    const expected = [...oldApps, { ...fresh, path: String.raw`C:\PartialApp.lnk` }]
+    expect(await api.refreshAppsCache()).toBe(false)
+    expect(mocks.store.get('cached-commands')).toEqual(expected)
+    expect(notify).toHaveBeenCalledWith(true)
+    // A retry must not create duplicate rows or repeatedly reload the renderer.
+    mocks.scanApplications.mockResolvedValueOnce({
+      apps: [fresh],
+      complete: false,
+      errors: ['timeout']
+    })
+    expect(await api.refreshAppsCache()).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
+    mocks.scanApplications.mockResolvedValueOnce({ apps: [fresh], complete: true, errors: [] })
+    expect(await api.refreshAppsCache()).toBe(true)
+    expect(mocks.store.get('cached-commands')).toEqual([fresh])
   })
 
-  it('首次扫描不完整时临时返回部分结果但不持久化', async () => {
+  it('keeps distinct installations and adds Store entries during a partial native scan', async () => {
+    const old = { name: 'Editor', path: 'C:/Private/a.lnk', sourcePaths: ['C:/Menu/a.lnk'] }
+    const second = { name: 'Editor', path: 'D:/Other/Editor.exe' }
+    mocks.store.set('cached-commands', [old])
+    mocks.store.set('cached-installed-registration-snapshot', 'prior')
+    mocks.scanApplications.mockResolvedValue({
+      apps: [{ name: 'Editor', path: 'C:/Menu/a.lnk' }, second],
+      complete: false,
+      errors: ['denied']
+    })
+    mocks.getUwpApps.mockReturnValue([{ name: 'Store', appId: 'Store!App', icon: '' }])
+    const api = new AppsAPI()
+    expect(await api.refreshAppsCache()).toBe(false)
+    expect((mocks.store.get('cached-commands') as { path: string }[]).map((x) => x.path)).toEqual([
+      old.path,
+      second.path,
+      'uwp:Store!App'
+    ])
+    expect(await new AppsAPI().haveInstalledRegistrationsChanged()).toBe(true)
+  })
+
+  it('首次扫描不完整时也缓存可用结果但不标记完整', async () => {
     mocks.scanApplications.mockResolvedValue({
       apps: [{ name: 'Partial App', path: 'C:\\PartialApp.lnk' }],
       complete: false,
@@ -210,16 +240,37 @@ describe('AppsAPI 应用缓存刷新', () => {
 
     const result = await api.scanAndCacheApps()
 
-    expect(result.cacheUpdated).toBe(false)
+    expect(result.cacheUpdated).toBe(true)
     expect(result.apps.map((app) => app.path)).toEqual([
       'C:\\PartialApp.lnk',
       'uwp:Publisher.StoreApp'
     ])
-    expect(mocks.dbPut).not.toHaveBeenCalled()
+    expect(mocks.store.get('cached-commands')).toEqual(result.apps)
+    expect(mocks.store.has('cached-commands-version')).toBe(false)
   })
 
+  it('publishes native installs and retries when Store enumeration fails', async () => {
+    const storeApp = { name: 'Store app', path: 'uwp:fixture!App' }
+    const native = { name: 'Native', path: 'C:/New.exe' }
+    mocks.store.set('cached-commands', [storeApp])
+    mocks.scanApplications.mockResolvedValue({
+      apps: [native],
+      complete: true,
+      errors: [],
+      registrationSnapshot: 'current'
+    })
+    mocks.getUwpApps.mockImplementationOnce(() => {
+      throw Error('store offline')
+    })
+    const api = new AppsAPI()
+    expect(await api.refreshAppsCache()).toBe(false)
+    expect(mocks.store.get('cached-commands')).toEqual([native, storeApp])
+    expect(await api.haveInstalledRegistrationsChanged()).toBe(true)
+    expect(await api.refreshAppsCache()).toBe(true)
+    expect(mocks.store.get('cached-commands')).toEqual([native])
+  })
   it('独立 UWP 刷新保留 Win32 条目且不调用快捷方式扫描器', async () => {
-    mocks.store.set('cached-commands-version', 16)
+    mocks.store.set('cached-commands-version', 17)
     mocks.store.set('cached-commands', [
       { name: 'Win32 App', path: 'C:\\Win32App.lnk' },
       { name: 'Old Store App', path: 'uwp:Publisher.OldStoreApp' }

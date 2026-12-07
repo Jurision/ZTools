@@ -104,7 +104,8 @@ describe('Windows 来源隔离扫描', () => {
 
     const result = await scanApplications()
 
-    expect(result.complete).toBe(true)
+    expect(result.complete).toBe(false)
+    expect(result.errors.join(' ')).toContain('BadApp.lnk')
     expect(result.apps).toHaveLength(1)
     expect(result.apps[0].name).toBe('GoodApp')
   })

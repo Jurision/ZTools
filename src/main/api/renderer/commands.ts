@@ -5,7 +5,8 @@ import { promises as fs } from 'fs'
 import path from 'path'
 import { normalizeIconPath, toZToolsIconUrl } from '../../common/iconUtils'
 import { launchApp, type ConfirmDialogOptions } from '../../core/commandLauncher'
-import { scanApplications } from '../../core/commandScanner'
+import { scanApplications, type Command } from '../../core/commandScanner'
+import { applicationResultKey, normalizeApplicationPath } from '@shared/applicationIdentity'
 import { readInstalledRegistrationSnapshot } from '../../core/commandScanner/installedRegistrationSnapshot'
 import {
   hasStaleUwpIconCache,
@@ -41,6 +42,7 @@ interface LastMatchState {
 interface AppsCacheRefreshResult {
   apps: any[]
   cacheUpdated: boolean
+  complete: boolean
 }
 
 interface UwpAppsScanResult {
@@ -52,8 +54,8 @@ interface UwpAppsScanResult {
  * 应用管理API - 主程序专用
  */
 export class AppsAPI {
-  // v15: Rebuild installation identities through paged metadata and reliable refresh scheduling.
-  private static readonly APP_CACHE_VERSION = 16
+  // Reconcile indexes left stale by the previous all-or-nothing Windows scan.
+  private static readonly APP_CACHE_VERSION = 17
   private static readonly APP_CACHE_VERSION_KEY = 'cached-commands-version'
   private static readonly UWP_PACKAGE_SNAPSHOT_KEY = 'cached-uwp-package-snapshot'
   private static readonly INSTALLATION_SNAPSHOT_KEY = 'cached-installed-registration-snapshot'
@@ -396,9 +398,9 @@ export class AppsAPI {
   }
 
   /**
-   * Reconcile one complete inventory while holding the cache writer queue.
+   * Publish verified additions or replace an authoritative inventory while holding the cache writer queue.
    * @param knownUwpPackageSnapshot Optional startup package snapshot.
-   * @returns Scan result; incomplete scans preserve the last good cache for automatic retry.
+   * @returns Published entries and separate flags for cache changes and successful reconciliation.
    */
   private async performAppsScan(
     knownUwpPackageSnapshot?: string[]
@@ -417,21 +419,41 @@ export class AppsAPI {
     console.log(`扫描到 ${apps.length} 个本地应用`)
 
     if (!scanResult.complete) {
-      console.error('[Commands] 本地应用扫描不完整，不覆盖现有缓存:', scanResult.errors)
-      if (fallbackApps.length > 0) {
-        return { apps: fallbackApps, cacheUpdated: false }
-      }
-
-      // 首次启动没有旧缓存时允许临时展示成功来源，但保持数据库为空以便下次重试。
+      console.warn('[Commands] 部分来源未完成，合并已发现的应用并保留旧入口:', scanResult.errors)
       if (process.platform === 'win32') {
         try {
-          const uwpScan = await this.scanUwpApps(knownUwpPackageSnapshot)
-          apps.push(...uwpScan.apps)
+          apps.push(...(await this.scanUwpApps(knownUwpPackageSnapshot)).apps)
         } catch (error) {
           console.error('[Commands] 部分扫描后获取 UWP 应用失败:', error)
         }
       }
-      return { apps, cacheUpdated: false }
+      // Preserve richer saved identities during a partial scan. A shared executable or name
+      // alone is insufficient to identify different installations or hosted apps.
+      const routes = new Set<string>()
+      const identities = new Set<string>()
+      for (const item of fallbackApps as Command[]) {
+        for (const route of [
+          item.path,
+          ...(item.sourcePaths || []),
+          ...(item.launchVariants || []).map((v) => v.path)
+        ]) {
+          routes.add(normalizeApplicationPath(route))
+        }
+        identities.add(applicationResultKey(item))
+      }
+      const additions = apps.filter(
+        (item) =>
+          !routes.has(normalizeApplicationPath(item.path)) &&
+          !(item.sourcePaths || []).some((route) => routes.has(normalizeApplicationPath(route))) &&
+          !identities.has(applicationResultKey(item))
+      )
+      const merged = [...fallbackApps, ...additions]
+      // Invalidate the completed snapshot so reconciliation survives an application restart.
+      if (databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)) {
+        databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, null)
+      }
+      if (additions.length) databaseAPI.dbPut('cached-commands', merged)
+      return { apps: merged, cacheUpdated: additions.length > 0, complete: false }
     }
 
     let uwpPackageSnapshot = knownUwpPackageSnapshot
@@ -464,16 +486,20 @@ export class AppsAPI {
     try {
       databaseAPI.dbPut('cached-commands', apps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
-      if (scanResult.registrationSnapshot)
-        databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, scanResult.registrationSnapshot)
+      const complete = process.platform !== 'win32' || uwpScanSucceeded
+      if (!complete || scanResult.registrationSnapshot)
+        databaseAPI.dbPut(
+          AppsAPI.INSTALLATION_SNAPSHOT_KEY,
+          complete ? scanResult.registrationSnapshot : null
+        )
       if (process.platform === 'win32' && uwpScanSucceeded && uwpPackageSnapshot) {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpPackageSnapshot)
       }
       console.log('[Commands] 应用列表已缓存到数据库')
-      return { apps, cacheUpdated: true }
+      return { apps, cacheUpdated: true, complete }
     } catch (error) {
       console.error('[Commands] 缓存应用列表失败:', error)
-      return { apps, cacheUpdated: false }
+      return { apps, cacheUpdated: false, complete: false }
     }
   }
 
@@ -492,11 +518,8 @@ export class AppsAPI {
       const result = await this.scanAndCacheApps()
       if (result.cacheUpdated) {
         this.invalidateCommandsCache(true)
-        console.log('[Commands] 应用缓存刷新成功')
-      } else {
-        console.warn('[Commands] 应用扫描不完整，已保留原缓存')
       }
-      return result.cacheUpdated
+      return result.complete
     } catch (error) {
       console.error('[Commands] 刷新应用缓存失败:', error)
       return false
@@ -561,8 +584,9 @@ export class AppsAPI {
    */
   public async haveInstalledRegistrationsChanged(): Promise<boolean> {
     if (process.platform !== 'win32' || !this.isLocalAppSearchEnabled) return false
-    const current = await readInstalledRegistrationSnapshot()
-    return current !== databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)
+    const previous = databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)
+    // A pending repair must still run if the lightweight probe itself is unavailable.
+    return !previous || previous !== (await readInstalledRegistrationSnapshot())
   }
 
   /**

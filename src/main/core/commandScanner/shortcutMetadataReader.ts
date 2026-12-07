@@ -22,10 +22,19 @@ export async function collectShortcutMetadata(
   const links = entries.filter((entry) => /\.lnk$/i.test(entry.path))
   const shortcuts: ShortcutLaunchMetadata[] = []
   const deadline = now() + 60_000
+  let missedPage = false
   let offset = 0
   while (offset < links.length && now() < deadline) {
     const page = links.slice(offset, offset + 64)
-    const result = await readPage(page)
+    let result: ShortcutMetadataPage
+    try {
+      result = await readPage(page)
+    } catch {
+      // Skip the failed batch so a slow shortcut cannot starve later installations.
+      missedPage = true
+      offset += page.length
+      continue
+    }
     const processed = result.processed ?? (result.complete ? page.length : 0)
     // Reject a stalled/malformed cursor; the watcher retries later without replacing a good cache.
     if (
@@ -38,5 +47,5 @@ export async function collectShortcutMetadata(
     shortcuts.push(...(result.shortcuts || []))
     offset += processed
   }
-  return { shortcuts, complete: offset === links.length }
+  return { shortcuts, complete: !missedPage && offset === links.length }
 }

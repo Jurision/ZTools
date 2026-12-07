@@ -52,13 +52,15 @@ function locations(options: LauncherInventoryOptions = {}): {
 /**
  * Distinguish a missing file from denied access and other incomplete inventory reads.
  * @param filename Explicit local file.
- * @returns Whether a file exists.
+ * @param previouslyVerified Keep a previously verified route when Windows denies the attribute read.
+ * @returns Whether a file exists or a retained route has no evidence of removal.
  * @throws Unexpected I/O errors, so a failed read cannot erase a valid inventory.
  */
-async function exists(filename: string): Promise<boolean> {
+async function exists(filename: string, previouslyVerified = false): Promise<boolean> {
   try {
     return (await fs.stat(filename)).isFile()
   } catch (error: any) {
+    if (previouslyVerified && (error.code === 'EACCES' || error.code === 'EPERM')) return true
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
     throw error
   }
@@ -137,7 +139,7 @@ export async function getRetainedLauncherCommands(
 ): Promise<Command[]> {
   const saved = await readSaved(locations(options).directory)
   const found = await Promise.all(
-    saved.map(async (x) => ((await exists(x.command.path)) ? x.command : null))
+    saved.map(async (x) => ((await exists(x.command.path, true)) ? x.command : null))
   )
   return found.filter((x): x is Command => x !== null)
 }
@@ -166,6 +168,9 @@ export async function extendInstallationSnapshot(
         return [file, s.size, s.mtimeMs]
       } catch (error: any) {
         if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [file, 'missing']
+        // Windows execution aliases can be launchable even when stat is denied. A later
+        // permission change or deletion must still change the registration fingerprint.
+        if (error.code === 'EACCES' || error.code === 'EPERM') return [file, 'inaccessible']
         throw error
       }
     })
@@ -269,7 +274,11 @@ export async function reconcileInstalledLaunchers(
       continue
     if (byPath.get(normalizeApplicationPath(entry.command.path))?.childTargetExists === false)
       continue
-    if (!(await exists(entry.metadata.targetPath)) || !(await exists(entry.command.path))) continue
+    if (
+      !(await exists(entry.metadata.targetPath, true)) ||
+      !(await exists(entry.command.path, true))
+    )
+      continue
     current.set(path.basename(entry.command.path), entry)
   }
   for (const command of commands) {

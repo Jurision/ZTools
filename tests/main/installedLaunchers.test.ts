@@ -361,6 +361,29 @@ describe.runIf(process.platform === 'win32')('shortcut-independent application i
     expect(await extendInstallationSnapshot('same-registry', options)).not.toBe(changed)
   })
 
+  it.each(['EACCES', 'EPERM'])(
+    'fingerprints unreadable targets without blocking later installs (%s)',
+    async (code) => {
+      await reconcileInstalledLaunchers([command], [metadata], [registration], options)
+      const original = fs.stat.bind(fs)
+      const denied = vi.spyOn(fs, 'stat').mockImplementation(async (...args) => {
+        if (args[0] === command.targetPath) throw Object.assign(new Error('denied'), { code })
+        return original(...args)
+      })
+      try {
+        const kept = await reconcileInstalledLaunchers([], [], [registration], options)
+        expect(kept.commands.map((item) => item.targetPath)).toContain(command.targetPath)
+        const inaccessible = await extendInstallationSnapshot('registry', options)
+        expect(await extendInstallationSnapshot('registry', options)).toBe(inaccessible)
+        expect(await extendInstallationSnapshot('new install', options)).not.toBe(inaccessible)
+        denied.mockRestore()
+        expect(await extendInstallationSnapshot('registry', options)).not.toBe(inaccessible)
+      } finally {
+        denied.mockRestore()
+      }
+    }
+  )
+
   it('rejects malformed or out-of-store retained paths without touching the source', async () => {
     await put(
       path.join(options.directory!, 'inventory.json'),

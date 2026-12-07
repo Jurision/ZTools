@@ -21,6 +21,17 @@ describe('resumable shortcut metadata inventory', () => {
     expect(result.shortcuts.map((x) => x.path)).toEqual(entries.map((x) => x.path))
     expect(read.mock.calls.every(([page]) => page.length <= 64)).toBe(true)
   })
+  it('preserves verified shortcuts when a later PowerShell page times out', async () => {
+    const links = Array.from({ length: 65 }, (_, i) => ({ name: String(i), path: i + '.lnk' }))
+    const shortcuts = [
+      { path: links[0].path, targetPath: 'D:/first.exe', launchSignature: 'default' }
+    ]
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({ processed: 64, complete: true, shortcuts })
+      .mockRejectedValueOnce(Error('timeout'))
+    expect(await collectShortcutMetadata(links, read)).toEqual({ shortcuts, complete: false })
+  })
   it('resumes after a time budget including unsupported shortcuts that produced no metadata', async () => {
     const entries = ['old', 'unsupported', 'new1', 'new2'].map((name) => ({
       name,
@@ -58,11 +69,11 @@ describe('resumable shortcut metadata inventory', () => {
     expect((await collectShortcutMetadata(entries, read, now)).complete).toBe(false)
     expect(read).not.toHaveBeenCalled()
   })
-  it('propagates helper failure for retry instead of reporting an empty successful inventory', async () => {
+  it('reports a failed first page as incomplete for retry', async () => {
     await expect(
       collectShortcutMetadata([{ name: 'App', path: 'C:/Fixture/App.lnk' }], async () => {
         throw Error('fixture timeout')
       })
-    ).rejects.toThrow('fixture timeout')
+    ).resolves.toEqual({ shortcuts: [], complete: false })
   })
 })

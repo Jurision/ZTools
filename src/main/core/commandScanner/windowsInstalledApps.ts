@@ -488,15 +488,19 @@ export async function discoverInstalledApplications(
       const value = JSON.parse(stdout.replace(/^\uFEFF/, ''))
       return { ...parseInstalledDiscoveryResult(value), processed: value.processed }
     }
-    // Independent discovery sources share no mutable state; only publish a fully reconciled scan.
+    // Keep successful registry and shortcut results even when the other helper fails.
     const [inventoryResult, metadataResult] = await Promise.allSettled([
       read([], false),
       collectShortcutMetadata(shortcuts, (page) => read(page, true))
     ])
-    if (inventoryResult.status === 'rejected') throw inventoryResult.reason
-    if (metadataResult.status === 'rejected') throw metadataResult.reason
-    const inventory = inventoryResult.value
-    const metadata = metadataResult.value
+    const inventory =
+      inventoryResult.status === 'fulfilled'
+        ? inventoryResult.value
+        : { candidates: [], complete: false, error: 'Installation registry unavailable' }
+    const metadata =
+      metadataResult.status === 'fulfilled'
+        ? metadataResult.value
+        : { shortcuts: [], complete: false }
     return {
       ...inventory,
       shortcuts: metadata.shortcuts,

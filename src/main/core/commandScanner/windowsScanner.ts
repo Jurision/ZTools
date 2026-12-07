@@ -177,6 +177,7 @@ export function deduplicateCommands(apps: (Command & { _dedupeTarget?: string })
  * @returns 扫描出的应用、完整性标记和失败来源摘要。
  */
 export async function scanApplications(): Promise<ApplicationScanResult> {
+  let available: Command[] = []
   try {
     // 每个来源使用独立 runner，单个目录超时或崩溃时仍保留其他来源结果。
     const sources: WindowsScanSource[] = [
@@ -210,22 +211,35 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
         const command = toCommand(entry)
         if (command) apps.push(command)
       } catch (error) {
+        errors.push(`shortcut:${entry.path}: ${getErrorMessage(error)}`)
         console.error(`[Scanner] Windows 快捷方式转换失败，已跳过 ${entry.path}:`, error)
       }
     }
 
-    const scanEntries = [...(await getRetainedLauncherCommands()), ...apps]
+    available = apps
+    let retained: Command[] = []
+    try {
+      retained = await getRetainedLauncherCommands()
+    } catch (error) {
+      errors.push(`retained:${getErrorMessage(error)}`)
+    }
+    const scanEntries = [...retained, ...apps]
     const installed = await discoverInstalledApplications(scanEntries)
     // Preserve the previous full cache when any discovery source is partial or unavailable.
     if (!installed.complete) errors.push(`installed:${installed.error || 'Incomplete discovery'}`)
-    const independent =
-      errors.length === 0
-        ? await reconcileInstalledLaunchers(
-            scanEntries,
-            installed.shortcuts || [],
-            installed.registrations || []
-          )
-        : { commands: apps, metadata: installed.shortcuts || [] }
+    let independent = { commands: apps as Command[], metadata: installed.shortcuts || [] }
+    if (!errors.length) {
+      try {
+        independent = await reconcileInstalledLaunchers(
+          scanEntries,
+          independent.metadata,
+          installed.registrations || []
+        )
+      } catch (error) {
+        // The private inventory may be unavailable; native shortcuts and registry candidates are independent.
+        errors.push(`launchers:${getErrorMessage(error)}`)
+      }
+    }
     const deduplicatedApps = mergeInstalledApplications(
       independent.commands,
       installed.candidates,
@@ -233,6 +247,7 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
       installed.registrations
     )
 
+    available = deduplicatedApps
     console.log(
       `[Scanner] native 扫描完成: ${nativeEntries.length} 个条目 -> ${deduplicatedApps.length} 个应用`
     )
@@ -247,6 +262,6 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
     }
   } catch (error) {
     console.error('[Scanner] native Windows 应用扫描失败:', error)
-    return { apps: [], complete: false, errors: [getErrorMessage(error)] }
+    return { apps: available, complete: false, errors: [getErrorMessage(error)] }
   }
 }
