@@ -767,11 +767,12 @@ function keydownEvent(event: KeyboardEvent, direction: NavDirectionKey): void {
     return
   }
 
-  // 搜索模式下若存在文本选中态，阻止列表导航以优先保障输入框文本编辑行为
+  // 有文本时左右键交给输入框移动或扩展选区；空框仍可左右选择应用。
   if (
     props.currentView !== 'plugin' &&
     inputRef.value &&
-    inputRef.value.selectionStart !== inputRef.value.selectionEnd
+    (inputRef.value.selectionStart !== inputRef.value.selectionEnd ||
+      (inputRef.value.value.length > 0 && (direction === 'left' || direction === 'right')))
   ) {
     event.stopPropagation()
     return
