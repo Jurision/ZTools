@@ -1,18 +1,38 @@
 <template>
-  <div v-if="apps.length > 0" class="collapsible-section">
+  <div v-if="apps.length > 0 || switchTitle" class="collapsible-section">
     <div
       class="section-header"
       :class="{ clickable: canExpand }"
       @click="canExpand ? toggleExpand() : undefined"
     >
-      <div class="section-title">{{ title }}</div>
+      <button
+        v-if="switchTitle"
+        type="button"
+        class="section-title mode-title"
+        :title="'切换到' + switchTitle"
+        @mousedown.prevent
+        @click.stop="$emit('cycle')"
+      >
+        {{ title }}
+      </button>
+      <div v-else class="section-title">{{ title }}</div>
       <div v-if="canExpand" class="expand-btn-text">
         {{ isExpanded ? '收起' : `展开 (${apps.length})` }}
       </div>
     </div>
     <!-- 统一使用 CommandList，通过 draggable prop 控制 -->
     <div class="list-content">
+      <HomeStrip
+        v-if="switchTitle && canExpand && !isExpanded"
+        :apps="apps"
+        :rows="defaultVisibleRows"
+        :selected-index="selectedIndex"
+        @offset="$emit('offset', $event)"
+        @select="$emit('select', $event)"
+        @contextmenu="$emit('contextmenu', $event)"
+      />
       <AppList
+        v-else
         :apps="visibleApps"
         :selected-index="selectedIndex"
         :empty-text="emptyText"
@@ -31,9 +51,11 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { Command } from '../../stores/commandDataStore'
 import AppList from './CommandList.vue'
+import HomeStrip from './HomeStrip.vue'
 
 interface Props {
   title: string // 标题
+  switchTitle?: string
   apps: Command[] // 应用列表
   selectedIndex?: number // 选中索引
   emptyText?: string // 空状态文本
@@ -57,6 +79,8 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
+  (e: 'cycle'): void
+  (e: 'offset', firstColumn: number): void
   (e: 'select', app: Command): void
   (e: 'contextmenu', app: Command): void
   (e: 'update:apps', apps: Command[]): void
@@ -157,7 +181,16 @@ function handleAppsUpdate(newOrder: Command[]): void {
   padding: 0; /* 移除内边距 */
   line-height: 24px; /* 控制行高 */
 }
-
+.mode-title {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mode-title:hover {
+  color: var(--primary-color);
+}
 .expand-btn-text {
   font-size: 14px;
   opacity: 0.6;

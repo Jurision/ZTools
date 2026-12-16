@@ -602,3 +602,19 @@ describe('隔离线程预算与恢复', () => {
     }
   })
 })
+
+it('ranks canonical installs using history including retired paths, without counting aliases twice', async () => {
+  const apps = [
+    { name: 'Alpha', path: '/a', installedAtMs: 2, aliases: ['AA'] },
+    { name: 'Beta', path: '/b', installedAtMs: 1, previousLaunchPaths: ['/old'] }
+  ]
+  const history = [
+    { name: 'Old', path: '/old', type: 'direct', subType: 'app', useCount: 7 },
+    { name: 'Alpha', path: '/a', type: 'direct', subType: 'app', useCount: 3 }
+  ]
+  const { service, storage } = commandServiceFixture({ apps }, { 'command-history': history })
+  const home = await service.getHome()
+  expect(home.installedApps?.map((a) => a.name)).toEqual(['Alpha', 'Beta'])
+  expect(home.frequentApps?.map((a) => a.name)).toEqual(['Beta', 'Alpha'])
+  expect(storage.get('command-history')).toEqual(history)
+})

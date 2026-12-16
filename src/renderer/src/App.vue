@@ -778,7 +778,7 @@ onMounted(async () => {
   })
 
   // 监听最近使用行数更新事件
-  window.ztools.onUpdateRecentRows((rows: number) => {
+  window.ztools.onUpdateRecentRows((rows) => {
     windowStore.updateRecentRows(rows)
   })
 

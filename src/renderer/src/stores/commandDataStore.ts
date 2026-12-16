@@ -35,6 +35,8 @@ function decorate(command: Command): Command {
  * @returns Pinia 展示状态
  */
 export const useCommandDataStore = defineStore('commandData', () => {
+  const installedApps = shallowRef<Command[]>([])
+  const frequentApps = shallowRef<Command[]>([])
   const history = shallowRef<Command[]>([])
   const pinnedCommands = shallowRef<Command[]>([])
   const superPanelPinned = shallowRef<any[]>([])
@@ -71,6 +73,8 @@ export const useCommandDataStore = defineStore('commandData', () => {
    * @returns 无返回值
    */
   function applyHome(home: CommandHomeState): void {
+    installedApps.value = home.installedApps || []
+    frequentApps.value = home.frequentApps || []
     history.value = home.history.map(decorate)
     pinnedCommands.value = home.pinned.map(decorate)
     superPanelPinned.value = home.superPanelPinned
@@ -416,6 +420,8 @@ export const useCommandDataStore = defineStore('commandData', () => {
 
   return {
     history,
+    installedApps,
+    frequentApps,
     pinnedCommands,
     superPanelPinned,
     loading,

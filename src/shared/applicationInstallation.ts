@@ -7,6 +7,7 @@ export interface ApplicationRegistration {
   publisher?: string
   version?: string
   icon?: string
+  installDate?: string
 }
 
 /**
@@ -41,6 +42,22 @@ export function installationIdentity(
   const company = productFamily(publisher || '')
   if (!family || !company || /^(electron|chromium|nodejs|microsoftwindows)$/.test(family))
     return undefined
+  const owner = registrationForTarget(target, registrations)
+  return owner
+    ? JSON.stringify([owner.id, normalizeApplicationPath(owner.root), family, company])
+    : undefined
+}
+
+/**
+ * Locate a unique installation without attributing a shared suite to an arbitrary registration.
+ * @param target Resolved application executable.
+ * @param registrations Registered products from the current scan.
+ * @returns The unique nearest owner, if known.
+ */
+export function registrationForTarget(
+  target: string,
+  registrations: ApplicationRegistration[]
+): ApplicationRegistration | undefined {
   const executable = normalizeApplicationPath(target)
   const owners = registrations
     .filter((registration) => {
@@ -56,5 +73,5 @@ export function installationIdentity(
   )
   // Two real registrations sharing a root can represent side-by-side versions or separate sources.
   if (new Set(closest.map((owner) => owner.id)).size !== 1) return undefined
-  return JSON.stringify([owners[0].id, normalizeApplicationPath(owners[0].root), family, company])
+  return owners[0]
 }

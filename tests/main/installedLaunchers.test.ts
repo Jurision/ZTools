@@ -184,6 +184,46 @@ describe.runIf(process.platform === 'win32')('shortcut-independent application i
     expect((await reconcileInstalledLaunchers([], [], [], options)).commands).toEqual([])
   })
 
+  it('retires a replaced private release across rescans and preserves the new route after removing the live link', async () => {
+    const makeTarget = (stamp: string) =>
+      path.join(root, 'Suite', 'releases', stamp, 'win-unpacked', 'Editor.exe')
+    const firstTarget = makeTarget('20261001-120000')
+    const nextTarget = makeTarget('20261002-120000')
+    await put(firstTarget)
+    await put(nextTarget)
+    const info = {
+      ...metadata,
+      productName: 'Fixture Editor',
+      publisher: 'Example Company',
+      targetPath: firstTarget
+    }
+    const first = await reconcileInstalledLaunchers(
+      [{ ...command, targetPath: firstTarget }],
+      [info],
+      [],
+      options
+    )
+    const second = await reconcileInstalledLaunchers(
+      [...first.commands, { ...command, targetPath: nextTarget }],
+      [...first.metadata, { ...info, targetPath: nextTarget }],
+      [],
+      options
+    )
+    expect(second.commands).toHaveLength(1)
+    expect(second.commands[0]).toMatchObject({
+      targetPath: nextTarget,
+      previousLaunchPaths: [first.commands[0].path]
+    })
+    expect(await fs.stat(firstTarget)).toBeTruthy()
+    expect(await getRetainedLauncherCommands(options)).toHaveLength(1)
+    await fs.unlink(command.path)
+    const after = await reconcileInstalledLaunchers(second.commands, second.metadata, [], options)
+    expect(after.commands).toMatchObject([
+      { targetPath: nextTarget, previousLaunchPaths: [first.commands[0].path] }
+    ])
+    expect(after.commands[0].sourcePaths).not.toContain(command.path)
+  })
+
   it('does not merge independent installations or discard alternative launch arguments', async () => {
     const other = {
       ...command,

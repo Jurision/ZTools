@@ -309,7 +309,9 @@ declare global {
       onUpdateAutoClear: (callback: (autoClear: string) => void) => void
       onUpdateShowRecentInSearch: (callback: (showRecentInSearch: boolean) => void) => void
       onUpdateMatchRecommendation: (callback: (showMatchRecommendation: boolean) => void) => void
-      onUpdateRecentRows: (callback: (rows: number) => void) => void
+      onUpdateRecentRows: (
+        callback: (rows: number | import('@shared/homeLists').HomeRows) => void
+      ) => void
       onUpdatePinnedRows: (callback: (rows: number) => void) => void
       onUpdateTabTarget: (callback: (target: string) => void) => void
       onUpdateTabKeyFunction: (callback: (mode: 'navigate' | 'target-command') => void) => void

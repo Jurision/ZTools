@@ -3,6 +3,8 @@ import {
   mergePackagedWebApps
 } from '../../core/commandScanner/packagedWebApps'
 import { ipcMain, shell } from 'electron'
+import { foldReleaseCopies } from '../../core/commandScanner/releaseCopies'
+import { withInstallTimes } from '../../core/commandScanner/appInstallTime'
 import { execFile } from 'child_process'
 import type { PluginManager } from '../../managers/pluginManager'
 import { promises as fs } from 'fs'
@@ -171,6 +173,10 @@ export class AppsAPI {
     return commands.find((cmd: any) => cmd.type === 'direct' && cmd.name === name) || null
   }
 
+  /**
+   * 注册应用列表和启动请求。
+   * @returns 无返回值。
+   */
   private setupIPC(): void {
     ipcMain.handle('get-apps', () => this.getApps())
     ipcMain.handle('get-commands', () => this.getCommands())
@@ -260,9 +266,11 @@ export class AppsAPI {
 
     // 尝试从数据库缓存读取
     try {
-      const cachedApps = databaseAPI.dbGet('cached-commands')
+      // A previous build can still have retired copies in the first paint before reconciliation.
+      const stored = databaseAPI.dbGet('cached-commands')
+      const cachedApps = Array.isArray(stored) ? foldReleaseCopies(stored) : []
       const cacheVersion = databaseAPI.dbGet(AppsAPI.APP_CACHE_VERSION_KEY)
-      if (cachedApps && Array.isArray(cachedApps) && cachedApps.length > 0) {
+      if (cachedApps.length > 0) {
         // 检查缓存的图标格式是否为新协议
         // 只要有一个应用使用了旧的文件路径格式（且不是 .png 结尾的静态资源），就视为旧缓存
         const hasOldFormat = cachedApps.some(
@@ -386,7 +394,7 @@ export class AppsAPI {
     return this.runAppsRefresh(async () => {
       // Another refresh may have added native applications while this package event was queued.
       const latest = databaseAPI.dbGet('cached-commands')
-      if (Array.isArray(latest)) cachedApps = latest
+      if (Array.isArray(latest)) cachedApps = foldReleaseCopies(latest)
       const uwpScan = await this.scanUwpApps(knownUwpPackageSnapshot)
 
       // 保留全部非 UWP 命令，只替换 path 带 uwp: 前缀的缓存条目。
@@ -394,7 +402,7 @@ export class AppsAPI {
         ...cachedApps.filter(
           (app) => typeof app?.path !== 'string' || !app.path.toLowerCase().startsWith('uwp:')
         ),
-        ...uwpScan.apps
+        ...withInstallTimes(uwpScan.apps, cachedApps, true)
       ]
       databaseAPI.dbPut('cached-commands', apps)
       if (uwpScan.packageSnapshot) {
@@ -425,11 +433,15 @@ export class AppsAPI {
   private async performAppsScan(
     knownUwpPackageSnapshot?: string[]
   ): Promise<AppsCacheRefreshResult> {
-    let fallbackApps: any[] = []
+    let fallbackApps: Command[] = []
+    let hasBaseline = false
     try {
       // 扫描失败时保留进入本次刷新前的最后一份完整缓存。
       const cachedApps = databaseAPI.dbGet('cached-commands')
-      if (Array.isArray(cachedApps)) fallbackApps = cachedApps
+      if (Array.isArray(cachedApps)) {
+        fallbackApps = foldReleaseCopies(cachedApps)
+        hasBaseline = databaseAPI.dbGet(AppsAPI.APP_CACHE_VERSION_KEY) === AppsAPI.APP_CACHE_VERSION
+      }
     } catch (error) {
       console.error('[Commands] 读取扫描失败回退缓存失败:', error)
     }
@@ -467,13 +479,26 @@ export class AppsAPI {
           !(item.sourcePaths || []).some((route) => routes.has(normalizeApplicationPath(route))) &&
           !identities.has(applicationResultKey(item))
       )
-      const merged = [...fallbackApps, ...additions]
+      // A partial upgrade can fill dates without replacing richer cached launch metadata.
+      const dates = new Map(
+        apps
+          .filter((app) => app.installedAtMs)
+          .map((app) => [applicationResultKey(app), app.installedAtMs])
+      )
+      let cacheUpdated = additions.length > 0
+      const merged = fallbackApps.map((app) => {
+        const date = dates.get(applicationResultKey(app))
+        if (!date || app.installedAtMs) return app
+        cacheUpdated = true
+        return { ...app, installedAtMs: date }
+      })
+      merged.push(...withInstallTimes(additions, fallbackApps, hasBaseline))
       // Invalidate the completed snapshot so reconciliation survives an application restart.
       if (databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)) {
         databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, null)
       }
-      if (additions.length) databaseAPI.dbPut('cached-commands', merged)
-      return { apps: merged, cacheUpdated: additions.length > 0, complete: false }
+      if (cacheUpdated) databaseAPI.dbPut('cached-commands', merged)
+      return { apps: merged, cacheUpdated, complete: false }
     }
 
     let uwpPackageSnapshot = knownUwpPackageSnapshot
@@ -499,12 +524,12 @@ export class AppsAPI {
       }
     }
 
-    // 注意：windowsScanner 已经在扫描时生成了 ztools-icon:// 协议 URL
-    // 不需要再进行图标提取或文件转换，直接使用扫描结果即可
+    // Preserve timestamps when a partial refresh is reconciled or a shortcut changes.
+    const datedApps = withInstallTimes(apps, fallbackApps, hasBaseline)
 
     // 保存到数据库缓存
     try {
-      databaseAPI.dbPut('cached-commands', apps)
+      databaseAPI.dbPut('cached-commands', datedApps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
       if (!complete || scanResult.registrationSnapshot)
@@ -516,10 +541,10 @@ export class AppsAPI {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpPackageSnapshot)
       }
       console.log('[Commands] 应用列表已缓存到数据库')
-      return { apps, cacheUpdated: true, complete }
+      return { apps: datedApps, cacheUpdated: true, complete }
     } catch (error) {
       console.error('[Commands] 缓存应用列表失败:', error)
-      return { apps, cacheUpdated: false, complete: false }
+      return { apps: datedApps, cacheUpdated: false, complete: false }
     }
   }
 

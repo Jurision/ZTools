@@ -988,12 +988,15 @@ export class InternalPluginAPI {
     )
 
     // 通知主渲染进程更新最近使用行数
-    this.handleInternal('internal:update-recent-rows', async (event, rows: number) => {
-      this.requireApi(event, 'internal:update-recent-rows')
-      // 广播到主渲染进程
-      this.mainWindow?.webContents.send('update-recent-rows', rows)
-      return { success: true }
-    })
+    this.handleInternal(
+      'internal:update-recent-rows',
+      async (event, rows: number | import('@shared/homeLists').HomeRows) => {
+        this.requireApi(event, 'internal:update-recent-rows')
+        // 广播到主渲染进程
+        this.mainWindow?.webContents.send('update-recent-rows', rows)
+        return { success: true }
+      }
+    )
 
     // 通知主渲染进程更新固定栏行数
     this.handleInternal('internal:update-pinned-rows', async (event, rows: number) => {

@@ -30,9 +30,14 @@
       :selected-col="selectedCol"
       :loading="loading"
       :show-recent-in-search="showRecentInSearch"
-      :recent-rows="windowStore.recentRows"
+      :recent-rows="visibleHomeRows"
+      :home-mode="homeMode"
+      :home-session="homeSession"
+      @home-offset="homeOffset = $event"
+      :next-home-mode="nextHomeMode"
+      @cycle-home="cycleHome"
       :pinned-rows="windowStore.pinnedRows"
-      @select="handleSelectApp"
+      @select="handleSelectApp($event, true)"
       @select-window="handleWindowAction"
       @select-recommendation="handleRecommendationSelect"
       @select-main-push="handleMainPushSelectAction"
@@ -49,7 +54,7 @@
         :selected-index="listModeSelectedIndex"
         :search-query="displayContext.searchQuery"
         :scroll-top="scrollPosition"
-        @select="handleSelectApp"
+        @select="handleSelectApp($event, true)"
         @contextmenu="(app) => handleAppContextMenu(app, 'search')"
       />
     </div>
@@ -70,6 +75,7 @@ import {
   toggleMainPushSetting
 } from '../../composables/useMainPushSetting'
 import { useNavigation } from '../../composables/useNavigation'
+import { homeModes, type HomeMode } from '@shared/homeLists'
 import { useSearchResults } from '../../composables/useSearchResults'
 import { useCommandDataStore } from '../../stores/commandDataStore'
 import { useWindowStore } from '../../stores/windowStore'
@@ -190,14 +196,35 @@ const windowMatchTitle = computed(() => {
   return appName.replace(/\.app$/i, '')
 })
 
-// 显示的应用列表
+const homeSession = ref(0)
+const homeOffset = ref(0)
+const homeMode = ref<HomeMode>('最近使用')
+const nextHomeMode = computed(
+  () => homeModes[(homeModes.indexOf(homeMode.value) + 1) % homeModes.length]
+)
+const visibleHomeRows = computed(() => {
+  const rows = windowStore.homeRows
+  if (homeMode.value === '最新安装') return rows.installedRows
+  if (homeMode.value === '最常使用') return rows.frequentRows
+  return rows.recentRows
+})
+
+/**
+ * Cycle the home section while keeping keyboard selection aligned with the visible grid.
+ * @returns No return value.
+ */
+function cycleHome(): void {
+  homeMode.value = nextHomeMode.value
+  emit('focus-input')
+}
+
 const displayApps = computed(() => {
-  const context = displayContext.value
-  if (context.pastedImage || context.pastedText || context.pastedFiles) return []
-  if (context.searchQuery.trim() === '') {
-    return getRecentCommands()
+  if (hasSearchContent.value || !showRecentInSearch.value) return []
+  if (homeMode.value === '最新安装') {
+    return commandDataStore.installedApps
   }
-  return []
+  if (homeMode.value === '最常使用') return commandDataStore.frequentApps
+  return getRecentCommands()
 })
 
 // 固定应用列表
@@ -211,6 +238,22 @@ const isPinnedExpanded = ref(false)
 const isSearchResultsExpanded = ref(false)
 const isBestMatchesExpanded = ref(false)
 const isRecommendationsExpanded = ref(false)
+
+// A newly mounted strip starts at the beginning. Never leave Enter on a hidden tile.
+watch(
+  [
+    homeMode,
+    visibleHomeRows,
+    isRecentExpanded,
+    hasSearchContent,
+    showRecentInSearch,
+    () => displayApps.value.length > visibleHomeRows.value * 9
+  ],
+  () => {
+    homeOffset.value = 0
+  },
+  { flush: 'sync' }
+)
 
 // 构建导航网格
 const navigationGrid = computed<NavigationGridRow[]>(() => {
@@ -230,6 +273,7 @@ const navigationGrid = computed<NavigationGridRow[]>(() => {
     mainPushGroups: mainPushGroups.value,
     windowMatchedActions: windowMatchedActions.value,
     displayApps: displayApps.value,
+    homeOffset: homeOffset.value,
     pinnedApps: pinnedApps.value,
     showRecentInSearch: showRecentInSearch.value,
     recentExpanded: isRecentExpanded.value,
@@ -237,7 +281,7 @@ const navigationGrid = computed<NavigationGridRow[]>(() => {
     searchResultsExpanded: isSearchResultsExpanded.value,
     bestMatchesExpanded: isBestMatchesExpanded.value,
     recommendationsExpanded: isRecommendationsExpanded.value,
-    recentRows: windowStore.recentRows,
+    recentRows: visibleHomeRows.value,
     pinnedRows: windowStore.pinnedRows
   })
 })
@@ -419,6 +463,17 @@ watch(
     emit('height-changed')
   },
   { deep: true }
+)
+
+watch(
+  [homeMode, visibleHomeRows],
+  () => {
+    isRecentExpanded.value = false
+    resetSelection()
+    if (scrollContainerRef.value) scrollContainerRef.value.scrollTop = 0
+    emit('height-changed')
+  },
+  { flush: 'post' }
 )
 
 // 监听固定列表变化，调整窗口高度
@@ -658,11 +713,14 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
 /**
  * 将选择身份交给统一执行服务，页面只处理显示与状态恢复。
  * @param app 当前选择的指令
+ * @param clicked Whether a pointer activated the item.
  * @returns 操作结束的 Promise
  */
-async function handleSelectApp(app: any): Promise<void> {
+async function handleSelectApp(app: any, clicked = false): Promise<void> {
   try {
-    const response = await commandDataStore.execute(app)
+    const response = await commandDataStore.execute(app, {
+      appClick: clicked && app.subType === 'app'
+    })
     if (response.restoreContext) emit('restore-match', response.restoreContext)
     if (!response.success) console.error('启动失败:', response.error)
   } catch (error) {
@@ -998,6 +1056,8 @@ function handleContainerClick(event: MouseEvent): void {
 
 // 重置折叠状态
 function resetCollapseState(): void {
+  homeSession.value++
+  homeOffset.value = 0
   isRecentExpanded.value = false
   isPinnedExpanded.value = false
   isSearchResultsExpanded.value = false

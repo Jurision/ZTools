@@ -1,3 +1,4 @@
+import { finishSearchVoice } from '../searchVoice'
 import { app, ipcMain, type WebContents } from 'electron'
 import createSearchWorker from './searchWorker?nodeWorker'
 import { SearchWorkerClient } from './workerClient'
@@ -77,9 +78,19 @@ export function initializeCommandService(
   ipcMain.on('commands:release-search', (event, sessionId, requestId) =>
     service!.releaseSearch(owner(event.sender), sessionId, requestId)
   )
-  ipcMain.handle('commands:execute', (event, request) =>
-    service!.execute(owner(event.sender), request)
-  )
+  ipcMain.handle('commands:execute', async (event, request) => {
+    const identity = owner(event.sender)
+    // Keep the search window focused until the helper finishes dictation.
+    if (
+      process.platform === 'win32' &&
+      process.env.ZTOOLS_E2E !== '1' &&
+      request?.appClick === true &&
+      event.sender === mainContents &&
+      mainContents.isFocused()
+    )
+      await finishSearchVoice()
+    return service!.execute(identity, request)
+  })
   ipcMain.handle('commands:home', (event) => {
     owner(event.sender)
     return service!.getHome()

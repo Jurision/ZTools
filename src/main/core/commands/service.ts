@@ -1,3 +1,4 @@
+import { uniqueHomeApps, frequentlyUsedApps, type AppUsage } from '@shared/homeApplications'
 import {
   emptyCommandSearchResult,
   getRecommendationPinKey,
@@ -549,12 +550,22 @@ export class CommandService {
     await this.ensureCatalog()
     this.getPanelState()
     const state = this.state()
+    // Rank visible canonical launches before pruning obsolete history routes.
+    const apps = uniqueHomeApps(
+      this.catalog.commands.filter(
+        (item) => item.subType === 'app' && item.name === item.originalName
+      )
+    )
     const panel = state.superPanelPinned.flatMap((item) => {
       if (!item.isFolder) return this.reconcile([item])
       const items = this.reconcile(item.items || [])
       return items.length > 1 ? [{ ...item, items }] : items
     })
     return structuredClone({
+      installedApps: apps
+        .filter((item) => item.installedAtMs)
+        .sort((a, b) => b.installedAtMs! - a.installedAtMs!),
+      frequentApps: frequentlyUsedApps(apps, state.history as unknown as AppUsage[]),
       history: this.reconcile(state.history),
       pinned: this.reconcile(state.pinned),
       superPanelPinned: panel,

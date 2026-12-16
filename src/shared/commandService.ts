@@ -13,6 +13,7 @@ export type MatchCmd =
   | { type: 'img'; label?: string }
 
 export interface Command {
+  installedAtMs?: number
   name: string
   path: string
   type: CommandType
@@ -188,6 +189,8 @@ export interface CommandSearchUpdate {
 }
 
 export interface CommandHomeState {
+  installedApps?: Command[]
+  frequentApps?: Command[]
   history: Command[]
   pinned: Command[]
   superPanelPinned: any[]
@@ -195,6 +198,7 @@ export interface CommandHomeState {
 }
 
 export interface CommandExecutionRequest {
+  appClick?: boolean
   target?: string
   sessionId?: string
   requestId?: number

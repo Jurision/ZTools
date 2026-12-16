@@ -96,7 +96,10 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.getUwpApps).not.toHaveBeenCalled()
     finish({ apps: latest, complete: true, errors: [] })
     await Promise.all([full, packages])
-    expect(mocks.store.get('cached-commands')).toEqual(latest)
+    expect(mocks.store.get('cached-commands')).toEqual([
+      old[0],
+      ...latest.slice(1).map((item) => ({ ...item, installedAtMs: expect.any(Number) }))
+    ])
   })
   it('reports incomplete refreshes for automatic retry and recovers on the next complete scan', async () => {
     mocks.store.set('cached-commands', [{ name: 'Old', path: 'C:/Old.exe' }])
@@ -118,6 +121,43 @@ describe('AppsAPI 应用缓存刷新', () => {
     mocks.getUwpApps.mockReturnValue([])
     mocks.getPackageSnapshot.mockReturnValue([])
     mocks.readPackagedWebAppIdentities.mockResolvedValue([])
+  })
+
+  it('serves only the current release from an older cache while the inventory refresh is pending', async () => {
+    const old = {
+      name: 'Writer',
+      path: 'C:/private/' + 'a'.repeat(64) + '.lnk',
+      targetPath: 'D:/Writer/releases/20261217-010101/win-unpacked/Writer.exe',
+      targetProductName: 'Writer',
+      targetPublisher: 'Publisher',
+      launchSignature: 'default',
+      installedAtMs: 1
+    }
+    const active = {
+      ...old,
+      path: 'C:/private/' + 'b'.repeat(64) + '.lnk',
+      sourcePaths: ['C:/Start/Writer.lnk'],
+      targetPath: old.targetPath.replace('010101', '020202'),
+      installedAtMs: 2
+    }
+    mocks.store.set('cached-commands', [old, active])
+    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-uwp-package-snapshot', [])
+    const api = new AppsAPI() as unknown as { getApps: () => Promise<unknown[]> }
+    expect(await api.getApps()).toEqual([
+      { ...active, installedAtMs: 1, previousLaunchPaths: [old.path] }
+    ])
+    expect(mocks.scanApplications).not.toHaveBeenCalled()
+  })
+
+  it('serves existing version 17 apps before background refresh fills dates', async () => {
+    const apps = [{ name: 'Editor', path: 'C:/Editor.exe' }]
+    mocks.store.set('cached-commands', apps)
+    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-uwp-package-snapshot', [])
+    const api = new AppsAPI() as unknown as { getApps: () => Promise<unknown[]> }
+    expect(await api.getApps()).toEqual(apps)
+    expect(mocks.scanApplications).not.toHaveBeenCalled()
   })
 
   it('rebuilds a stale version 16 cache once on upgrade', async () => {
@@ -187,7 +227,10 @@ describe('AppsAPI 应用缓存刷新', () => {
     const api = new AppsAPI()
     const notify = vi.spyOn(api, 'invalidateCommandsCache')
     const fresh = { name: 'Partial App', path: 'C:/PartialApp.lnk' }
-    const expected = [...oldApps, { ...fresh, path: String.raw`C:\PartialApp.lnk` }]
+    const expected = [
+      ...oldApps,
+      { ...fresh, installedAtMs: expect.any(Number), path: String.raw`C:\PartialApp.lnk` }
+    ]
     expect(await api.refreshAppsCache()).toBe(false)
     expect(mocks.store.get('cached-commands')).toEqual(expected)
     expect(notify).toHaveBeenCalledWith(true)
@@ -201,7 +244,9 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(notify).toHaveBeenCalledTimes(1)
     mocks.scanApplications.mockResolvedValueOnce({ apps: [fresh], complete: true, errors: [] })
     expect(await api.refreshAppsCache()).toBe(true)
-    expect(mocks.store.get('cached-commands')).toEqual([fresh])
+    expect(mocks.store.get('cached-commands')).toEqual([
+      { ...fresh, installedAtMs: expect.any(Number) }
+    ])
   })
 
   it('keeps distinct installations and adds Store entries during a partial native scan', async () => {
@@ -249,6 +294,24 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.store.has('cached-commands-version')).toBe(false)
   })
 
+  it('backfills dates on partial upgrades without losing launch metadata or dating unrelated old apps', async () => {
+    const app = { name: 'Editor', path: 'C:/Editor.exe' }
+    mocks.store.set('cached-commands', [{ ...app, icon: 'saved' }])
+    mocks.store.set('cached-commands-version', 16)
+    const other = { name: 'Other', path: 'C:/Other.exe' }
+    mocks.scanApplications.mockResolvedValue({
+      apps: [{ ...app, installedAtMs: 500 }, other],
+      complete: false,
+      errors: ['partial']
+    })
+    const api = new AppsAPI()
+    await api.refreshAppsCache()
+    expect(mocks.store.get('cached-commands')).toEqual([
+      { ...app, icon: 'saved', installedAtMs: 500 },
+      other
+    ])
+  })
+
   it('publishes native installs and retries when Store enumeration fails', async () => {
     const storeApp = { name: 'Store app', path: 'uwp:fixture!App' }
     const native = { name: 'Native', path: 'C:/New.exe' }
@@ -288,6 +351,7 @@ describe('AppsAPI 应用缓存刷新', () => {
       { name: 'Win32 App', path: 'C:\\Win32App.lnk' },
       {
         name: 'New Store App',
+        installedAtMs: expect.any(Number),
         path: 'uwp:Publisher.NewStoreApp',
         icon: expect.stringContaining('ztools-icon://')
       }
