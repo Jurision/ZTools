@@ -316,7 +316,9 @@ declare global {
       hideSearchResult: (kind: 'app' | 'file', targets: string[]) => Promise<{ success: boolean }>
       onUpdateSearchSources: (callback: (value: unknown) => void) => () => void
       onUpdateMatchRecommendation: (callback: (showMatchRecommendation: boolean) => void) => void
-      onUpdateRecentRows: (callback: (rows: number) => void) => void
+      onUpdateRecentRows: (
+        callback: (rows: number | import('@shared/homeLists').HomeRows) => void
+      ) => void
       onUpdatePinnedRows: (callback: (rows: number) => void) => void
       onUpdateTabTarget: (callback: (target: string) => void) => void
       onUpdateTabKeyFunction: (callback: (mode: 'navigate' | 'target-command') => void) => void

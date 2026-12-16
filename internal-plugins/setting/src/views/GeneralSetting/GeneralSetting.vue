@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { normalizeHomeRows } from '@shared/homeLists'
 import SearchSourcesSetting from '@/components/SearchSourcesSetting.vue'
 import { useRouter } from 'vue-router'
 import {
@@ -166,7 +167,12 @@ const windowPositionStrategy = ref<WindowPositionStrategy>('remember')
 const showRecentInSearch = ref(true)
 const showMatchRecommendation = ref(true)
 const localAppSearch = ref(true)
-const recentRows = ref(2)
+const homeRows = ref(normalizeHomeRows({}))
+const homeRowLabels = {
+  recentRows: '最近使用',
+  installedRows: '最新安装',
+  frequentRows: '最常使用'
+} as const
 const pinnedRows = ref(2)
 const searchMode = ref<'aggregate' | 'list'>('aggregate')
 const clipboardRetentionDays = ref(180)
@@ -606,15 +612,17 @@ async function handleLocalAppSearchChange(): Promise<void> {
   }
 }
 
-// 处理最近使用行数变化
+/**
+ * Save all three limits together and refresh the active launcher view.
+ * @returns Completes after notifying the main window.
+ */
 async function handleRecentRowsChange(): Promise<void> {
   try {
     await saveSettings()
     // 通知主渲染进程更新
-    await window.ztools.internal.updateRecentRows(recentRows.value)
-    console.log('最近使用行数已更新:', recentRows.value)
+    await window.ztools.internal.updateRecentRows({ ...homeRows.value })
   } catch (error) {
-    console.error('保存最近使用行数配置失败:', error)
+    console.error('保存首页行数配置失败:', error)
   }
 }
 
@@ -1292,7 +1300,7 @@ async function loadSettings(): Promise<void> {
       showRecentInSearch.value = data.showRecentInSearch ?? true
       showMatchRecommendation.value = data.showMatchRecommendation ?? true
       localAppSearch.value = data.localAppSearch ?? true
-      recentRows.value = data.recentRows ?? 2
+      homeRows.value = normalizeHomeRows(data)
       pinnedRows.value = data.pinnedRows ?? 2
       theme.value = data.theme ?? 'system'
       primaryColor.value = data.primaryColor ?? 'green'
@@ -1390,7 +1398,7 @@ async function saveSettings(): Promise<void> {
       showRecentInSearch: showRecentInSearch.value,
       showMatchRecommendation: showMatchRecommendation.value,
       localAppSearch: localAppSearch.value,
-      recentRows: recentRows.value,
+      ...homeRows.value,
       pinnedRows: pinnedRows.value,
       searchMode: searchMode.value,
       tabKeyFunction: tabKeyFunction.value,
@@ -1875,7 +1883,7 @@ onUnmounted(() => {
       <div class="setting-item">
         <div class="setting-label">
           <span>搜索框显示最近使用</span>
-          <span class="setting-desc">开启后搜索框将显示最近使用的应用</span>
+          <span class="setting-desc">搜索框为空时，点击标题可切换最近使用、最新安装和最常使用</span>
         </div>
         <div class="setting-control">
           <label class="toggle">
@@ -1908,19 +1916,32 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="showRecentInSearch && searchMode === 'aggregate'" class="setting-item">
-        <div class="setting-label">
-          <span>最近使用显示行数</span>
-          <span class="setting-desc">设置最近使用列表显示的行数（每行9个）</span>
+      <template v-if="showRecentInSearch && searchMode === 'aggregate'">
+        <div
+          v-for="(label, key) in homeRowLabels"
+          :key="key"
+          class="setting-item"
+          :data-home-rows="key"
+        >
+          <div class="setting-label">
+            <span>{{ label }}显示行数</span>
+            <span v-if="key === 'installedRows'" class="setting-desc"
+              >优先使用系统安装日期，缺少日期的新应用按首次发现时间排序</span
+            >
+            <span v-else-if="key === 'frequentRows'" class="setting-desc"
+              >按从 ZTools 打开应用的次数排序</span
+            >
+            <span v-else class="setting-desc">每行显示 9 个应用，点击标题切换列表</span>
+          </div>
+          <div class="setting-control">
+            <Dropdown
+              v-model="homeRows[key]"
+              :options="recentRowsOptions"
+              @change="handleRecentRowsChange"
+            />
+          </div>
         </div>
-        <div class="setting-control">
-          <Dropdown
-            v-model="recentRows"
-            :options="recentRowsOptions"
-            @change="handleRecentRowsChange"
-          />
-        </div>
-      </div>
+      </template>
 
       <div v-if="searchMode === 'aggregate'" class="setting-item">
         <div class="setting-label">

@@ -1,4 +1,5 @@
 import { ipcMain, shell } from 'electron'
+import { withInstallTimes } from '../../core/commandScanner/appInstallTime'
 import { execFile } from 'child_process'
 import type { PluginManager } from '../../managers/pluginManager'
 import { promises as fs } from 'fs'
@@ -54,8 +55,8 @@ interface UwpAppsScanResult {
  * 应用管理API - 主程序专用
  */
 export class AppsAPI {
-  // Reconcile indexes left stale by the previous all-or-nothing Windows scan.
-  private static readonly APP_CACHE_VERSION = 17
+  // Rebuild old inventories once to populate known Windows installation dates.
+  private static readonly APP_CACHE_VERSION = 18
   private static readonly APP_CACHE_VERSION_KEY = 'cached-commands-version'
   private static readonly UWP_PACKAGE_SNAPSHOT_KEY = 'cached-uwp-package-snapshot'
   private static readonly INSTALLATION_SNAPSHOT_KEY = 'cached-installed-registration-snapshot'
@@ -374,7 +375,7 @@ export class AppsAPI {
         ...cachedApps.filter(
           (app) => typeof app?.path !== 'string' || !app.path.toLowerCase().startsWith('uwp:')
         ),
-        ...uwpScan.apps
+        ...withInstallTimes(uwpScan.apps, cachedApps, true)
       ]
       databaseAPI.dbPut('cached-commands', apps)
       if (uwpScan.packageSnapshot) {
@@ -405,11 +406,15 @@ export class AppsAPI {
   private async performAppsScan(
     knownUwpPackageSnapshot?: string[]
   ): Promise<AppsCacheRefreshResult> {
-    let fallbackApps: any[] = []
+    let fallbackApps: Command[] = []
+    let hasBaseline = false
     try {
       // 扫描失败时保留进入本次刷新前的最后一份完整缓存。
       const cachedApps = databaseAPI.dbGet('cached-commands')
-      if (Array.isArray(cachedApps)) fallbackApps = cachedApps
+      if (Array.isArray(cachedApps)) {
+        fallbackApps = cachedApps
+        hasBaseline = databaseAPI.dbGet(AppsAPI.APP_CACHE_VERSION_KEY) === AppsAPI.APP_CACHE_VERSION
+      }
     } catch (error) {
       console.error('[Commands] 读取扫描失败回退缓存失败:', error)
     }
@@ -447,13 +452,26 @@ export class AppsAPI {
           !(item.sourcePaths || []).some((route) => routes.has(normalizeApplicationPath(route))) &&
           !identities.has(applicationResultKey(item))
       )
-      const merged = [...fallbackApps, ...additions]
+      // A partial upgrade can fill dates without replacing richer cached launch metadata.
+      const dates = new Map(
+        apps
+          .filter((app) => app.installedAtMs)
+          .map((app) => [applicationResultKey(app), app.installedAtMs])
+      )
+      let cacheUpdated = additions.length > 0
+      const merged = fallbackApps.map((app) => {
+        const date = dates.get(applicationResultKey(app))
+        if (!date || app.installedAtMs) return app
+        cacheUpdated = true
+        return { ...app, installedAtMs: date }
+      })
+      merged.push(...withInstallTimes(additions, fallbackApps, hasBaseline))
       // Invalidate the completed snapshot so reconciliation survives an application restart.
       if (databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)) {
         databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, null)
       }
-      if (additions.length) databaseAPI.dbPut('cached-commands', merged)
-      return { apps: merged, cacheUpdated: additions.length > 0, complete: false }
+      if (cacheUpdated) databaseAPI.dbPut('cached-commands', merged)
+      return { apps: merged, cacheUpdated, complete: false }
     }
 
     let uwpPackageSnapshot = knownUwpPackageSnapshot
@@ -479,12 +497,12 @@ export class AppsAPI {
       }
     }
 
-    // 注意：windowsScanner 已经在扫描时生成了 ztools-icon:// 协议 URL
-    // 不需要再进行图标提取或文件转换，直接使用扫描结果即可
+    // Preserve timestamps when a partial refresh is reconciled or a shortcut changes.
+    const datedApps = withInstallTimes(apps, fallbackApps, hasBaseline)
 
     // 保存到数据库缓存
     try {
-      databaseAPI.dbPut('cached-commands', apps)
+      databaseAPI.dbPut('cached-commands', datedApps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
       if (!complete || scanResult.registrationSnapshot)
@@ -496,10 +514,10 @@ export class AppsAPI {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpPackageSnapshot)
       }
       console.log('[Commands] 应用列表已缓存到数据库')
-      return { apps, cacheUpdated: true, complete }
+      return { apps: datedApps, cacheUpdated: true, complete }
     } catch (error) {
       console.error('[Commands] 缓存应用列表失败:', error)
-      return { apps, cacheUpdated: false, complete: false }
+      return { apps: datedApps, cacheUpdated: false, complete: false }
     }
   }
 

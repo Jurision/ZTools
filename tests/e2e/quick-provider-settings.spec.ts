@@ -220,6 +220,34 @@ test('translation settings opens directly and saves isolated provider configurat
         )
       )
       .toBe(true)
+    // Exercise each real row selector and verify the saved preferences independently.
+    for (const [key, rows] of Object.entries({
+      recentRows: 3,
+      installedRows: 4,
+      frequentRows: 1
+    })) {
+      await inSettings(
+        app,
+        `document.querySelector('[data-home-rows="${key}"] .dropdown-trigger').click()`
+      )
+      await inSettings(
+        app,
+        `document.querySelectorAll('[data-home-rows="${key}"] .dropdown-item')[${rows - 1}].click()`
+      )
+      await expect
+        .poll(() =>
+          host.evaluate(
+            async (field) => (await window.ztools.dbGet('settings-general'))?.[field],
+            key
+          )
+        )
+        .toBe(rows)
+    }
+    expect(await host.evaluate(() => window.ztools.dbGet('settings-general'))).toMatchObject({
+      recentRows: 3,
+      installedRows: 4,
+      frequentRows: 1
+    })
     const inputBefore = await host.evaluate(
       () => (document.querySelector('.search-input') as HTMLInputElement | null)?.value ?? null
     )

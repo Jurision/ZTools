@@ -1,11 +1,21 @@
 <template>
-  <div v-if="apps.length > 0" class="collapsible-section">
+  <div v-if="apps.length > 0 || switchTitle" class="collapsible-section">
     <div
       class="section-header"
       :class="{ clickable: canExpand }"
       @click="canExpand ? toggleExpand() : undefined"
     >
-      <div class="section-title">{{ title }}</div>
+      <button
+        v-if="switchTitle"
+        type="button"
+        class="section-title mode-title"
+        :title="'切换到' + switchTitle"
+        @mousedown.prevent
+        @click.stop="$emit('cycle')"
+      >
+        {{ title }}
+      </button>
+      <div v-else class="section-title">{{ title }}</div>
       <div v-if="canExpand" class="expand-btn-text">
         {{ isExpanded ? '收起' : `展开 (${apps.length})` }}
       </div>
@@ -34,6 +44,7 @@ import AppList from './CommandList.vue'
 
 interface Props {
   title: string // 标题
+  switchTitle?: string
   apps: Command[] // 应用列表
   selectedIndex?: number // 选中索引
   emptyText?: string // 空状态文本
@@ -57,6 +68,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<{
+  (e: 'cycle'): void
   (e: 'select', app: Command): void
   (e: 'contextmenu', app: Command): void
   (e: 'update:apps', apps: Command[]): void
@@ -157,7 +169,16 @@ function handleAppsUpdate(newOrder: Command[]): void {
   padding: 0; /* 移除内边距 */
   line-height: 24px; /* 控制行高 */
 }
-
+.mode-title {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mode-title:hover {
+  color: var(--primary-color);
+}
 .expand-btn-text {
   font-size: 14px;
   opacity: 0.6;

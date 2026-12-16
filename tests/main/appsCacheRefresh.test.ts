@@ -81,7 +81,7 @@ describe('AppsAPI 应用缓存刷新', () => {
       { name: 'Fixture Cloud', path: 'D:/Three/Cloud.exe' }
     ]
     mocks.store.set('cached-commands', old)
-    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-commands-version', 18)
     let finish!: (value: any) => void
     mocks.scanApplications.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -96,7 +96,10 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.getUwpApps).not.toHaveBeenCalled()
     finish({ apps: latest, complete: true, errors: [] })
     await Promise.all([full, packages])
-    expect(mocks.store.get('cached-commands')).toEqual(latest)
+    expect(mocks.store.get('cached-commands')).toEqual([
+      old[0],
+      ...latest.slice(1).map((item) => ({ ...item, installedAtMs: expect.any(Number) }))
+    ])
   })
   it('reports incomplete refreshes for automatic retry and recovers on the next complete scan', async () => {
     mocks.store.set('cached-commands', [{ name: 'Old', path: 'C:/Old.exe' }])
@@ -128,7 +131,7 @@ describe('AppsAPI 应用缓存刷新', () => {
     mocks.scanApplications.mockResolvedValue({ apps: discovered, complete: true, errors: [] })
     const api = new AppsAPI() as unknown as { getApps: () => Promise<unknown[]> }
     expect(await api.getApps()).toEqual(discovered)
-    expect(mocks.store.get('cached-commands-version')).toBe(17)
+    expect(mocks.store.get('cached-commands-version')).toBe(18)
     expect(await api.getApps()).toEqual(discovered)
     expect(mocks.scanApplications).toHaveBeenCalledTimes(1)
   })
@@ -178,7 +181,7 @@ describe('AppsAPI 应用缓存刷新', () => {
   it('publishes a newly found shortcut during a partial scan, keeps old entries and removes them only after a complete retry', async () => {
     const oldApps = [{ name: 'Old App', path: 'C:\\OldApp.lnk' }]
     mocks.store.set('cached-commands', oldApps)
-    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-commands-version', 18)
     mocks.scanApplications.mockResolvedValue({
       apps: [{ name: 'Partial App', path: 'C:\\PartialApp.lnk' }],
       complete: false,
@@ -187,7 +190,10 @@ describe('AppsAPI 应用缓存刷新', () => {
     const api = new AppsAPI()
     const notify = vi.spyOn(api, 'invalidateCommandsCache')
     const fresh = { name: 'Partial App', path: 'C:/PartialApp.lnk' }
-    const expected = [...oldApps, { ...fresh, path: String.raw`C:\PartialApp.lnk` }]
+    const expected = [
+      ...oldApps,
+      { ...fresh, installedAtMs: expect.any(Number), path: String.raw`C:\PartialApp.lnk` }
+    ]
     expect(await api.refreshAppsCache()).toBe(false)
     expect(mocks.store.get('cached-commands')).toEqual(expected)
     expect(notify).toHaveBeenCalledWith(true)
@@ -201,7 +207,9 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(notify).toHaveBeenCalledTimes(1)
     mocks.scanApplications.mockResolvedValueOnce({ apps: [fresh], complete: true, errors: [] })
     expect(await api.refreshAppsCache()).toBe(true)
-    expect(mocks.store.get('cached-commands')).toEqual([fresh])
+    expect(mocks.store.get('cached-commands')).toEqual([
+      { ...fresh, installedAtMs: expect.any(Number) }
+    ])
   })
 
   it('keeps distinct installations and adds Store entries during a partial native scan', async () => {
@@ -249,6 +257,24 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.store.has('cached-commands-version')).toBe(false)
   })
 
+  it('backfills dates on partial upgrades without losing launch metadata or dating unrelated old apps', async () => {
+    const app = { name: 'Editor', path: 'C:/Editor.exe' }
+    mocks.store.set('cached-commands', [{ ...app, icon: 'saved' }])
+    mocks.store.set('cached-commands-version', 17)
+    const other = { name: 'Other', path: 'C:/Other.exe' }
+    mocks.scanApplications.mockResolvedValue({
+      apps: [{ ...app, installedAtMs: 500 }, other],
+      complete: false,
+      errors: ['partial']
+    })
+    const api = new AppsAPI()
+    await api.refreshAppsCache()
+    expect(mocks.store.get('cached-commands')).toEqual([
+      { ...app, icon: 'saved', installedAtMs: 500 },
+      other
+    ])
+  })
+
   it('publishes native installs and retries when Store enumeration fails', async () => {
     const storeApp = { name: 'Store app', path: 'uwp:fixture!App' }
     const native = { name: 'Native', path: 'C:/New.exe' }
@@ -270,7 +296,7 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.store.get('cached-commands')).toEqual([native])
   })
   it('独立 UWP 刷新保留 Win32 条目且不调用快捷方式扫描器', async () => {
-    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-commands-version', 18)
     mocks.store.set('cached-commands', [
       { name: 'Win32 App', path: 'C:\\Win32App.lnk' },
       { name: 'Old Store App', path: 'uwp:Publisher.OldStoreApp' }
@@ -288,6 +314,7 @@ describe('AppsAPI 应用缓存刷新', () => {
       { name: 'Win32 App', path: 'C:\\Win32App.lnk' },
       {
         name: 'New Store App',
+        installedAtMs: expect.any(Number),
         path: 'uwp:Publisher.NewStoreApp',
         icon: expect.stringContaining('ztools-icon://')
       }

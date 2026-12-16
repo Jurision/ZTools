@@ -41,6 +41,98 @@ async function key(
   )
 }
 
+test('home title cycles independent row limits and works even without any history', async () => {
+  test.setTimeout(90000)
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-home-'))
+  const legacyRoot = path.join(dataRoot, 'legacy')
+  await fs.mkdir(legacyRoot)
+  const app = await electron.launch({
+    args: [projectRoot],
+    cwd: projectRoot,
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((entry): entry is [string, string] => Boolean(entry[1]))
+      ),
+      ZTOOLS_E2E: '1',
+      ZTOOLS_BACKGROUND_TEST: '1',
+      ZTOOLS_DATA_ROOT: dataRoot,
+      ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot,
+      ZTOOLS_SETTING_DEV_SERVER_URL: 'http://127.0.0.1:15177'
+    }
+  })
+  try {
+    const host = await app.firstWindow()
+    await expect(host.locator('.search-input')).toBeAttached()
+    const fixtures = Array.from({ length: 32 }, (_, i) => ({
+      name: 'Sample ' + i,
+      path: 'C:/Fixture/App' + i + '.exe',
+      installedAtMs: 100 + i,
+      aliases: ['Alias ' + i]
+    }))
+    await app.evaluate(({ ipcMain }, apps) => {
+      ipcMain.removeHandler('get-apps')
+      ipcMain.handle('get-apps', () => apps)
+      ipcMain.removeHandler('get-usage-stats')
+      ipcMain.handle('get-usage-stats', () =>
+        apps.map((item, i) => ({ ...item, type: 'app', useCount: 50 - i, lastUsed: i }))
+      )
+    }, fixtures)
+    await host.evaluate(async () => {
+      await window.ztools.dbPut('settings-general', {
+        searchMode: 'aggregate',
+        recentRows: 3,
+        installedRows: 1,
+        frequentRows: 2,
+        searchSources: { hiddenApplicationPaths: ['C:/Fixture/App31.exe'] }
+      })
+    })
+    await host.reload()
+    const title = host.locator('.mode-title')
+    const grid = host.locator('.collapsible-section').filter({ has: title })
+    const items = grid.locator('.app-item')
+    await expect(title).toHaveText('最近使用')
+    await expect(items).toHaveCount(0)
+    await title.dispatchEvent('click')
+    await expect(title).toHaveText('最新安装')
+    await expect(items).toHaveCount(9)
+    await expect(items.first()).toHaveAttribute('title', 'Sample 30')
+    await grid.locator('.expand-btn-text').dispatchEvent('click')
+    await expect(items).toHaveCount(31)
+    await title.dispatchEvent('click')
+    await expect(title).toHaveText('最常使用')
+    await expect(items).toHaveCount(18)
+    await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.send('update-recent-rows', {
+        recentRows: 3,
+        installedRows: 1,
+        frequentRows: 4
+      })
+    )
+    await expect(items).toHaveCount(31)
+    await title.dispatchEvent('click')
+    await expect(title).toHaveText('最近使用')
+    await host.evaluate(async (apps) => {
+      await window.ztools.dbPut(
+        'command-history',
+        apps.map((item, i) => ({ ...item, type: 'app', lastUsed: 100 - i, useCount: 1 }))
+      )
+    }, fixtures)
+    await host.reload()
+    await expect(items).toHaveCount(27)
+    await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    await input(host, 'Sample 10')
+    await expect(title).toHaveCount(0)
+    expect(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().some((w) => w.isVisible() || w.isFocused())
+      )
+    ).toBe(false)
+  } finally {
+    await app.close()
+  }
+})
+
 test('quick search calculations and translations work in a hidden isolated source runtime', async () => {
   test.setTimeout(120_000)
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-quick-search-'))

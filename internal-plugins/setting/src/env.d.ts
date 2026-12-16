@@ -410,7 +410,7 @@ declare global {
         clearFileSearchHistory: () => Promise<{ success: boolean }>
         updateMatchRecommendation: (showMatchRecommendation: boolean) => Promise<void>
         updateLocalAppSearch: (enabled: boolean) => Promise<void>
-        updateRecentRows: (rows: number) => Promise<void>
+        updateRecentRows: (rows: number | import('@shared/homeLists').HomeRows) => Promise<void>
         updatePinnedRows: (rows: number) => Promise<void>
         updateClipboardConfig: (config: { retentionDays: number }) => Promise<void>
         updateSearchMode: (searchMode: 'aggregate' | 'list') => Promise<void>

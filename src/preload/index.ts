@@ -339,7 +339,7 @@ const api = {
       callback(showMatchRecommendation)
     )
   },
-  onUpdateRecentRows: (callback: (rows: number) => void) => {
+  onUpdateRecentRows: (callback: (rows: number | import('@shared/homeLists').HomeRows) => void) => {
     ipcRenderer.on('update-recent-rows', (_event, rows) => callback(rows))
   },
   onUpdatePinnedRows: (callback: (rows: number) => void) => {

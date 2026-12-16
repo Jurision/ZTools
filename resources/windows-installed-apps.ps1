@@ -24,7 +24,7 @@ function Get-InstallationSnapshot {
       Get-ChildItem -LiteralPath "$root\$kind" -ErrorAction SilentlyContinue | ForEach-Object {
         $key = $_
         $values = @($key.Name, $key.GetValue(''))
-        foreach ($name in @('DisplayName','DisplayVersion','InstallLocation','DisplayIcon','UninstallString','SystemComponent','ParentKeyName')) { $values += $key.GetValue($name) }
+        foreach ($name in @('DisplayName','DisplayVersion','InstallDate','InstallLocation','DisplayIcon','UninstallString','SystemComponent','ParentKeyName')) { $values += $key.GetValue($name) }
         $rows.Add((ConvertTo-Json -InputObject $values -Compress))
       }
     }
@@ -240,7 +240,7 @@ foreach ($root in $registryRoots) {
     $entry = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
     if ($entry.DisplayName -and -not $entry.SystemComponent -and -not $entry.ParentKeyName) {
       $installRoot = Get-RegistrationRoot $entry
-      if ($installRoot) { $registrations.Add([pscustomobject]@{id=$_.Name;root=$installRoot;name=[string]$entry.DisplayName;publisher=[string]$entry.Publisher;version=[string]$entry.DisplayVersion;icon=[string]$entry.DisplayIcon}) }
+      if ($installRoot) { $registrations.Add([pscustomobject]@{id=$_.Name;root=$installRoot;name=[string]$entry.DisplayName;publisher=[string]$entry.Publisher;version=[string]$entry.DisplayVersion;installDate=[string]$entry.InstallDate;icon=[string]$entry.DisplayIcon}) }
       Add-Candidate $entry.DisplayIcon $entry.DisplayName 'registered'
       Scan-Directory $entry.InstallLocation $entry.DisplayName
     }

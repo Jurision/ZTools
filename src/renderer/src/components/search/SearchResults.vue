@@ -51,7 +51,10 @@
       :selected-col="selectedCol"
       :loading="loading"
       :show-recent-in-search="showRecentInSearch"
-      :recent-rows="windowStore.recentRows"
+      :recent-rows="visibleHomeRows"
+      :home-mode="homeMode"
+      :next-home-mode="nextHomeMode"
+      @cycle-home="cycleHome"
       :pinned-rows="windowStore.pinnedRows"
       @select="handleSelectApp"
       @select-window="handleWindowAction"
@@ -181,6 +184,8 @@ import {
   toggleMainPushSetting
 } from '../../composables/useMainPushSetting'
 import { useNavigation } from '../../composables/useNavigation'
+import { homeModes, type HomeMode } from '@shared/homeLists'
+import { frequentlyUsedApps } from '../../composables/homeApplications'
 import { useSearchResults } from '../../composables/useSearchResults'
 import { useCommandDataStore } from '../../stores/commandDataStore'
 import { useWindowStore } from '../../stores/windowStore'
@@ -249,7 +254,7 @@ const {
 } = commandDataStore
 
 // 使用搜索结果 composable
-const { bestSearchResults, bestMatches, recommendations, allListModeResults } =
+const { bestSearchResults, bestMatches, recommendations, allListModeResults, appUsage } =
   useSearchResults(props)
 
 // Built-in results stay independent of plugin search and never consume pasted attachments automatically.
@@ -424,15 +429,46 @@ const windowMatchTitle = computed(() => {
   return appName.replace(/\.app$/i, '')
 })
 
-// 显示的应用列表
-const displayApps = computed(() => {
-  if (props.pastedImage || props.pastedText || props.pastedFiles) return []
-  if (props.searchQuery.trim() === '') {
-    return getRecentCommands().filter((command) =>
+const homeMode = ref<HomeMode>('最近使用')
+const nextHomeMode = computed(
+  () => homeModes[(homeModes.indexOf(homeMode.value) + 1) % homeModes.length]
+)
+const visibleHomeRows = computed(() => {
+  const rows = windowStore.homeRows
+  if (homeMode.value === '最新安装') return rows.installedRows
+  if (homeMode.value === '最常使用') return rows.frequentRows
+  return rows.recentRows
+})
+
+/**
+ * Cycle the home section while keeping keyboard selection aligned with the visible grid.
+ * @returns No return value.
+ */
+function cycleHome(): void {
+  homeMode.value = nextHomeMode.value
+  emit('focus-input')
+}
+
+// Reuse canonical entries from the application's deduplicated index, excluding search aliases.
+const homeApps = computed(() =>
+  commandDataStore.commands.filter(
+    (command) =>
+      command.subType === 'app' &&
+      command.name === command.applicationName &&
       isSearchCommandVisible(command, windowStore.searchSources)
-    )
+  )
+)
+const displayApps = computed(() => {
+  if (hasSearchContent.value || !showRecentInSearch.value) return []
+  if (homeMode.value === '最新安装') {
+    return homeApps.value
+      .filter((app) => app.installedAtMs)
+      .sort((a, b) => (b.installedAtMs || 0) - (a.installedAtMs || 0))
   }
-  return []
+  if (homeMode.value === '最常使用') return frequentlyUsedApps(homeApps.value, appUsage.value)
+  return getRecentCommands().filter((command) =>
+    isSearchCommandVisible(command, windowStore.searchSources)
+  )
 })
 
 // 固定应用列表
@@ -474,7 +510,7 @@ const baseNavigationGrid = computed(() => {
     searchResultsExpanded: isSearchResultsExpanded.value,
     bestMatchesExpanded: isBestMatchesExpanded.value,
     recommendationsExpanded: isRecommendationsExpanded.value,
-    recentRows: windowStore.recentRows,
+    recentRows: visibleHomeRows.value,
     pinnedRows: windowStore.pinnedRows
   })
 })
@@ -714,6 +750,17 @@ watch(
   [() => windowStore.translations, () => windowStore.searchSources, calculation],
   () => emit('height-changed'),
   { deep: true, flush: 'post' }
+)
+
+watch(
+  [homeMode, visibleHomeRows],
+  () => {
+    isRecentExpanded.value = false
+    resetSelection()
+    if (scrollContainerRef.value) scrollContainerRef.value.scrollTop = 0
+    emit('height-changed')
+  },
+  { flush: 'post' }
 )
 
 // 监听固定列表变化，调整窗口高度

@@ -6,6 +6,7 @@ export interface ApplicationIdentity {
   runAsAdmin?: boolean
   applicationId?: string
   installationIdentity?: string
+  installedAtMs?: number
   webApplicationIdentity?: string
   webApplicationStore?: boolean
   targetProductName?: string

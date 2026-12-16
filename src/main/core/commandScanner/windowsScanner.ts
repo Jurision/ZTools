@@ -7,6 +7,7 @@ import { WindowsShortcutScanner, type WindowsShortcutInfo } from '../native/inde
 import type { ApplicationScanResult, Command } from './types'
 import { deduplicateApplications } from '@shared/applicationIdentity'
 import { pLimit } from './utils'
+import { registeredInstallTime } from './appInstallTime'
 import {
   reconcileInstalledLaunchers,
   extendInstallationSnapshot,
@@ -247,6 +248,11 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
       installed.registrations
     )
 
+    // Associate registry dates after deduplication, without reading executables on each home view.
+    for (const app of deduplicatedApps) {
+      const date = registeredInstallTime(app, installed.registrations || [])
+      if (date) app.installedAtMs = date
+    }
     available = deduplicatedApps
     console.log(
       `[Scanner] native 扫描完成: ${nativeEntries.length} 个条目 -> ${deduplicatedApps.length} 个应用`

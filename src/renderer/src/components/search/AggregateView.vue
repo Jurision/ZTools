@@ -6,14 +6,20 @@
       <CollapsibleList
         v-if="showRecentInSearch"
         :expanded="recentExpanded"
-        title="最近使用"
+        :title="homeMode"
+        :switch-title="nextHomeMode"
+        @cycle="$emit('cycle-home')"
         :apps="displayApps"
         :selected-index="getAbsoluteIndexForSection('apps')"
-        :empty-text="loading ? '正在加载应用...' : '未找到应用'"
+        :empty-text="
+          loading ? '正在加载应用...' : homeMode === '最新安装' ? '暂无安装记录' : '暂无使用记录'
+        "
         :default-visible-rows="recentRows"
         :draggable="false"
         @select="$emit('select', $event)"
-        @contextmenu="(app) => $emit('contextmenu', app, 'history')"
+        @contextmenu="
+          (app) => $emit('contextmenu', app, homeMode === '最近使用' ? 'history' : 'search')
+        "
         @update:expanded="$emit('update:recent-expanded', $event)"
       />
 
@@ -134,6 +140,8 @@ interface Props {
   selectedCol: number
   loading: boolean
   showRecentInSearch: boolean
+  homeMode: string
+  nextHomeMode: string
   recentRows: number
   pinnedRows: number
   recentExpanded?: boolean
@@ -162,6 +170,7 @@ defineEmits<{
   contextmenu: [app: any, source: ContextMenuSource]
   'update:pinned-order': [apps: any[]]
   'height-changed': []
+  'cycle-home': []
   'update:recent-expanded': [value: boolean]
   'update:pinned-expanded': [value: boolean]
   'update:search-results-expanded': [value: boolean]
