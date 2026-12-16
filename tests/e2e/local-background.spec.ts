@@ -84,6 +84,13 @@ test('original calculator behavior is preserved with chronological saving in a h
     })
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
+    // Keep the real plugin inventory, independently of the host PC's cold application scan.
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('get-apps')
+      ipcMain.handle('get-apps', () => [])
+    })
+    await host.reload()
+    await expect(host.locator('.search-input')).toBeAttached()
     await host.locator('.search-input').fill('计算稿纸')
     await expect(host.locator('.app-item, .list-item').filter({ hasText: '计算稿纸' })).toHaveCount(
       0

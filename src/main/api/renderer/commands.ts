@@ -55,8 +55,8 @@ interface UwpAppsScanResult {
  * 应用管理API - 主程序专用
  */
 export class AppsAPI {
-  // Rebuild old inventories once to populate known Windows installation dates.
-  private static readonly APP_CACHE_VERSION = 18
+  // Existing indexes are compatible. The new registry fingerprint backfills dates in the background.
+  private static readonly APP_CACHE_VERSION = 17
   private static readonly APP_CACHE_VERSION_KEY = 'cached-commands-version'
   private static readonly UWP_PACKAGE_SNAPSHOT_KEY = 'cached-uwp-package-snapshot'
   private static readonly INSTALLATION_SNAPSHOT_KEY = 'cached-installed-registration-snapshot'

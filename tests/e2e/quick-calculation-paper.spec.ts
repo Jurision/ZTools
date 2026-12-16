@@ -66,6 +66,13 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
     })
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
+    // Keep the real plugin inventory, independently of the host PC's cold application scan.
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('get-apps')
+      ipcMain.handle('get-apps', () => [])
+    })
+    await host.reload()
+    await expect(host.locator('.search-input')).toBeAttached()
     await host.evaluate(() => {
       const field = document.querySelector('.search-input') as HTMLInputElement
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
