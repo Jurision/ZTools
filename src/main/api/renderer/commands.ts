@@ -5,6 +5,7 @@ import type { PluginManager } from '../../managers/pluginManager'
 import { promises as fs } from 'fs'
 import path from 'path'
 import { normalizeIconPath, toZToolsIconUrl } from '../../common/iconUtils'
+import { finishSearchVoice } from '../../core/searchVoice'
 import { launchApp, type ConfirmDialogOptions } from '../../core/commandLauncher'
 import { scanApplications, type Command } from '../../core/commandScanner'
 import { applicationResultKey, normalizeApplicationPath } from '@shared/applicationIdentity'
@@ -152,10 +153,27 @@ export class AppsAPI {
     return commands.find((cmd: any) => cmd.type === 'direct' && cmd.name === name) || null
   }
 
+  /**
+   * 注册应用列表和启动请求，限制语音收尾的调用来源。
+   * @returns 无返回值。
+   */
   private setupIPC(): void {
     ipcMain.handle('get-apps', () => this.getApps())
     ipcMain.handle('get-commands', () => this.getCommands())
-    ipcMain.handle('launch', (_event, options: any) => this.launch(options))
+    // 仅主搜索窗口的应用点击可以通知本机助手。先等待收音，再让新应用接管焦点。
+    ipcMain.handle('launch', async (event, options: any) => {
+      if (
+        process.platform === 'win32' &&
+        !isBackgroundTest() &&
+        options.appClick === true &&
+        (options.type === 'direct' || options.type === 'app') &&
+        event.sender === this.mainWindow?.webContents &&
+        this.mainWindow.isFocused()
+      ) {
+        await finishSearchVoice()
+      }
+      return this.launch(options)
+    })
     ipcMain.handle('launch-as-admin', (_event, appPath: string, name?: string) =>
       this.launchAsAdmin(appPath, name)
     )

@@ -98,6 +98,7 @@ const api = {
   getSystemSettings: () => ipcRenderer.invoke('get-system-settings'),
   isWindows: () => ipcRenderer.invoke('is-windows'),
   launch: (options: {
+    appClick?: boolean
     path: string
     type?: 'direct' | 'plugin' | 'builtin' | 'file'
     featureCode?: string

@@ -1,10 +1,32 @@
 import { expect, it } from 'vitest'
+import { homeWindow } from '../../src/renderer/src/components/common/homeWindow'
 import { normalizeHomeRows } from '../../src/shared/homeLists'
 import {
   registeredInstallTime,
   withInstallTimes
 } from '../../src/main/core/commandScanner/appInstallTime'
 import { frequentlyUsedApps } from '../../src/renderer/src/composables/homeApplications'
+
+it('keeps initial order and covers every item once in the horizontal grid, including partial tails', () => {
+  for (const rows of [1, 2, 3, 4]) {
+    for (let count = 9 * rows + 1; count <= 9 * rows + 21; count++) {
+      const apps = Array.from({ length: count }, (_, i) => i)
+      expect(homeWindow(apps, rows, 0).flat()).toEqual(apps.slice(0, 9 * rows))
+      const limit = Math.ceil(count / rows) - 9
+      const seen = new Set<number>()
+      for (let col = 0; col <= limit; col++) {
+        const page = homeWindow(apps, rows, col).flat()
+        expect(new Set(page).size).toBe(page.length)
+        page.forEach((index) => seen.add(index))
+        if (col < limit) {
+          const partial = homeWindow(apps, rows, col, 10)
+          expect(partial.map((row) => row.slice(1))).toEqual(homeWindow(apps, rows, col + 1))
+        }
+      }
+      expect(seen.size).toBe(count)
+    }
+  }
+})
 
 const app = { name: 'Editor', path: 'C:/Start/A.lnk', targetPath: 'C:/Editor/a.exe' }
 const registration = { id: 'one', name: 'Editor', root: 'C:/Editor', installDate: '20240123' }

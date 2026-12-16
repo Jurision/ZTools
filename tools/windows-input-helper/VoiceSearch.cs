@@ -73,6 +73,8 @@ sealed class VoiceSearch {
     readonly Action<string> log;
     long nextObservation;
     long lastVoiceSent=-10000;
+    bool physicalStart;
+    readonly SearchClickSession clicks=new SearchClickSession();
     IntPtr stopOrigin;
     public bool Active {get{return sequence.Active||stop.Pending;}}
     public bool PanelVisible {get;private set;}
@@ -202,23 +204,26 @@ sealed class VoiceSearch {
     /**
      * Starts a pending sequence or routes an observed live voice session to termination.
      * @param now Monotonic time in milliseconds.
+     * @param physical Whether this trigger came from the native middle button.
      * @returns No value.
      */
-    public void Start(long now){
+    public void Start(long now,bool physical=false){
         IntPtr foreground=GetForegroundWindow();
         bool visible=VoiceWindow()!=IntPtr.Zero;
         if(stop.Press(now,visible)){
+            clicks.Close();
             sequence.Cancel();stopOrigin=foreground;
             log("voice-search: finish requested");return;
         }
         if(!visible&&now-lastVoiceSent<800){log("voice-search: waiting for voice panel");return;}
+        if(!sequence.Active)physicalStart=physical;
         sequence.Start(now,foreground);
     }
     /**
      * Cancels pending actions without generating any input.
      * @returns No value.
      */
-    public void Cancel(){sequence.Cancel();stop.Cancel();}
+    public void Cancel(){sequence.Cancel();stop.Cancel();clicks.Close();}
     /**
      * Builds one keyboard input record without sending it.
      * @param key Virtual key or action key identifier.
@@ -254,7 +259,18 @@ sealed class VoiceSearch {
      */
     public void Tick(long now){
         // Observe manual Esc, the back button, panel controls, and automatic closure.
-        if(now>=nextObservation){PanelVisible=VoiceWindow()!=IntPtr.Zero;stop.Observe(now,PanelVisible);nextObservation=now+100;}
+        bool observe=now>=nextObservation;
+        if(observe||clicks.NeedsCheck){
+            IntPtr panel=VoiceWindow();
+            PanelVisible=panel!=IntPtr.Zero;
+            stop.Observe(now,PanelVisible);
+            nextObservation=now+100;
+            // Only a live session owned by this physical gesture may request a stop.
+            if(clicks.Poll(now,GetForegroundWindow(),panel)){
+                stopOrigin=clicks.Window;
+                stop.Press(now,true);
+            }
+        }
         if(!Active)return;
         IntPtr current=GetForegroundWindow();
         if(stop.Pending){
@@ -276,8 +292,17 @@ sealed class VoiceSearch {
         if(action=="cancel"){log("voice-search: cancelled (focus, input or timeout)");return;}
         // Revalidate just before injection; never redirect input into a different app.
         if(GetForegroundWindow()!=current||BusyKeys()||(action=="voice"&&!IsSearch(current))){Cancel();log("voice-search: cancelled before send");return;}
+        // A manually started voice panel during the settling delay does not belong to us.
+        if(action=="voice" && VoiceWindow()!=IntPtr.Zero)return;
         if(!SendChord(Chord(action))){Cancel();log("voice-search: input injection failed");return;}
-        if(action=="voice")lastVoiceSent=now;
+        if(action=="voice"){
+            lastVoiceSent=now;
+            if(physicalStart){
+                uint pid;
+                GetWindowThreadProcessId(current,out pid);
+                clicks.Open(now,current,pid);
+            }
+        }
         log("voice-search: sent "+action);
     }
     /**
@@ -335,6 +360,25 @@ sealed class VoiceSearch {
         check(stopChord.Length==3&&stopChord[0]==0xa2&&stopChord[1]==0x5b&&stopChord[2]==0x41,"stop uses native voice toggle");
         check(Array.IndexOf(stopChord,(ushort)0x1b)<0,"stop never sends Escape to ZTools");
         check(Array.IndexOf(stopChord,(ushort)0x20)<0&&Array.IndexOf(stopChord,(ushort)0x0d)<0,"stop never toggles launcher or presses Enter");
+        var click=new SearchClickSession.State(0,b);
+        check(!click.Step(10,b,c,false),"no click remains active");
+        check(click.Step(20,b,c,true),"click ends owned voice");
+        check(!click.Step(25,b,c,true),"one stop per session");
+        check(!click.Step(50,b,IntPtr.Zero,true)&&click.Closed,"ack after close");
+        click=new SearchClickSession.State(0,b);
+        click.Step(20,b,c,false);
+        check(!click.Step(30,b,IntPtr.Zero,true)&&click.Closed,"manual close before click");
+        check(!click.Step(40,b,c,true),"manual restart cannot reuse old session");
+        click=new SearchClickSession.State(0,b);
+        check(!click.Step(20,a,c,true)&&click.Closed,"different foreground");
+        click=new SearchClickSession.State(0,b);
+        click.Step(20,b,c,false);
+        check(!click.Step(30,b,a,true)&&click.Closed,"different voice panel");
+        click=new SearchClickSession.State(0,b);
+        check(!click.Step(10,b,IntPtr.Zero,true)&&click.Step(90,b,c,true),"click during startup");
+        check(!click.Step(500,b,c,true)&&click.Closed,"bounded stop wait");
+        click=new SearchClickSession.State(0,b);
+        check(!click.Step(2500,b,c,true)&&click.Closed,"late manual panel not owned");
         return n;
     }
 }

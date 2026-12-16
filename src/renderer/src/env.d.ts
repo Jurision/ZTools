@@ -78,6 +78,7 @@ declare global {
       getSystemSettings: () => Promise<any[]>
       isWindows: () => Promise<boolean>
       launch: (options: {
+        appClick?: boolean
         path: string
         type?: 'direct' | 'plugin' | 'builtin' | 'file'
         featureCode?: string

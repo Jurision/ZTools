@@ -96,7 +96,7 @@ class HoldCopyPaste : NativeWindow, IDisposable {
     protected override void WndProc(ref Message message){
         if(message.Msg==MiddleButtonInput.RefreshedMessage)Log("voice-search: middle interception refreshed after voice start");
         if(message.Msg==MiddleButtonInput.RefreshFailedMessage)Log("error: middle interception refresh failed; code="+message.WParam);
-        if(message.Msg==MiddleButtonInput.Message&&!gesture.Active){Log("voice-search: physical middle request");voice.Start(watch.ElapsedMilliseconds);}
+        if(message.Msg==MiddleButtonInput.Message&&!gesture.Active){Log("voice-search: physical middle request");voice.Start(watch.ElapsedMilliseconds,true);}
         if(message.Msg==0x312&&message.WParam.ToInt32()==2){if(!gesture.Active)voice.Start(watch.ElapsedMilliseconds);}
         if(message.Msg==0x312&&message.WParam.ToInt32()==1&&!gesture.Active){voice.Cancel();target=GetForegroundWindow();GetWindowThreadProcessId(target,out targetPid);clipboardAtDown=GetClipboardSequenceNumber();gesture.Down(watch.ElapsedMilliseconds);}
         base.WndProc(ref message);
@@ -136,7 +136,7 @@ class HoldCopyPaste : NativeWindow, IDisposable {
      * Releases owned timers, window handles or hook-thread resources.
      * @returns No value.
      */
-    public void Dispose(){if(middle!=null)middle.Dispose();timer.Stop();timer.Dispose();if(registered){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);}DestroyHandle();}
+    public void Dispose(){voice.Cancel();if(middle!=null)middle.Dispose();timer.Stop();timer.Dispose();if(registered){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);}DestroyHandle();}
     /**
      * Fails immediately when a regression assertion is false.
      * @param ok Whether the assertion passed.

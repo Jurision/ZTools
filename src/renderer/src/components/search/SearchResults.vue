@@ -53,10 +53,12 @@
       :show-recent-in-search="showRecentInSearch"
       :recent-rows="visibleHomeRows"
       :home-mode="homeMode"
+      :home-session="homeSession"
+      @home-offset="homeOffset = $event"
       :next-home-mode="nextHomeMode"
       @cycle-home="cycleHome"
       :pinned-rows="windowStore.pinnedRows"
-      @select="handleSelectApp"
+      @select="handleSelectApp($event, true)"
       @select-window="handleWindowAction"
       @select-recommendation="handleRecommendationSelect"
       @select-main-push="handleMainPushSelectAction"
@@ -72,7 +74,7 @@
         :apps="allListModeResults"
         :selected-index="listModeSelectedIndex"
         :search-query="searchQuery"
-        @select="handleSelectApp"
+        @select="handleSelectApp($event, true)"
         @contextmenu="(app) => handleAppContextMenu(app, 'search')"
       />
     </div>
@@ -429,6 +431,8 @@ const windowMatchTitle = computed(() => {
   return appName.replace(/\.app$/i, '')
 })
 
+const homeSession = ref(0)
+const homeOffset = ref(0)
 const homeMode = ref<HomeMode>('最近使用')
 const nextHomeMode = computed(
   () => homeModes[(homeModes.indexOf(homeMode.value) + 1) % homeModes.length]
@@ -485,6 +489,22 @@ const isSearchResultsExpanded = ref(false)
 const isBestMatchesExpanded = ref(false)
 const isRecommendationsExpanded = ref(false)
 
+// A newly mounted strip starts at the beginning. Never leave Enter on a hidden tile.
+watch(
+  [
+    homeMode,
+    visibleHomeRows,
+    isRecentExpanded,
+    hasSearchContent,
+    showRecentInSearch,
+    () => displayApps.value.length > visibleHomeRows.value * 9
+  ],
+  () => {
+    homeOffset.value = 0
+  },
+  { flush: 'sync' }
+)
+
 // 构建导航网格
 const baseNavigationGrid = computed(() => {
   // 列表模式：使用一维数组（每个项目占一行）
@@ -503,6 +523,7 @@ const baseNavigationGrid = computed(() => {
     mainPushGroups: mainPushGroups.value,
     windowMatchedActions: windowMatchedActions.value,
     displayApps: displayApps.value,
+    homeOffset: homeOffset.value,
     pinnedApps: pinnedApps.value,
     showRecentInSearch: showRecentInSearch.value,
     recentExpanded: isRecentExpanded.value,
@@ -1036,8 +1057,13 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
   await window.ztools.showContextMenu(menuItems)
 }
 
-// 选择应用
-async function handleSelectApp(app: any): Promise<void> {
+/**
+ * 只为列表中的鼠标启动标记语音收尾，键盘与右键菜单沿用原路径。
+ * @param app 当前被选中的指令。
+ * @param clicked 是否由列表点击发起。
+ * @returns 指令处理完毕后结束。
+ */
+async function handleSelectApp(app: any, clicked = false): Promise<void> {
   try {
     // 如果是"上次匹配"指令，执行恢复逻辑
     if (app.path === 'special:last-match') {
@@ -1080,6 +1106,7 @@ async function handleSelectApp(app: any): Promise<void> {
 
     // 启动应用或插件
     await window.ztools.launch({
+      appClick: clicked && (app.type === 'app' || (app.type === 'direct' && app.subType === 'app')),
       path: app.path,
       type: app.type || 'app',
       featureCode: app.featureCode,
@@ -1536,6 +1563,8 @@ function handleContainerClick(event: MouseEvent): void {
  * @returns No return value.
  */
 function resetCollapseState(): void {
+  homeSession.value++
+  homeOffset.value = 0
   filesExpanded.value = false
   clearFileNotice()
   isRecentExpanded.value = false

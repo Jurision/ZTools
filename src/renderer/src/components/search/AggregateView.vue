@@ -5,6 +5,8 @@
       <!-- 最近使用 -->
       <CollapsibleList
         v-if="showRecentInSearch"
+        :key="homeSession + '-' + homeMode + '-' + recentRows"
+        @offset="$emit('home-offset', $event)"
         :expanded="recentExpanded"
         :title="homeMode"
         :switch-title="nextHomeMode"
@@ -140,6 +142,7 @@ interface Props {
   selectedCol: number
   loading: boolean
   showRecentInSearch: boolean
+  homeSession: number
   homeMode: string
   nextHomeMode: string
   recentRows: number
@@ -170,6 +173,7 @@ defineEmits<{
   contextmenu: [app: any, source: ContextMenuSource]
   'update:pinned-order': [apps: any[]]
   'height-changed': []
+  'home-offset': [firstColumn: number]
   'cycle-home': []
   'update:recent-expanded': [value: boolean]
   'update:pinned-expanded': [value: boolean]

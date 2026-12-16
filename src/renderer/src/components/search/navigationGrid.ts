@@ -1,3 +1,4 @@
+import { homeWindow } from '../common/homeWindow'
 import type { MainPushGroup } from '../../composables/useMainPushResults'
 
 export interface NavigationGridRow {
@@ -14,6 +15,7 @@ interface BuildAggregateNavigationGridOptions {
   mainPushGroups: MainPushGroup[]
   windowMatchedActions: any[]
   displayApps: any[]
+  homeOffset?: number
   pinnedApps: any[]
   showRecentInSearch: boolean
   recentExpanded: boolean
@@ -37,6 +39,11 @@ function appendGridRows(rows: NavigationGridRow[], type: string, items: any[], c
   }
 }
 
+/**
+ * Build rows in the exact order visible to the user, including clipped home grids.
+ * @param options Current sections, expansion states and scroll column.
+ * @returns Rows addressable by the keyboard.
+ */
 export function buildAggregateNavigationGrid(
   options: BuildAggregateNavigationGridOptions
 ): NavigationGridRow[] {
@@ -71,11 +78,18 @@ export function buildAggregateNavigationGrid(
   }
 
   if (options.showRecentInSearch) {
-    appendGridRows(
-      rows,
-      'apps',
-      getVisibleItems(options.displayApps, options.recentExpanded, options.recentRows)
-    )
+    // Short rows at the end must not pull in the next row's first application.
+    if (!options.recentExpanded && options.homeOffset) {
+      for (const items of homeWindow(options.displayApps, options.recentRows, options.homeOffset)) {
+        rows.push({ type: 'apps', items })
+      }
+    } else {
+      appendGridRows(
+        rows,
+        'apps',
+        getVisibleItems(options.displayApps, options.recentExpanded, options.recentRows)
+      )
+    }
   }
   appendGridRows(
     rows,

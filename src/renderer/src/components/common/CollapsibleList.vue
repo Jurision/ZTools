@@ -22,7 +22,17 @@
     </div>
     <!-- 统一使用 CommandList，通过 draggable prop 控制 -->
     <div class="list-content">
+      <HomeStrip
+        v-if="switchTitle && canExpand && !isExpanded"
+        :apps="apps"
+        :rows="defaultVisibleRows"
+        :selected-index="selectedIndex"
+        @offset="$emit('offset', $event)"
+        @select="$emit('select', $event)"
+        @contextmenu="$emit('contextmenu', $event)"
+      />
       <AppList
+        v-else
         :apps="visibleApps"
         :selected-index="selectedIndex"
         :empty-text="emptyText"
@@ -41,6 +51,7 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { Command } from '../../stores/commandDataStore'
 import AppList from './CommandList.vue'
+import HomeStrip from './HomeStrip.vue'
 
 interface Props {
   title: string // 标题
@@ -69,6 +80,7 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   (e: 'cycle'): void
+  (e: 'offset', firstColumn: number): void
   (e: 'select', app: Command): void
   (e: 'contextmenu', app: Command): void
   (e: 'update:apps', apps: Command[]): void

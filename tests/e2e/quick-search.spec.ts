@@ -72,6 +72,13 @@ test('home title cycles independent row limits and works even without any histor
     await app.evaluate(({ ipcMain }, apps) => {
       ipcMain.removeHandler('get-apps')
       ipcMain.handle('get-apps', () => apps)
+      // Fake every launch, including an accidental click after dragging.
+      const launches: unknown[] = []
+      ipcMain.removeHandler('launch')
+      ipcMain.handle('launch', (_, options) => {
+        launches.push({ name: options.name, clicked: options.appClick })
+      })
+      ;(globalThis as any).fixtureLaunches = launches
       ipcMain.removeHandler('get-usage-stats')
       ipcMain.handle('get-usage-stats', () =>
         apps.map((item, i) => ({ ...item, type: 'app', useCount: 50 - i, lastUsed: i }))
@@ -96,12 +103,50 @@ test('home title cycles independent row limits and works even without any histor
     await expect(title).toHaveText('最新安装')
     await expect(items).toHaveCount(9)
     await expect(items.first()).toHaveAttribute('title', 'Sample 30')
+    const launches = () => app.evaluate(() => (globalThis as any).fixtureLaunches)
+    const strip = grid.locator('.home-strip')
+    const bounds = (await strip.boundingBox())!
+    const x = bounds.x + bounds.width * 0.72
+    const y = bounds.y + 25
+    const pitch = bounds.width / 9
+    // Use only the hidden renderer's input queue. No desktop events or screen capture.
+    await host.mouse.move(x, y)
+    await host.mouse.down()
+    await host.mouse.move(x - 17, y, { steps: 3 })
+    await expect
+      .poll(async () => Math.round((await items.first().boundingBox())!.x - bounds.x))
+      .toBe(-17)
+    await host.mouse.move(x - 1.35 * pitch, y, { steps: 6 })
+    await host.waitForTimeout(100)
+    await host.mouse.up()
+    await host.waitForTimeout(200)
+    await expect(items.first()).toHaveAttribute('title', 'Sample 29')
+    expect(Math.abs((await items.first().boundingBox())!.x - bounds.x + 0.35 * pitch)).toBeLessThan(
+      2
+    )
+    expect(await launches()).toEqual([])
+    await key(host, 'Enter')
+    await expect.poll(launches).toEqual([{ name: 'Sample 29', clicked: false }])
+    await host.mouse.click(bounds.x + pitch * 1.2, y)
+    await expect.poll(launches).toEqual([
+      { name: 'Sample 29', clicked: false },
+      { name: 'Sample 28', clicked: true }
+    ])
     await grid.locator('.expand-btn-text').dispatchEvent('click')
+    await expect(strip).toHaveCount(0)
     await expect(items).toHaveCount(31)
     await title.dispatchEvent('click')
     await expect(title).toHaveText('最常使用')
     await expect(items).toHaveCount(18)
     await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    await host.mouse.move(x, y)
+    await host.mouse.down()
+    await host.mouse.move(x - 2.2 * pitch, y, { steps: 8 })
+    await host.waitForTimeout(100)
+    await host.mouse.up()
+    await expect(items.first()).toHaveAttribute('title', 'Sample 2')
+    await expect(items.nth(10)).toHaveAttribute('title', 'Sample 11')
+    expect(await launches()).toHaveLength(2)
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].webContents.send('update-recent-rows', {
         recentRows: 3,
@@ -121,8 +166,27 @@ test('home title cycles independent row limits and works even without any histor
     await host.reload()
     await expect(items).toHaveCount(27)
     await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    await host.mouse.move(x, y)
+    await host.mouse.down()
+    await host.mouse.move(x - 4 * pitch, y, { steps: 6 })
+    await host.mouse.up()
+    const lines = strip.locator('.app-grid')
+    await expect(lines).toHaveCount(3)
+    await expect(lines.nth(0).locator('.app-item')).toHaveCount(9)
+    await expect(lines.nth(1).locator('.app-item')).toHaveCount(8)
+    await expect(lines.nth(2).locator('.app-item')).toHaveCount(8)
+    await expect(lines.nth(2).locator('.app-item').first()).toHaveAttribute('title', 'Sample 20')
+    await host.mouse.move(x - 4 * pitch, y)
+    await host.mouse.down()
+    await host.mouse.move(x, y, { steps: 6 })
+    await host.mouse.up()
+    await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    expect(await launches()).toHaveLength(2)
     await input(host, 'Sample 10')
     await expect(title).toHaveCount(0)
+    await host.locator('.app-item[title="Sample 10"]').first().dispatchEvent('click')
+    await expect.poll(launches).toHaveLength(3)
+    expect((await launches())[2]).toEqual({ name: 'Sample 10', clicked: true })
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((w) => w.isVisible() || w.isFocused())
