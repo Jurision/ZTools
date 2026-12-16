@@ -1,4 +1,5 @@
 import { ipcMain, shell } from 'electron'
+import { foldReleaseCopies } from '../../core/commandScanner/releaseCopies'
 import { withInstallTimes } from '../../core/commandScanner/appInstallTime'
 import { execFile } from 'child_process'
 import type { PluginManager } from '../../managers/pluginManager'
@@ -259,9 +260,11 @@ export class AppsAPI {
 
     // 尝试从数据库缓存读取
     try {
-      const cachedApps = databaseAPI.dbGet('cached-commands')
+      // A previous build can still have retired copies in the first paint before reconciliation.
+      const stored = databaseAPI.dbGet('cached-commands')
+      const cachedApps = Array.isArray(stored) ? foldReleaseCopies(stored) : []
       const cacheVersion = databaseAPI.dbGet(AppsAPI.APP_CACHE_VERSION_KEY)
-      if (cachedApps && Array.isArray(cachedApps) && cachedApps.length > 0) {
+      if (cachedApps.length > 0) {
         // 检查缓存的图标格式是否为新协议
         // 只要有一个应用使用了旧的文件路径格式（且不是 .png 结尾的静态资源），就视为旧缓存
         const hasOldFormat = cachedApps.some(
@@ -385,7 +388,7 @@ export class AppsAPI {
     return this.runAppsRefresh(async () => {
       // Another refresh may have added native applications while this package event was queued.
       const latest = databaseAPI.dbGet('cached-commands')
-      if (Array.isArray(latest)) cachedApps = latest
+      if (Array.isArray(latest)) cachedApps = foldReleaseCopies(latest)
       const uwpScan = await this.scanUwpApps(knownUwpPackageSnapshot)
 
       // 保留全部非 UWP 命令，只替换 path 带 uwp: 前缀的缓存条目。
@@ -430,7 +433,7 @@ export class AppsAPI {
       // 扫描失败时保留进入本次刷新前的最后一份完整缓存。
       const cachedApps = databaseAPI.dbGet('cached-commands')
       if (Array.isArray(cachedApps)) {
-        fallbackApps = cachedApps
+        fallbackApps = foldReleaseCopies(cachedApps)
         hasBaseline = databaseAPI.dbGet(AppsAPI.APP_CACHE_VERSION_KEY) === AppsAPI.APP_CACHE_VERSION
       }
     } catch (error) {

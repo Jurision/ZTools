@@ -123,6 +123,33 @@ describe('AppsAPI 应用缓存刷新', () => {
     mocks.readPackagedWebAppIdentities.mockResolvedValue([])
   })
 
+  it('serves only the current release from an older cache while the inventory refresh is pending', async () => {
+    const old = {
+      name: 'Writer',
+      path: 'C:/private/' + 'a'.repeat(64) + '.lnk',
+      targetPath: 'D:/Writer/releases/20261217-010101/win-unpacked/Writer.exe',
+      targetProductName: 'Writer',
+      targetPublisher: 'Publisher',
+      launchSignature: 'default',
+      installedAtMs: 1
+    }
+    const active = {
+      ...old,
+      path: 'C:/private/' + 'b'.repeat(64) + '.lnk',
+      sourcePaths: ['C:/Start/Writer.lnk'],
+      targetPath: old.targetPath.replace('010101', '020202'),
+      installedAtMs: 2
+    }
+    mocks.store.set('cached-commands', [old, active])
+    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-uwp-package-snapshot', [])
+    const api = new AppsAPI() as unknown as { getApps: () => Promise<unknown[]> }
+    expect(await api.getApps()).toEqual([
+      { ...active, installedAtMs: 1, previousLaunchPaths: [old.path] }
+    ])
+    expect(mocks.scanApplications).not.toHaveBeenCalled()
+  })
+
   it('serves existing version 17 apps before background refresh fills dates', async () => {
     const apps = [{ name: 'Editor', path: 'C:/Editor.exe' }]
     mocks.store.set('cached-commands', apps)

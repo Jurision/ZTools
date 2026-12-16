@@ -187,7 +187,7 @@ import {
 } from '../../composables/useMainPushSetting'
 import { useNavigation } from '../../composables/useNavigation'
 import { homeModes, type HomeMode } from '@shared/homeLists'
-import { frequentlyUsedApps } from '../../composables/homeApplications'
+import { frequentlyUsedApps, uniqueHomeApps } from '../../composables/homeApplications'
 import { useSearchResults } from '../../composables/useSearchResults'
 import { useCommandDataStore } from '../../stores/commandDataStore'
 import { useWindowStore } from '../../stores/windowStore'
@@ -256,7 +256,7 @@ const {
 } = commandDataStore
 
 // 使用搜索结果 composable
-const { bestSearchResults, bestMatches, recommendations, allListModeResults, appUsage } =
+const { bestSearchResults, bestMatches, recommendations, allListModeResults } =
   useSearchResults(props)
 
 // Built-in results stay independent of plugin search and never consume pasted attachments automatically.
@@ -455,11 +455,13 @@ function cycleHome(): void {
 
 // Reuse canonical entries from the application's deduplicated index, excluding search aliases.
 const homeApps = computed(() =>
-  commandDataStore.commands.filter(
-    (command) =>
-      command.subType === 'app' &&
-      command.name === command.applicationName &&
-      isSearchCommandVisible(command, windowStore.searchSources)
+  uniqueHomeApps(
+    commandDataStore.commands.filter(
+      (command) =>
+        command.subType === 'app' &&
+        command.name === command.applicationName &&
+        isSearchCommandVisible(command, windowStore.searchSources)
+    )
   )
 )
 const displayApps = computed(() => {
@@ -469,7 +471,8 @@ const displayApps = computed(() => {
       .filter((app) => app.installedAtMs)
       .sort((a, b) => (b.installedAtMs || 0) - (a.installedAtMs || 0))
   }
-  if (homeMode.value === '最常使用') return frequentlyUsedApps(homeApps.value, appUsage.value)
+  if (homeMode.value === '最常使用')
+    return frequentlyUsedApps(homeApps.value, commandDataStore.applicationUsage)
   return getRecentCommands().filter((command) =>
     isSearchCommandVisible(command, windowStore.searchSources)
   )

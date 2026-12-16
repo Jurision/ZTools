@@ -58,8 +58,14 @@ export function withInstallTimes<T extends ApplicationIdentity>(
   return scanned.map((app) => {
     const known =
       byIdentity.get(applicationResultKey(app)) ?? byPath.get(normalizeApplicationPath(app.path))
-    const installedAtMs =
-      known?.installedAtMs ?? app.installedAtMs ?? (hasBaseline && !known ? now : undefined)
+    // Carry the original discovery time across upgrades and rollbacks of a retained route.
+    const previousDates = (app.previousLaunchPaths || [])
+      .map((p) => byPath.get(normalizeApplicationPath(p))?.installedAtMs)
+      .filter((date): date is number => !!date)
+    const prior = previousDates.length
+      ? Math.min(...previousDates, known?.installedAtMs ?? Infinity)
+      : known?.installedAtMs
+    const installedAtMs = prior ?? app.installedAtMs ?? (hasBaseline && !known ? now : undefined)
     return installedAtMs ? { ...app, installedAtMs } : app
   })
 }

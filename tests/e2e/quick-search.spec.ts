@@ -67,7 +67,8 @@ test('home title cycles independent row limits and works even without any histor
       name: 'Sample ' + i,
       path: 'C:/Fixture/App' + i + '.exe',
       installedAtMs: 100 + i,
-      aliases: ['Alias ' + i]
+      aliases: ['Alias ' + i],
+      previousLaunchPaths: i === 0 ? ['C:/Retired/old.lnk'] : []
     }))
     await app.evaluate(({ ipcMain }, apps) => {
       ipcMain.removeHandler('get-apps')
@@ -79,10 +80,7 @@ test('home title cycles independent row limits and works even without any histor
         launches.push({ name: options.name, clicked: options.appClick })
       })
       ;(globalThis as any).fixtureLaunches = launches
-      ipcMain.removeHandler('get-usage-stats')
-      ipcMain.handle('get-usage-stats', () =>
-        apps.map((item, i) => ({ ...item, type: 'app', useCount: 50 - i, lastUsed: i }))
-      )
+      // Leave the real stats IPC intact. The production statistics table contains plugins only.
     }, fixtures)
     await host.evaluate(async () => {
       await window.ztools.dbPut('settings-general', {
@@ -137,6 +135,42 @@ test('home title cycles independent row limits and works even without any histor
     await expect(items).toHaveCount(31)
     await title.dispatchEvent('click')
     await expect(title).toHaveText('最常使用')
+    await expect(items).toHaveCount(0)
+    // Exercise production history storage, refresh notification, alias migration and exclusions.
+    await host.evaluate(async (apps) => {
+      await window.ztools.dbPut('command-usage-stats', [
+        { type: 'plugin', path: apps[3].path, useCount: 900, lastUsed: 1 }
+      ])
+      await window.ztools.dbPut('command-history', [
+        {
+          type: 'direct',
+          subType: 'app',
+          name: 'Retired',
+          path: 'C:/Retired/old.lnk',
+          lastUsed: 1,
+          useCount: 60
+        },
+        { type: 'plugin', name: 'Plugin', path: apps[4].path, lastUsed: 2, useCount: 900 },
+        {
+          type: 'direct',
+          subType: 'app',
+          name: 'Gone',
+          path: 'C:/Gone.exe',
+          lastUsed: 3,
+          useCount: 1000
+        },
+        ...apps.slice(1).map((item, i) => ({
+          ...item,
+          type: 'direct',
+          subType: 'app',
+          lastUsed: i,
+          useCount: i === 30 ? 500 : 50 - i
+        }))
+      ])
+    }, fixtures)
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.send('history-changed')
+    )
     await expect(items).toHaveCount(18)
     await expect(items.first()).toHaveAttribute('title', 'Sample 0')
     await host.mouse.move(x, y)
@@ -155,6 +189,7 @@ test('home title cycles independent row limits and works even without any histor
       })
     )
     await expect(items).toHaveCount(31)
+    await expect(items.last()).toHaveAttribute('title', 'Sample 30')
     await title.dispatchEvent('click')
     await expect(title).toHaveText('最近使用')
     await host.evaluate(async (apps) => {
@@ -182,6 +217,11 @@ test('home title cycles independent row limits and works even without any histor
     await host.mouse.up()
     await expect(items.first()).toHaveAttribute('title', 'Sample 0')
     expect(await launches()).toHaveLength(2)
+    await title.dispatchEvent('click')
+    await title.dispatchEvent('click')
+    await expect(title).toHaveText('最常使用')
+    await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    await expect(items).toHaveCount(18)
     await input(host, 'Sample 10')
     await expect(title).toHaveCount(0)
     await host.locator('.app-item[title="Sample 10"]').first().dispatchEvent('click')

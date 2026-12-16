@@ -1,6 +1,5 @@
 import { allowPluginSearch, isSearchCommandVisible, parseSearchScope } from '@shared/searchSources'
 import { computed, ref, watch } from 'vue'
-import type { AppUsage } from './homeApplications'
 import { useCommandDataStore } from '../stores/commandDataStore'
 import { useWindowStore } from '../stores/windowStore'
 import { applicationResultKey, type ApplicationIdentity } from '@shared/applicationIdentity'
@@ -62,7 +61,6 @@ export function useSearchResults(props: {
   bestMatches: any
   recommendations: any
   allListModeResults: any
-  appUsage: import('vue').Ref<AppUsage[]>
 } {
   const commandDataStore = useCommandDataStore()
   const windowStore = useWindowStore()
@@ -78,7 +76,6 @@ export function useSearchResults(props: {
 
   // 使用统计缓存（key: "path:featureCode", value: useCount）
   const usageStatsMap = ref<Map<string, number>>(new Map())
-  const appUsage = ref<AppUsage[]>([])
   let usageRequest = 0
 
   // 每次搜索条件变化时，异步加载最新的使用统计数据
@@ -95,7 +92,6 @@ export function useSearchResults(props: {
       try {
         const stats: any[] = await window.ztools.getUsageStats()
         if (request !== usageRequest) return
-        appUsage.value = stats
         const map = new Map<string, number>()
         for (const item of stats) {
           const key = `${item.path}:${item.featureCode || ''}`
@@ -334,7 +330,6 @@ export function useSearchResults(props: {
     bestSearchResults,
     bestMatches,
     recommendations,
-    allListModeResults,
-    appUsage
+    allListModeResults
   }
 }

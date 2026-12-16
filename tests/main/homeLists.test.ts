@@ -5,7 +5,11 @@ import {
   registeredInstallTime,
   withInstallTimes
 } from '../../src/main/core/commandScanner/appInstallTime'
-import { frequentlyUsedApps } from '../../src/renderer/src/composables/homeApplications'
+import { foldReleaseCopies } from '../../src/main/core/commandScanner/releaseCopies'
+import {
+  frequentlyUsedApps,
+  uniqueHomeApps
+} from '../../src/renderer/src/composables/homeApplications'
 
 it('keeps initial order and covers every item once in the horizontal grid, including partial tails', () => {
   for (const rows of [1, 2, 3, 4]) {
@@ -70,6 +74,115 @@ it('combines alternate entries and breaks usage ties by recency without counting
   ])
   expect(frequentlyUsedApps([first, second], stats.slice(0, 2))).toEqual([first])
 })
+it('uses real application history only, including retired routes, and counts a duplicate alias once', () => {
+  const current = {
+    ...app,
+    previousLaunchPaths: ['D:/retired.lnk'],
+    sourcePaths: [app.path, 'C:/Shortcut.lnk']
+  }
+  const other = { name: 'Separate', path: 'D:/Separate.exe' }
+  const history = [
+    { type: 'direct', subType: 'app', path: 'd:/RETIRED.lnk', useCount: 8, lastUsed: 1 },
+    { type: 'app', path: 'C:/Shortcut.lnk', useCount: 1, lastUsed: 1 },
+    { type: 'direct', subType: 'app', path: other.path, useCount: 8, lastUsed: 2 },
+    ...['plugin', 'builtin', 'file', 'direct'].map((type) => ({
+      type,
+      subType: 'system-setting',
+      path: other.path,
+      useCount: 100,
+      lastUsed: 9
+    })),
+    { type: 'direct', subType: 'app', path: 'C:/removed.exe', useCount: 99, lastUsed: 9 }
+  ]
+  const apps = uniqueHomeApps([current, { ...current }, other])
+  expect(frequentlyUsedApps(apps, history)).toEqual([current, other])
+  expect(frequentlyUsedApps(apps, [])).toEqual([])
+})
+
+it.each(['releases/20261217-040657', 'builds/1.2.3', 'app-4.2.0', 'versions/v2.0.4'])(
+  'folds only archived copies with one current route in %s',
+  (folder) => {
+    const link = (id: string) => 'C:/Inventory/' + id.repeat(64) + '.lnk'
+    const executable = (release: string) => 'D:/Editor/' + release + '/bin/editor.exe'
+    const old = {
+      name: 'Editor',
+      path: link('a'),
+      targetPath: executable(folder),
+      launchSignature: 'default',
+      argumentSignature: 'default',
+      sourcePaths: [link('a')],
+      targetProductName: 'Editor',
+      targetPublisher: 'Publisher',
+      installedAtMs: 100
+    }
+    const current = {
+      ...old,
+      path: link('b'),
+      targetPath: executable(folder.replace(/\d+$/, '999999')),
+      sourcePaths: ['C:/Start/Editor.lnk'],
+      installedAtMs: 200
+    }
+    const next = foldReleaseCopies([current, old])
+    expect(next).toEqual([{ ...current, installedAtMs: 100, previousLaunchPaths: [old.path] }])
+    expect(foldReleaseCopies(next)).toEqual(next)
+    expect(
+      withInstallTimes([{ ...current, previousLaunchPaths: [old.path] }], [old], true)[0]
+        .installedAtMs
+    ).toBe(100)
+    for (const changes of [
+      { sourcePaths: ['D:/Desktop/Editor.lnk'] },
+      { installationIdentity: 'another' },
+      { targetPublisher: 'Other publisher' },
+      { targetProductName: 'Another product' },
+      { argumentSignature: 'another-profile' },
+      { targetPath: old.targetPath.replace('D:/', 'E:/') },
+      { name: 'Editor Beta' },
+      { path: 'C:/independent.lnk' },
+      { targetPublisher: undefined }
+    ]) {
+      expect(foldReleaseCopies([current, { ...old, ...changes }])).toHaveLength(2)
+    }
+    expect(foldReleaseCopies([{ ...current, sourcePaths: [] }, old])).toHaveLength(2)
+  }
+)
+
+it('selects the live route after six retained upgrades, rollbacks and subsequent reinstallation', () => {
+  const releases: import('../../src/shared/applicationIdentity').ApplicationIdentity[] = Array.from(
+    { length: 7 },
+    (_, index) => ({
+      name: 'Note Maker',
+      path: 'C:/private/' + String(index).repeat(64) + '.lnk',
+      targetPath: 'D:/Portable/releases/20261217-00000' + index + '/win-unpacked/Notes.exe',
+      targetProductName: 'Note Maker',
+      targetPublisher: 'Publisher',
+      launchSignature: 'default',
+      installedAtMs: index === 0 ? 10 : 100 + index,
+      sourcePaths: index === 3 ? ['C:/Start/Notes.lnk'] : []
+    })
+  )
+  const original = foldReleaseCopies(releases)
+  expect(original).toHaveLength(1)
+  expect(original[0].path).toBe(releases[3].path)
+  expect(original[0].installedAtMs).toBe(10)
+  expect(original[0].previousLaunchPaths).toHaveLength(6)
+  const history = releases.map(({ path }) => ({
+    type: 'direct',
+    subType: 'app',
+    path,
+    lastUsed: 2,
+    useCount: 1
+  }))
+  const other = { name: 'Independent', path: 'D:/Independent.exe' }
+  history.push({ type: 'direct', subType: 'app', path: other.path, lastUsed: 4, useCount: 6 })
+  expect(frequentlyUsedApps([...original, other], history)).toEqual([...original, other])
+  // A new independent shortcut regains its own count instead of inflating the aggregate.
+  expect(frequentlyUsedApps([...original, other, releases[2]], history)).toEqual([
+    other,
+    ...original,
+    releases[2]
+  ])
+})
+
 it('keeps old preferences and validates the three row limits separately', () => {
   expect(normalizeHomeRows({ recentRows: 4 })).toEqual({
     recentRows: 4,

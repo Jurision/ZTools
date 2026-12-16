@@ -1,4 +1,5 @@
 import Fuse from 'fuse.js'
+import type { AppUsage } from '../composables/homeApplications'
 import { annotateApplicationChoices } from '@shared/applicationPresentation'
 import {
   deduplicateApplications,
@@ -272,6 +273,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
 
   // 历史记录
   const history = ref<HistoryItem[]>([])
+  const applicationUsage = ref<AppUsage[]>([])
   // 固定指令
   const pinnedCommands = ref<Command[]>([])
   // 指令列表（用于搜索）
@@ -856,6 +858,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
     } catch (error) {
       console.error('初始化指令数据失败:', error)
       history.value = []
+      applicationUsage.value = []
       pinnedCommands.value = []
       commands.value = []
       regexCommands.value = []
@@ -863,11 +866,24 @@ export const useCommandDataStore = defineStore('commandData', () => {
     }
   }
 
-  // 加载历史记录数据
+  /**
+   * Load both home lists from a single history snapshot, without modifying stored records.
+   * @returns Resolves when the history and application counters have been refreshed.
+   */
   async function loadHistoryData(): Promise<void> {
     try {
       const data = await window.ztools.dbGet(HISTORY_DOC_ID)
 
+      // Keep former routes for usage matching, but never offer an obsolete launch target.
+      applicationUsage.value = Array.isArray(data)
+        ? data.filter(isDirectAppRecord).map(({ path, type, subType, useCount, lastUsed }) => ({
+            path,
+            type,
+            subType,
+            useCount,
+            lastUsed
+          }))
+        : []
       if (data && Array.isArray(data)) {
         // 创建当前所有指令的 path Set（用于验证历史记录是否仍然有效）
         const currentCommandPaths = new Set(commands.value.map((cmd) => cmd.path))
@@ -915,6 +931,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
       }
     } catch (error) {
       console.error('加载历史记录失败:', error)
+      applicationUsage.value = []
       history.value = []
     }
   }
@@ -1903,6 +1920,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
   return {
     // 状态
     history,
+    applicationUsage,
     pinnedCommands,
     commands,
     regexCommands,

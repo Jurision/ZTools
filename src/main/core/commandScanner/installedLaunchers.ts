@@ -8,6 +8,7 @@ import { normalizeApplicationPath } from '@shared/applicationIdentity'
 import type { ApplicationRegistration } from '@shared/applicationInstallation'
 import type { Command } from './types'
 import type { ShortcutLaunchMetadata } from './windowsInstalledApps'
+import { foldReleaseCopies } from './releaseCopies'
 import { toZToolsIconUrl } from '../../common/iconUtils'
 
 export interface AndroidInstallation {
@@ -176,7 +177,7 @@ export async function extendInstallationSnapshot(
     })
   )
   return createHash('sha256')
-    .update(JSON.stringify([base, stamps]))
+    .update(JSON.stringify(['release-lineage-v1', base, stamps]))
     .digest('hex')
 }
 
@@ -279,7 +280,12 @@ export async function reconcileInstalledLaunchers(
       !(await exists(entry.command.path, true))
     )
       continue
-    current.set(path.basename(entry.command.path), entry)
+    // No live metadata was available for this fallback. A remembered shell link cannot
+    // make it the winner of a version group until it is observed in a fresh scan.
+    current.set(path.basename(entry.command.path), {
+      ...entry,
+      command: { ...entry.command, sourcePaths: [entry.command.path] }
+    })
   }
   for (const command of commands) {
     if (/^steam:\/\/rungameid\/\d+$/i.test(command.path)) continue // Authoritative registration above.
@@ -324,6 +330,9 @@ export async function reconcileInstalledLaunchers(
     const previous = current.get(filename)
     const retained: Command = {
       ...command,
+      ...(old?.command.previousLaunchPaths
+        ? { previousLaunchPaths: old.command.previousLaunchPaths }
+        : {}),
       path: destination,
       targetPath: detail.targetPath,
       aliases: [
@@ -407,7 +416,25 @@ export async function reconcileInstalledLaunchers(
         registrations: []
       })
     }
-  for (const entry of current.values()) {
+  // Scan inputs contain private copies first and live shell links second. Only live links
+  // may nominate a replacement. Never let a previous scan's sourcePaths act as evidence.
+  const routes = [...current.values()].map(
+    ({ command, metadata: detail, registrations: owners }) => ({
+      ...command,
+      targetProductName: detail.productName,
+      targetPublisher: detail.publisher,
+      launchSignature: detail.launchSignature,
+      argumentSignature: detail.argumentSignature,
+      runAsAdmin: detail.runAsAdmin,
+      installationIdentity: JSON.stringify([...owners].sort())
+    })
+  )
+  const active = foldReleaseCopies(routes)
+  const kept = new Set(active.map((route) => path.basename(route.path)))
+  for (const file of current.keys()) if (!kept.has(file)) current.delete(file)
+  for (const route of active) {
+    const entry = current.get(path.basename(route.path))!
+    if (route.previousLaunchPaths) entry.command.previousLaunchPaths = route.previousLaunchPaths
     result.push(entry.command)
     details.push(entry.metadata)
   }

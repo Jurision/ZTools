@@ -18,6 +18,8 @@ export interface ApplicationIdentity {
   applicationName?: string
   aliases?: string[]
   sourcePaths?: string[]
+  /** Prior private shortcuts after a verified update, used only for date and usage continuity. */
+  previousLaunchPaths?: string[]
   launchVariants?: ApplicationLaunchVariant[]
   /** Opaque launch settings digest; default denotes a verified ordinary executable launch. */
   launchSignature?: string
