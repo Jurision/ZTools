@@ -20,6 +20,14 @@
 
 激活时会在启动进程前更新已有的受管理 ZTools 快捷方式（原安装或本仓库 release 目标），避免新进程索引到旧目标；恢复副本位于该次备份目录中的 `managed-shortcut-*.lnk` 和 `managed-shortcuts.json`。开机自启仍须单独核对。
 
+## 首次迁移“最新安装”记录（可选）
+
+适合当前设备已有两份以上本地备份、且尚无独立安装历史的场景。先执行 `node scripts/local/prepare-install-history.cjs .local-work/backups "$HOME/.ztools" --registry --review`。默认只取系统盘上的目录时间，可按需附加 `--volume=D:` 指定本机固定盘。脚本只读最近 100 天快照里的设备应用清单与商店版本、当前搜索排除规则和 Windows 登记信息。`--review` 只在本机终端显示核对明细，避免将终端输出提交。
+
+名单核对无误后，同一命令加 `--seed` 在忽略目录 `.local-work/installation-events` 生成仅含安装标识摘要、状态、日期和版本的迁移文件。已有文件或已经建立正式记录时会拒绝重复生成。迁移文件仅供本机使用，不进入安装包。常规升级无需这一步。
+
+使用 `pwsh -File scripts/local/switch-release.ps1 -SeedInstallHistory` 预览。用户正常退出后，首次激活时附加 `-Action Activate`。先备份，再复制迁移文件。程序核验内容、将完整扫描结果保存到设备库并回读成功后才清理导入副本。后续启动优先使用设备库，原始备份保留。
+
 ## 计算稿纸数据
 
 当前版本 `calculation-paper-next` 0.2 保留原版编辑器与计算引擎，仅增加日期历史和自动保存；0.1 的重写界面已停用。同一命名空间保留 0.1 中的记录，不覆盖原版 `calculation-paper` 数据。

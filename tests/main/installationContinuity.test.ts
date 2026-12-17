@@ -197,7 +197,7 @@ describe('installation list only', () => {
     const last = { name: 'Suite', path: 'C:/Suite.exe', installedAtMs: 10 }
     const first = { name: 'Editor', path: 'C:/Editor.exe', installedAtMs: 20 }
     const apps = [last, ...commands, first, { name: 'No date', path: 'D:/Unknown.exe' }]
-    expect(recentlyInstalledApps(apps)).toEqual([first, last])
+    expect(recentlyInstalledApps(apps, {}, 100)).toEqual([first, last])
     expect(apps[1]).toBe(commands[0])
     expect(apps.filter((a) => a.name === '配置工具')).toHaveLength(1)
     expect(
@@ -222,6 +222,6 @@ describe('installation list only', () => {
       installedAtMs: 50,
       targetProductName: name + ' Application'
     }))
-    expect(recentlyInstalledApps(apps)).toEqual(apps)
+    expect(recentlyInstalledApps(apps, {}, 100)).toEqual(apps)
   })
 })

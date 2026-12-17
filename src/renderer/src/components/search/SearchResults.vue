@@ -54,10 +54,10 @@
       :recent-rows="visibleHomeRows"
       :home-mode="homeMode"
       :home-session="homeSession"
-      @home-offset="homeOffset = $event"
       :next-home-mode="nextHomeMode"
-      @cycle-home="cycleHome"
       :pinned-rows="windowStore.pinnedRows"
+      @home-offset="homeOffset = $event"
+      @cycle-home="cycleHome"
       @select="handleSelectApp($event, true)"
       @select-window="handleWindowAction"
       @select-recommendation="handleRecommendationSelect"
@@ -433,6 +433,7 @@ const windowMatchTitle = computed(() => {
 })
 
 const homeSession = ref(0)
+const installationClock = ref(Date.now())
 const homeOffset = ref(0)
 const homeMode = ref<HomeMode>('最近使用')
 const nextHomeMode = computed(
@@ -465,10 +466,31 @@ const homeApps = computed(() =>
     )
   )
 )
+// Refresh the window on reopen, on a live inventory change and at the next local midnight.
+// No polling is needed while the user is looking at another home list.
+watch(
+  [homeMode, homeSession, () => (homeMode.value === '最新安装' ? homeApps.value : null)],
+  (_, __, onCleanup) => {
+    if (homeMode.value !== '最新安装') return
+    let timer: ReturnType<typeof setTimeout>
+    /**
+     * Move the local calendar boundary forward, including on daylight-saving days.
+     * @returns No return value.
+     */
+    function refreshDay(): void {
+      const now = Date.now()
+      installationClock.value = now
+      timer = setTimeout(refreshDay, Math.max(1, new Date(now).setHours(24, 0, 0, 0) - now))
+    }
+    refreshDay()
+    onCleanup(() => clearTimeout(timer))
+  }
+)
+
 const displayApps = computed(() => {
   if (hasSearchContent.value || !showRecentInSearch.value) return []
   if (homeMode.value === '最新安装') {
-    return recentlyInstalledApps(homeApps.value)
+    return recentlyInstalledApps(homeApps.value, windowStore.homeRows, installationClock.value)
   }
   if (homeMode.value === '最常使用')
     return frequentlyUsedApps(homeApps.value, commandDataStore.applicationUsage)
@@ -490,6 +512,12 @@ const isPinnedExpanded = ref(false)
 const isSearchResultsExpanded = ref(false)
 const isBestMatchesExpanded = ref(false)
 const isRecommendationsExpanded = ref(false)
+
+watch([() => windowStore.homeRows.installDays, () => windowStore.homeRows.showAppUpdates], () => {
+  if (homeMode.value !== '最新安装') return
+  homeOffset.value = 0
+  homeSession.value++
+})
 
 // A newly mounted strip starts at the beginning. Never leave Enter on a hidden tile.
 watch(

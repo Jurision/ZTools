@@ -1,3 +1,4 @@
+import { hasSharedHost } from '@shared/recentInstallations'
 import { releaseKey } from './releaseCopies'
 import {
   applicationResultKey,
@@ -20,8 +21,16 @@ export function registeredInstallTime(
   registrations: ApplicationRegistration[]
 ): number | undefined {
   const target = app.targetPath || app.path
-  if (!/\.exe$/i.test(target) || app.webApplicationIdentity) return undefined
-  const value = registrationForTarget(target, registrations)?.installDate
+  if (!/\.exe$/i.test(target) || hasSharedHost(app)) return undefined
+  return parseInstallDay(registrationForTarget(target, registrations)?.installDate)
+}
+
+/**
+ * Check an installer-provided day before using it as evidence.
+ * @param value Local calendar date recorded by the installer.
+ * @returns Local midnight or undefined for an invalid or future date.
+ */
+export function parseInstallDay(value?: string): number | undefined {
   if (!value || !/^\d{8}$/.test(value)) return undefined
   const year = Number(value.slice(0, 4))
   const month = Number(value.slice(4, 6))

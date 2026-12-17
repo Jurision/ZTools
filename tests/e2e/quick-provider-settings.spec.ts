@@ -248,6 +248,47 @@ test('translation settings opens directly and saves isolated provider configurat
       installedRows: 4,
       frequentRows: 1
     })
+    // Installation filters share the live home preferences IPC and must not reset row counts.
+    expect(
+      await inSettings(
+        app,
+        `document.querySelector('[data-setting="show-app-updates"] input').checked`
+      )
+    ).toBe(false)
+    expect(
+      await inSettings(
+        app,
+        `document.querySelector('[data-setting="install-days"] .dropdown-trigger').textContent`
+      )
+    ).toContain('30')
+    await inSettings(
+      app,
+      `document.querySelector('[data-setting="show-app-updates"] input').click()`
+    )
+    await expect
+      .poll(() =>
+        host.evaluate(async () => (await window.ztools.dbGet('settings-general'))?.showAppUpdates)
+      )
+      .toBe(true)
+    for (const [index, days] of [7, 30, 90, 0].entries()) {
+      await inSettings(
+        app,
+        `document.querySelector('[data-setting="install-days"] .dropdown-trigger').click()`
+      )
+      await inSettings(
+        app,
+        `document.querySelectorAll('[data-setting="install-days"] .dropdown-item')[${index}].click()`
+      )
+      await expect
+        .poll(() => host.evaluate(async () => await window.ztools.dbGet('settings-general')))
+        .toMatchObject({
+          installDays: days,
+          showAppUpdates: true,
+          recentRows: 3,
+          installedRows: 4,
+          frequentRows: 1
+        })
+    }
     const inputBefore = await host.evaluate(
       () => (document.querySelector('.search-input') as HTMLInputElement | null)?.value ?? null
     )

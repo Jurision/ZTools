@@ -1,4 +1,12 @@
 import { ipcMain, shell } from 'electron'
+import { getZToolsRoot } from '../../core/appData/appDataPaths'
+import {
+  advanceInstallHistory,
+  applyInstallHistory,
+  INSTALL_HISTORY_KEY,
+  isInstallHistory,
+  type InstallHistory
+} from '../../core/commandScanner/installHistory'
 import { foldReleaseCopies } from '../../core/commandScanner/releaseCopies'
 import { withInstallTimes } from '../../core/commandScanner/appInstallTime'
 import { execFile } from 'child_process'
@@ -71,6 +79,8 @@ export class AppsAPI {
     null
   private afterFirstAppsReadyCallback: (() => void) | null = null
   private hasNotifiedFirstAppsReady = false
+  private seed?: Promise<InstallHistory | undefined>
+  private pendingSeed?: { file: string; source: string }
   private refreshQueue: Promise<unknown> = Promise.resolve()
 
   /**
@@ -155,11 +165,101 @@ export class AppsAPI {
   }
 
   /**
+   * Load only the device ledger. A local release may provide a one-time anonymized snapshot
+   * replay after a profile backup. The app never enumerates backups or opens another profile.
+   * @returns Verified history or undefined for a new profile.
+   */
+  private async readInstallHistory(): Promise<InstallHistory | undefined> {
+    const data = databaseAPI.dbGet(INSTALL_HISTORY_KEY)
+    if (isInstallHistory(data)) return data
+    if (!this.seed) {
+      this.seed = (async () => {
+        if ((process.env.VITEST || isBackgroundTest()) && !process.env.ZTOOLS_DATA_ROOT) return
+        const file = path.join(getZToolsRoot(), 'install-history-seed-v1.json')
+        try {
+          const stat = await fs.lstat(file)
+          if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return
+          const source = await fs.readFile(file, 'utf8')
+          const seed = JSON.parse(source)
+          if (isInstallHistory(seed) && seed.records.length) {
+            this.pendingSeed = { file, source }
+            return seed
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+            console.warn('[Commands] 安装历史迁移文件不可用')
+        }
+        return undefined
+      })()
+    }
+    return this.seed
+  }
+
+  /**
+   * Record only completed inventories, in the same writer queue as the launch cache.
+   * @param apps Authoritative source data before discovery-time fallback.
+   * @param prior Previously known commands for pre-journal upgrades.
+   * @param scope Sources that can authoritatively report removals.
+   * @param packages Current package names with version details.
+   * @returns Resolves when the independent local journal has been saved.
+   */
+  private async recordInstallHistory(
+    apps: Command[],
+    prior: Command[],
+    scope: 'all' | 'native' | 'store',
+    packages?: string[]
+  ): Promise<void> {
+    if (process.platform !== 'win32') return
+    try {
+      const now = Date.now()
+      let previous = await this.readInstallHistory()
+      // A pre-existing cache is evidence of presence only, not a batch of fresh installs.
+      if (!previous && prior.length) {
+        previous = advanceInstallHistory(undefined, prior, { now })
+      }
+      const next = advanceInstallHistory(previous, apps, { now, scope, packages })
+      databaseAPI.dbPut(INSTALL_HISTORY_KEY, next)
+      if (this.pendingSeed) {
+        const { file, source } = this.pendingSeed
+        // Keep a failed or concurrently replaced import intact for a later retry.
+        if (JSON.stringify(databaseAPI.dbGet(INSTALL_HISTORY_KEY)) === JSON.stringify(next)) {
+          this.seed = undefined
+          this.pendingSeed = undefined
+          try {
+            if ((await fs.lstat(file)).isFile() && (await fs.readFile(file, 'utf8')) === source) {
+              await fs.unlink(file)
+            }
+          } catch {
+            /* A redundant seed never takes precedence over an existing ledger. */
+          }
+        }
+      }
+    } catch {
+      // A ledger failure must not block launching or invalidate an otherwise healthy app cache.
+      console.warn('[Commands] 本轮未能保存安装历史')
+    }
+  }
+
+  /**
+   * Keep original cache fields for usage continuity but supply only confirmed events to the grid.
+   * @returns Launch commands, including unknown dates when history is unavailable.
+   */
+  private async appsWithHistory(): Promise<Command[]> {
+    const apps = await this.getApps()
+    if (process.platform !== 'win32' || !apps.length) return apps
+    try {
+      return applyInstallHistory(apps, await this.readInstallHistory())
+    } catch {
+      return apps.map((app) => ({ ...app, installActivity: {} }))
+    }
+  }
+
+  /**
    * 注册应用列表和启动请求，限制语音收尾的调用来源。
    * @returns 无返回值。
    */
   private setupIPC(): void {
-    ipcMain.handle('get-apps', () => this.getApps())
+    ipcMain.handle('get-apps', () => this.appsWithHistory())
     ipcMain.handle('get-commands', () => this.getCommands())
     // 仅主搜索窗口的应用点击可以通知本机助手。先等待收音，再让新应用接管焦点。
     ipcMain.handle('launch', async (event, options: any) => {
@@ -374,7 +474,7 @@ export class AppsAPI {
   }
 
   /**
-   * 使用最新 UWP 条目替换缓存中的旧 UWP 条目并持久化。
+   * 替换 UWP 缓存并单独更新商店应用的安装历史。
    *
    * @param cachedApps 已确认版本有效的应用缓存。
    * @param knownUwpPackageSnapshot 调用方已经读取的包注册快照。
@@ -399,6 +499,7 @@ export class AppsAPI {
         ...withInstallTimes(uwpScan.apps, cachedApps, true)
       ]
       databaseAPI.dbPut('cached-commands', apps)
+      await this.recordInstallHistory(uwpScan.apps, cachedApps, 'store', uwpScan.packageSnapshot)
       if (uwpScan.packageSnapshot) {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpScan.packageSnapshot)
       }
@@ -420,7 +521,7 @@ export class AppsAPI {
   }
 
   /**
-   * Publish verified additions or replace an authoritative inventory while holding the cache writer queue.
+   * Publish additions or replace a complete inventory, recording installation events only for completed sources.
    * @param knownUwpPackageSnapshot Optional startup package snapshot.
    * @returns Published entries and separate flags for cache changes and successful reconciliation.
    */
@@ -526,6 +627,12 @@ export class AppsAPI {
       databaseAPI.dbPut('cached-commands', datedApps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
+      await this.recordInstallHistory(
+        apps,
+        fallbackApps,
+        complete ? 'all' : 'native',
+        uwpPackageSnapshot
+      )
       if (!complete || scanResult.registrationSnapshot)
         databaseAPI.dbPut(
           AppsAPI.INSTALLATION_SNAPSHOT_KEY,

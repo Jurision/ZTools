@@ -1,6 +1,7 @@
 param(
     [ValidateSet('Preview','Activate','Rollback')] [string]$Action = 'Preview',
     [string]$ReleasePath,
+    [switch]$SeedInstallHistory,
     [string]$InstalledExe = "$env:LOCALAPPDATA\Programs\ZTools\ZTools.exe"
 )
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,17 @@ $release = [IO.Path]::GetFullPath($ReleasePath)
 if (!$release.StartsWith($releases, [StringComparison]::OrdinalIgnoreCase)) { throw 'Release is outside this development workspace' }
 $exe = Join-Path $release 'win-unpacked\ZTools.exe'
 if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath $InstalledExe)) { throw 'Release or original installation missing' }
+# A one-time, explicitly reviewed migration is separate from the release and never bundled.
+if ($SeedInstallHistory) {
+    if ($Action -eq 'Rollback') { throw 'History import can only accompany a new local release' }
+    $seed = Join-Path $root '.local-work\installation-events\install-history-seed-v1.json'
+    $file = Get-Item -LiteralPath $seed
+    if ($file.Length -gt 8388608 -or $file.LinkType) { throw 'Invalid installation history file' }
+    $seedInfo = Get-Content -Raw -LiteralPath $seed -Encoding utf8 | ConvertFrom-Json
+    if ($seedInfo.format -ne 1 -or !$seedInfo.records.Count -or $seedInfo.records.Count -gt 50000) { throw 'Invalid installation history format' }
+    $seedDigest = (Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash
+    Write-Output "Installation history prepared: $($seedInfo.records.Count) records (including existing applications)"
+}
 if ($Action -eq 'Preview') { Write-Output "Ready: $exe`nOriginal: $InstalledExe`nActivate requires ZTools to be closed. No automatic process termination."; return }
 if (Get-Process -Name ZTools -ErrorAction SilentlyContinue) { throw 'Close ZTools normally first, so pending plugin data can be saved. No process was stopped.' }
 if ($Action -eq 'Activate') {
@@ -25,6 +37,14 @@ if ($Action -eq 'Activate') {
     $backup = Join-Path $root ('.local-work\backups\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     if (Test-Path -LiteralPath $profile) { Copy-Item -LiteralPath $profile -Destination (Join-Path $backup 'profile') -Recurse }
+    if ($SeedInstallHistory) {
+        # The running host validates the ledger and consumes it only after a successful device write.
+        $incoming = Join-Path $profile 'install-history-seed-v1.json'
+        if (!(Test-Path -LiteralPath $incoming)) { [IO.File]::Copy($seed,$incoming,$false) }
+        if ((Get-FileHash -LiteralPath $incoming -Algorithm SHA256).Hash -ne $seedDigest) {
+            throw 'Conflicting installation history. Kept the existing file and did not start the release.'
+        }
+    }
     # Update managed launchers before starting; otherwise the first scan caches the old release target.
     . (Join-Path $PSScriptRoot 'release-shortcuts.ps1')
     $links = @(

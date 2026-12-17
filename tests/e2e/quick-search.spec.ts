@@ -66,7 +66,7 @@ test('home title cycles independent row limits and works even without any histor
     const fixtures = Array.from({ length: 32 }, (_, i) => ({
       name: 'Sample ' + i,
       path: 'C:/Fixture/App' + i + '.exe',
-      installedAtMs: 100 + i,
+      installedAtMs: Date.now() - 1000 + i,
       aliases: ['Alias ' + i],
       previousLaunchPaths: i === 0 ? ['C:/Retired/old.lnk'] : []
     }))
@@ -75,10 +75,25 @@ test('home title cycles independent row limits and works even without any histor
       ipcMain.handle('get-apps', () => [
         ...apps,
         {
+          name: 'Recently updated',
+          path: 'D:/Fixtures/Patch.exe',
+          installActivity: { updated: Date.now() - 100, from: '4.0', version: '4.1' }
+        },
+        {
+          name: 'Earlier install',
+          path: 'D:/Fixtures/Older.exe',
+          installActivity: { detected: Date.now() - 45 * 86400000 }
+        },
+        {
+          name: 'Maintenance',
+          path: 'D:/Fixtures/Uninstall.exe',
+          installActivity: { detected: Date.now() - 100 }
+        },
+        {
           name: '配置工具',
           targetProductName: 'Sample Suite',
           path: 'C:/Fixture/Tool.exe',
-          installedAtMs: 999
+          installedAtMs: Date.now() - 1
         }
       ])
       // Fake every launch, including an accidental click after dragging.
@@ -109,7 +124,12 @@ test('home title cycles independent row limits and works even without any histor
     await expect(title).toHaveText('最新安装')
     await expect(items).toHaveCount(9)
     await expect(items.first()).toHaveAttribute('title', 'Sample 30')
-    const launches = () => app.evaluate(() => (globalThis as any).fixtureLaunches)
+    /**
+     * Read only the hidden test process's fake launches.
+     * @returns Simulated launches in click or keyboard order.
+     */
+    const launches = (): Promise<unknown[]> =>
+      app.evaluate(() => (globalThis as any).fixtureLaunches)
     const strip = grid.locator('.home-strip')
     const bounds = (await strip.boundingBox())!
     const x = bounds.x + bounds.width * 0.72
@@ -140,6 +160,39 @@ test('home title cycles independent row limits and works even without any histor
     ])
     await grid.locator('.expand-btn-text').dispatchEvent('click')
     await expect(strip).toHaveCount(0)
+    await expect(items).toHaveCount(31)
+    await expect(grid.locator('.updated-app')).toHaveCount(0)
+    // Exercise opt-in filtering without ever typing into the user's desktop.
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.send('update-recent-rows', {
+        recentRows: 3,
+        installedRows: 1,
+        frequentRows: 2,
+        installDays: 90,
+        showAppUpdates: true
+      })
+    )
+    await expect(items).toHaveCount(33)
+    await expect(items.nth(31)).toContainText('Earlier install')
+    await expect(items.last()).toHaveClass(/updated-app/)
+    await expect(items.last()).toHaveAttribute('title', /发现更新[\s\S]*4.0 → 4.1/)
+    await expect(items.last()).not.toContainText('4.0')
+    for (const scheme of ['light', 'dark'] as const) {
+      await host.emulateMedia({ colorScheme: scheme })
+      await expect(items.last().locator('.app-name')).toHaveCSS(
+        'color',
+        scheme === 'dark' ? 'rgb(255, 189, 89)' : 'rgb(170, 88, 0)'
+      )
+    }
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.send('update-recent-rows', {
+        recentRows: 3,
+        installedRows: 1,
+        frequentRows: 2,
+        installDays: 30,
+        showAppUpdates: false
+      })
+    )
     await expect(items).toHaveCount(31)
     await title.dispatchEvent('click')
     await expect(title).toHaveText('最常使用')
@@ -433,7 +486,11 @@ test('quick search calculations and translations work in a hidden isolated sourc
     // Use Chromium key events so assertions cover the native caret with a populated result grid.
     const editor = host.locator('input.search-input')
     await editor.evaluate((field: HTMLInputElement) => field.setSelectionRange(4, 4))
-    const selection = () =>
+    /**
+     * Read caret positions inside the isolated editor.
+     * @returns Selection boundaries or null for unsupported input types.
+     */
+    const selection = (): Promise<(number | null)[]> =>
       editor.evaluate((field: HTMLInputElement) => [field.selectionStart, field.selectionEnd])
     await editor.press('ArrowLeft')
     expect(await selection()).toEqual([3, 3])

@@ -70,3 +70,59 @@ export function annotateApplicationChoices<T extends ApplicationIdentity>(entrie
     return { ...item, applicationDetail: detail }
   })
 }
+
+/**
+ * Keep generated version/path labels off the icon grid. Retain other source labels.
+ * @param item Canonical application including any disambiguation metadata.
+ * @returns Inline source label, or undefined for a hover-only version detail.
+ */
+export function inlineApplicationDetail(item: ApplicationIdentity): string | undefined {
+  const detail = item.applicationDetail
+  return detail && !/^版本\s/.test(detail) ? detail : undefined
+}
+
+/**
+ * Format a local date without inventing clock precision for a day-only registration.
+ * @param time Event timestamp in milliseconds.
+ * @param observed Whether the clock refers to discovery.
+ * @returns Local calendar date and optional discovery time.
+ */
+function activityDate(time: number, observed = false): string {
+  return new Date(time).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    ...(observed ? { hour: '2-digit', minute: '2-digit', hour12: false } : {})
+  })
+}
+
+/**
+ * Show versions only on demand, keeping the actual application name unchanged.
+ * @param item A search result or a temporary installation view row.
+ * @returns Native tooltip text, also exposing update state without relying on color.
+ */
+export function applicationTooltip(item: ApplicationIdentity): string {
+  const lines = [item.name]
+  const event = item.installActivity
+  if (event && item.installDisplay) {
+    if (item.installDisplay === 'update' && event.updated) {
+      lines.push('发现更新于 ' + activityDate(event.updated, true))
+      if (event.from && event.version) lines.push(event.from + ' → ' + event.version)
+    }
+    if (event.installed)
+      lines.push((event.reinstalled ? '重新安装于 ' : '安装于 ') + activityDate(event.installed))
+    else if (event.estimated)
+      lines.push(
+        (event.reinstalled ? '估计重新安装于 ' : '估计安装于 ') +
+          activityDate(event.estimated, true)
+      )
+    else if (event.detected)
+      lines.push(
+        (event.reinstalled ? '发现重新安装于 ' : '首次发现于 ') + activityDate(event.detected, true)
+      )
+  }
+  if (item.applicationDetail && !inlineApplicationDetail(item)) {
+    lines.push(item.applicationDetail)
+  }
+  return lines.join('\n')
+}

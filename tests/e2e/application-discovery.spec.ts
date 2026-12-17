@@ -4,7 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { isSearchCommandVisible, normalizeSearchSources } from '../../src/shared/searchSources'
 import { deduplicateApplications } from '../../src/shared/applicationIdentity'
-import { annotateApplicationChoices } from '../../src/shared/applicationPresentation'
+import {
+  annotateApplicationChoices,
+  applicationTooltip,
+  inlineApplicationDetail
+} from '../../src/shared/applicationPresentation'
 
 const projectRoot = path.resolve(__dirname, '../..')
 test.use({ screenshot: 'off', trace: 'off' })
@@ -155,7 +159,7 @@ test('final application grid preserves one installed product per row across name
         )
         field.dispatchEvent(new Event('input', { bubbles: true }))
       }, query)
-      const rows = host.locator('.app-item, .list-item').and(host.getByTitle(name, { exact: true }))
+      const rows = host.locator('.app-item, .list-item').and(host.getByLabel(name, { exact: true }))
       if (query === name)
         await expect(rows, `query ${query}: canonical row ${name}`).toHaveCount(names.get(name)!)
       else
@@ -169,7 +173,14 @@ test('final application grid preserves one installed product per row across name
           )
           .toBe(true)
       if (query === name && names.get(name)! > 1) {
-        const descriptions = await rows.locator('.application-detail').allTextContents()
+        const descriptions = await rows.evaluateAll((nodes) =>
+          nodes.map(
+            (node) =>
+              node.querySelector('.application-detail')?.textContent ||
+              node.getAttribute('title')?.split('\n').slice(1).join('\n') ||
+              ''
+          )
+        )
         expect(descriptions.length, `missing source detail for ${name}`).toBe(names.get(name))
         expect(
           new Set(descriptions.map((text) => text.trim())).size,
@@ -183,11 +194,13 @@ test('final application grid preserves one installed product per row across name
           const variants = (expected[index] as any).launchVariants
           if (!variants?.length || variants.length < 2) continue
           const row =
-            expected.length > 1
-              ? rows.filter({
-                  has: host.getByText(expected[index].applicationDetail!, { exact: true })
-                })
-              : rows
+            expected.length < 2
+              ? rows
+              : inlineApplicationDetail(expected[index])
+                ? rows.filter({
+                    has: host.getByText(expected[index].applicationDetail!, { exact: true })
+                  })
+                : rows.and(host.getByTitle(applicationTooltip(expected[index]), { exact: true }))
           await expect(row).toHaveCount(1)
           await row.evaluate((element) =>
             element.dispatchEvent(
@@ -255,7 +268,7 @@ test('final application grid preserves one installed product per row across name
         .poll(() =>
           host
             .locator('.app-item, .list-item')
-            .evaluateAll((rows) => rows.map((row) => row.getAttribute('title')).sort())
+            .evaluateAll((rows) => rows.map((row) => row.getAttribute('aria-label')).sort())
         )
         .toEqual([...expected].sort())
     }
@@ -291,11 +304,17 @@ test('final application grid preserves one installed product per row across name
         })
         const rows = host
           .locator('.app-item, .list-item')
-          .and(host.getByTitle('Fixture Multi', { exact: true }))
+          .and(host.getByLabel('Fixture Multi', { exact: true }))
         await expect(rows).toHaveCount(installations)
         if (installations > 1) {
-          const details = await rows.locator('.application-detail').allTextContents()
+          // Generated versions must distinguish parallel installations on hover, never below icons.
+          await expect(rows.locator('.application-detail')).toHaveCount(0)
+          const details = await rows.evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute('title'))
+          )
           expect(new Set(details).size).toBe(installations)
+          expect(details.every((text) => text?.includes('版本 1.0'))).toBe(true)
+          expect((await rows.allTextContents()).some((text) => text.includes('版本'))).toBe(false)
         }
       }
     }

@@ -15,7 +15,11 @@
         <div
           :ref="(el) => setItemRef(el, index)"
           class="app-item"
-          :class="{ selected: index === selectedIndex }"
+          :class="{
+            selected: index === selectedIndex,
+            'updated-app': app.installDisplay === 'update'
+          }"
+          :aria-label="app.name"
           :title="getTitleText(app)"
           @click="$emit('select', app)"
           @contextmenu.prevent="$emit('contextmenu', app)"
@@ -49,7 +53,7 @@
           <!-- eslint-disable-next-line vue/no-v-html -->
           <span class="app-name" v-html="getHighlightedName(app)"></span>
           <small
-            v-if="app.applicationDetail"
+            v-if="inlineApplicationDetail(app)"
             class="application-detail"
             :title="app.applicationDetail"
             >{{ app.applicationDetail }}</small
@@ -64,8 +68,12 @@
         :key="`${app.path}-${app.featureCode || ''}-${app.name}`"
         :ref="(el) => setItemRef(el, index)"
         class="app-item"
-        :class="{ selected: index === selectedIndex }"
+        :class="{
+          selected: index === selectedIndex,
+          'updated-app': app.installDisplay === 'update'
+        }"
         draggable="false"
+        :aria-label="app.name"
         :title="getTitleText(app)"
         @click="$emit('select', app)"
         @contextmenu.prevent="$emit('contextmenu', app)"
@@ -99,7 +107,7 @@
         <!-- eslint-disable-next-line vue/no-v-html -->
         <span class="app-name" v-html="getHighlightedName(app)"></span>
         <small
-          v-if="app.applicationDetail"
+          v-if="inlineApplicationDetail(app)"
           class="application-detail"
           :title="app.applicationDetail"
           >{{ app.applicationDetail }}</small
@@ -115,6 +123,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
 import Draggable from 'vuedraggable'
+import { applicationTooltip, inlineApplicationDetail } from '@shared/applicationPresentation'
 import type { Command } from '../../stores/commandDataStore'
 import { highlightMatch } from '../../utils/highlight'
 import AdaptiveIcon from '../common/AdaptiveIcon.vue'
@@ -214,7 +223,11 @@ function getHighlightedName(app: Command): string {
   return highlightMatch(app.name, app.matches, app.matchType, props.searchQuery)
 }
 
-// 获取 title 文本（悬浮提示）
+/**
+ * Describe plugin actions or expose version and installation details on hover.
+ * @param app Command displayed by this tile.
+ * @returns The native tooltip.
+ */
 function getTitleText(app: Command): string {
   // 插件类型：显示功能说明和插件标题
   if (app.type === 'plugin' && app.pluginExplain) {
@@ -222,8 +235,7 @@ function getTitleText(app: Command): string {
     return title ? `${app.pluginExplain}\n插件应用【${title}】` : app.pluginExplain
   }
 
-  // 其他类型：显示名称
-  return app.name
+  return applicationTooltip(app)
 }
 
 // 记录图标加载失败的应用
@@ -379,6 +391,16 @@ defineExpose({
   line-clamp: 2; /* 标准属性 */
   overflow: hidden;
   word-break: break-all; /* 允许在任意字符间断行 */
+}
+
+.updated-app .app-name {
+  color: #aa5800;
+}
+
+@media (prefers-color-scheme: dark) {
+  .updated-app .app-name {
+    color: #ffbd59;
+  }
 }
 
 .application-detail {

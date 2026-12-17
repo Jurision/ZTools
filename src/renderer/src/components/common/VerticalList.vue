@@ -5,7 +5,8 @@
       :key="app.name + '|' + app.path + (app.featureCode || '')"
       class="list-item"
       :class="{ selected: index === selectedIndex }"
-      :title="app.name"
+      :aria-label="app.name"
+      :title="applicationTooltip(app)"
       @click="$emit('select', app)"
       @contextmenu.prevent="$emit('contextmenu', app)"
     >
@@ -38,6 +39,7 @@
 
 <script setup lang="ts">
 import type { Command } from '../../stores/commandDataStore'
+import { inlineApplicationDetail, applicationTooltip } from '@shared/applicationPresentation'
 import { highlightMatch } from '../../utils/highlight'
 import { isDevelopmentPluginName } from '../../../../shared/pluginRuntimeNamespace'
 
@@ -62,12 +64,12 @@ function getHighlightedName(app: Command): string {
 }
 
 /**
- * Describe colliding application sources before falling back to existing plugin/path text.
+ * Display useful source labels, keeping generated version details in the tooltip only.
  * @param app Displayed command.
  * @returns Factual subtitle for this row.
  */
 function getSubtitle(app: Command): string {
-  if (app.applicationDetail) return app.applicationDetail
+  if (app.applicationDetail) return inlineApplicationDetail(app) || ''
   if (app.pluginExplain) {
     return app.pluginExplain
   }
