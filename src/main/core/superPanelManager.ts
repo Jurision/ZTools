@@ -7,7 +7,8 @@ import {
   type PanelDraft
 } from './superPanelShortcuts'
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
-import { BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
+import { resolvePanelIcons } from './superPanelIcons'
+import { app, BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { parsePanelWebsite } from '../../shared/superPanelWebsite'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
@@ -758,17 +759,23 @@ export class SuperPanelManager {
         pinnedCommands = []
       }
 
-      const layout = normalizePanelFolders(pinnedCommands)
+      const layout = normalizePanelFolders<PanelEntry>(pinnedCommands)
       // Give legacy folders persistent IDs before accepting additions to them.
       const missingIds = layout.filter((item: any) => item?.isFolder && !item.id)
       for (const folder of missingIds as any[]) folder.id = randomUUID()
       if (layout !== pinnedCommands || missingIds.length)
         databaseAPI.dbPut('super-panel-pinned', layout)
 
-      // 发送固定列表到超级面板窗口
+      // Resolve against the current index after normalization so stale paths never replace custom icons.
+      const indexed = databaseAPI.dbGet('cached-commands')
+      const display = resolvePanelIcons(
+        layout,
+        Array.isArray(indexed) ? indexed : [],
+        app.getPath('userData')
+      )
       this.sendToSuperPanel('super-panel-data', {
         type: 'pinned',
-        commands: layout,
+        commands: display,
         openFolderId,
         disabledPluginPaths: [...pluginsAPI.getDisabledPluginSet()],
         windowInfo: this.currentWindowInfo

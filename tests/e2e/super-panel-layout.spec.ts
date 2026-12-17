@@ -32,17 +32,35 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
   try {
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
-    await host.evaluate(() =>
-      (window as any).ztools.dbPut('super-panel-pinned', [
-        {
-          isFolder: true,
-          name: 'Group',
-          items: [
-            { type: 'direct', path: 'fixture/1', name: 'One' },
-            { type: 'direct', path: 'fixture/2', name: 'Two' }
-          ]
-        }
-      ])
+    // Exercise actual PNG decoding with a retired package path and a manual sibling.
+    const manual =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const imagePath = path.join(dataRoot, 'new.png')
+    await fs.writeFile(imagePath, Buffer.from(manual.split(',')[1], 'base64'))
+    const fresh = 'ztools-icon://' + encodeURIComponent(imagePath)
+    await host.evaluate(
+      async ({ fresh, manual }) => {
+        await (window as any).ztools.dbPut(
+          'cached-commands',
+          ['fixture/1', 'fixture/2'].map((path) => ({ name: path, path, icon: fresh }))
+        )
+        await (window as any).ztools.dbPut('super-panel-pinned', [
+          {
+            isFolder: true,
+            name: 'Group',
+            items: [
+              {
+                type: 'direct',
+                path: 'fixture/1',
+                name: 'One',
+                icon: 'ztools-icon://obsolete.png'
+              },
+              { type: 'direct', path: 'fixture/2', name: 'Two', panelIcon: manual }
+            ]
+          }
+        ])
+      },
+      { fresh, manual }
     )
     // Capture the final shell handoff without launching a browser or contacting the site.
     await app.evaluate(({ shell }) => {
@@ -57,6 +75,10 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
     const page = app.windows().find((w) => w !== host)!
     await expect(page.locator('.super-panel')).toBeAttached()
     await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    const preview = page.locator('.folder-icon img')
+    await expect(preview.first()).toHaveAttribute('src', fresh)
+    await expect(preview.first()).toHaveJSProperty('naturalWidth', 1)
+    await expect(preview.nth(1)).toHaveAttribute('src', manual)
     const add = page.getByRole('button', { name: '添加快捷方式', exact: true })
     await add.click()
     const dialog = page.getByRole('dialog')
@@ -69,6 +91,9 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
     const root = page.locator('.pinned-grid')
     await expect(root.locator('.grid-name')).toHaveText(['Group', 'My Site'])
     await root.locator('[data-folder]').click()
+    const members = page.locator('.folder-popup-grid img')
+    await expect(members.first()).toHaveAttribute('src', fresh)
+    await expect(members.nth(1)).toHaveAttribute('src', manual)
     await page.locator('.folder-popup-header').getByRole('button', { name: '添加快捷方式' }).click()
     await dialog.getByLabel('网址').fill('https://EXAMPLE.org/path?q=1#top')
     await dialog.getByRole('button', { name: '保存' }).click()

@@ -1,14 +1,17 @@
 import fs from 'node:fs/promises'
+import { resolvePanelIcons } from '../../src/main/core/superPanelIcons'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  theme: { shouldUseDarkColors: false },
   handle: vi.fn(),
   getFileIcon: vi.fn()
 }))
 
 vi.mock('electron', () => ({
+  nativeTheme: mocks.theme,
   protocol: {}
 }))
 
@@ -23,6 +26,7 @@ import { registerIconProtocolForSession } from '../../src/main/core/iconProtocol
 const tempDirectories: string[] = []
 
 afterEach(async () => {
+  mocks.theme.shouldUseDarkColors = false
   mocks.handle.mockReset()
   mocks.getFileIcon.mockReset()
   await Promise.all(
@@ -55,4 +59,79 @@ describe('icon protocol', () => {
     expect(response.headers.get('content-type')).toBe('image/png')
     expect(mocks.getFileIcon).not.toHaveBeenCalled()
   })
+})
+it('refreshes direct, previous and grouped paths but never guesses from names or overrides custom icons', () => {
+  const app = {
+    name: 'Same',
+    path: 'C:/New/app.exe',
+    icon: 'new',
+    previousLaunchPaths: ['C:/Old/app.exe'],
+    sourcePaths: ['shared']
+  }
+  const base = { name: 'Same', type: 'direct', path: 'C:/Old/app.exe', icon: 'old' }
+  const custom = { ...base, panelIcon: 'manual' }
+  const group = {
+    name: 'G',
+    isFolder: true,
+    items: [base, custom, { ...base, path: 'shared' }, { ...base, type: 'plugin' }]
+  }
+  const result = resolvePanelIcons(
+    [{ ...base, path: app.path }, group],
+    [app, { ...app, path: 'other', previousLaunchPaths: [] }],
+    os.tmpdir()
+  )
+  expect(result[0].icon).toBe('new')
+  expect(result[1].items).toEqual([
+    { ...base, icon: 'new' },
+    custom,
+    { ...base, path: 'shared' },
+    { ...base, type: 'plugin' }
+  ])
+  expect(base.icon).toBe('old')
+})
+
+it('recovers the last good app image when package assets disappear and retries after repair', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'panel-icon-'))
+  tempDirectories.push(dir)
+  const pin = { name: 'App', path: 'uwp:App!Main', type: 'direct', icon: 'obsolete' }
+  const file = path.join(dir, 'v1.png')
+  const next = path.join(dir, 'v2.png')
+  const png = Buffer.from('89504e470d0a1a0a01', 'hex')
+  await fs.writeFile(file, png)
+  registerIconProtocolForSession({
+    protocol: { isProtocolHandled: () => false, handle: mocks.handle }
+  } as never)
+  const handler = mocks.handle.mock.calls[0][1]
+  for (const source of [file, next, next]) {
+    const url = 'ztools-icon://' + encodeURIComponent(source)
+    const display = resolvePanelIcons([pin], [{ ...pin, path: 'UWP:app!main', icon: url }], dir)
+    const response = await handler({ url: display[0].icon })
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(png)
+    if (source === next) {
+      png[8] = 2
+      await fs.writeFile(next, png)
+    }
+  }
+  expect(mocks.getFileIcon).not.toHaveBeenCalled()
+})
+
+it('keeps light and dark package assets separate and falls back to the manifest', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-theme-'))
+  tempDirectories.push(dir)
+  const root = path.join(dir, 'WindowsApps', 'fixture')
+  await fs.mkdir(root, { recursive: true })
+  const base = path.join(root, 'Logo.png')
+  const light = Buffer.from('89504e470d0a1a0a01', 'hex')
+  const original = Buffer.from('89504e470d0a1a0a02', 'hex')
+  await fs.writeFile(base, original)
+  await fs.writeFile(path.join(root, 'Logo.targetsize-96_altform-lightunplated.png'), light)
+  registerIconProtocolForSession({
+    protocol: { isProtocolHandled: () => false, handle: mocks.handle }
+  } as never)
+  const handler = mocks.handle.mock.calls[0][1]
+  for (const dark of [false, true, false]) {
+    mocks.theme.shouldUseDarkColors = dark
+    const response = await handler({ url: 'ztools-icon://' + encodeURIComponent(base) })
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(dark ? original : light)
+  }
 })

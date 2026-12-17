@@ -1,4 +1,5 @@
-import { protocol } from 'electron'
+import { nativeTheme, protocol } from 'electron'
+import { panelBackup, savePanelIcon } from './superPanelIcons'
 import { promises as fs } from 'fs'
 import path from 'path'
 import { IconExtractor } from './native/index'
@@ -61,8 +62,10 @@ async function extractIcon(iconPath: string): Promise<Buffer> {
         return imageBuffer
       }
     } catch {
-      // 文件不可读时继续尝试 Shell 图标提取，保留现有容错行为。
+      // A missing package asset must not turn into the shell's generic PNG icon.
     }
+    if (panelBackup(iconPath) || /[\\/]WindowsApps[\\/]/i.test(iconPath))
+      throw new Error('Missing application image')
   }
 
   // 可执行文件、快捷方式和非 PNG 文件继续交给平台原生图标提取器。
@@ -161,17 +164,40 @@ export function registerIconProtocolForSession(targetSession: Electron.Session):
       const iconPath = decodeURIComponent(urlPath)
 
       // 命中内存缓存：刷新 LRU 并返回
-      const cached = iconMemoryCache.get(iconPath)
+      const backup = panelBackup(iconPath)
+      // Store manifests may use a white glyph on transparent pixels. Prefer the
+      // package's theme-specific artwork, without leaking it into the other theme.
+      const store = /[\\/]WindowsApps[\\/].+\.png$/i.test(iconPath)
+      const variant = store ? (nativeTheme.shouldUseDarkColors ? 'unplated' : 'lightunplated') : ''
+      const cacheKey = store ? variant + '\0' + iconPath : iconPath
+      const cached = iconMemoryCache.get(cacheKey)
       if (cached) {
-        setIconCache(iconPath, cached)
+        setIconCache(cacheKey, cached)
+        if (backup && isPngBuffer(cached)) await savePanelIcon(backup, cached)
         return createIconResponse(cached)
       }
 
       // 未命中：通过串行队列提取图标
-      const buffer = await extractIconQueued(iconPath)
+      let buffer: Buffer
+      try {
+        // Missing executable paths can also yield a generic shell icon.
+        if (backup && !store) await fs.access(iconPath)
+        const themed =
+          store &&
+          (await fs
+            .readFile(iconPath.replace(/\.png$/i, '.targetsize-96_altform-' + variant + '.png'))
+            .catch(() => null))
+        buffer = themed && isPngBuffer(themed) ? themed : await extractIconQueued(iconPath)
+        if (backup && isPngBuffer(buffer)) await savePanelIcon(backup, buffer)
+      } catch (error) {
+        // Never populate the source LRU with fallback bytes. Retry on the next open.
+        const previous = backup && (await fs.readFile(backup).catch(() => null))
+        if (previous && isPngBuffer(previous)) return createIconResponse(previous)
+        throw error
+      }
 
       // 写入内存缓存
-      setIconCache(iconPath, buffer)
+      setIconCache(cacheKey, buffer)
 
       return createIconResponse(buffer)
     } catch (error) {
