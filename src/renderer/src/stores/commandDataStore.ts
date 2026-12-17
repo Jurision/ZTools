@@ -1433,11 +1433,13 @@ export const useCommandDataStore = defineStore('commandData', () => {
    * Search names and aliases while retaining exact long application names without fuzzy overhead.
    * @param query User input.
    * @param commandList Optional restricted command collection.
+   * @param namesOnly Skip plugin content matching in default application search.
    * @returns Ranked ordinary matches and explicit matching commands.
    */
   function search(
     query: string,
-    commandList?: SearchResult[]
+    commandList?: SearchResult[],
+    namesOnly = false
   ): { bestMatches: SearchResult[]; regexMatches: SearchResult[] } {
     // 如果没有指定搜索范围，使用全局指令
     const searchTarget = commandList || commands.value
@@ -1528,6 +1530,10 @@ export const useCommandDataStore = defineStore('commandData', () => {
         command.name.toLocaleLowerCase().includes(literal)
       )
     }
+
+    // 纯应用输入不执行第三方插件的正则表达式。
+    if (namesOnly)
+      return { bestMatches: bestMatches.filter((cmd) => !isCommandDisabled(cmd)), regexMatches: [] }
 
     // 2. 匹配指令匹配（从 regexCommands 中查找，包括 regex 和 over 类型）
     const regexMatches: SearchResult[] = []
@@ -1933,6 +1939,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
 
     // 指令和搜索相关
     loadCommands,
+    isCommandDisabled,
     search,
     searchInCommands,
     searchImageCommands,

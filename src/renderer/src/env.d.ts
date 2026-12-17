@@ -1,4 +1,5 @@
 /// <reference types="vite-svg-loader" />
+import type { AfdianPaymentMethod, AfdianPaymentWindowState } from '@shared/afdianPaymentWindow'
 import type { TranslationOutput, SearchTranslationOptions } from '@shared/providerShared'
 import type { FileSearchRequest, FileSearchResponse } from '@shared/fileSearch'
 
@@ -73,7 +74,17 @@ declare global {
         on: (channel: string, callback: (...args: any[]) => void) => () => void
       }
     }
+    afdianPayment: {
+      onState: (callback: (state: AfdianPaymentWindowState) => void) => () => void
+      sendLoginCode: (phone: string) => void
+      submitLoginCode: (phone: string, code: string) => void
+      selectMethod: (method: AfdianPaymentMethod) => void
+      submit: () => void
+      openOriginal: () => void
+      close: () => void
+    }
     ztools: {
+      commands: import('@shared/commandService').CommandServiceClient
       getApps: () => Promise<Array<{ name: string; path: string; icon?: string }>>
       getSystemSettings: () => Promise<any[]>
       isWindows: () => Promise<boolean>
@@ -214,7 +225,9 @@ declare global {
       onPinnedChanged: (callback: () => void) => void
       onSuperPanelPinnedChanged: (callback: () => void) => void
       onDisabledCommandsChanged: (callback: () => void) => void
-      onShowPluginPlaceholder: (callback: () => void) => void
+      onShowPluginPlaceholder: (
+        callback: (state: import('@shared/pluginLaunch').PluginMainWindowLaunchState) => void
+      ) => void
       onShowSettings: (callback: () => void) => void
       onAppLaunched: (callback: () => void) => void
       onIpcLaunch: (

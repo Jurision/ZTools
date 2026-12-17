@@ -45,6 +45,7 @@ interface PluginInfo {
   cmdName?: string
   subInputPlaceholder?: string
   subInputVisible?: boolean
+  sourceType?: 'open_source' | 'closed_source'
 }
 
 export const DEFAULT_PLACEHOLDER = '搜索应用 · > 搜索全部指令'

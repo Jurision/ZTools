@@ -1,3 +1,4 @@
+import type { CommandServiceClient } from '@shared/commandService'
 import type { TranslationOutput, SearchTranslationOptions } from '@shared/providerShared'
 import type { FileSearchRequest, FileSearchResponse } from '@shared/fileSearch'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -41,7 +42,79 @@ export interface PluginMarketDownloadProgress {
   error?: string
 }
 
+const commands: CommandServiceClient = {
+  /**
+   * 查询统一搜索结果。
+   * @param request 输入快照与版本
+   * @returns 搜索结果
+   */
+  query: (request) => ipcRenderer.invoke('commands:query', request),
+  /**
+   * 推进取消版本，立即丢弃旧动态请求。
+   * @param sessionId 会话身份
+   * @param requestId 当前版本
+   * @returns 无返回值
+   */
+  cancel: (sessionId, requestId) => ipcRenderer.send('commands:cancel', sessionId, requestId),
+  /**
+   * 释放已被展示层替换或丢弃的查询快照。
+   * @param sessionId 会话身份
+   * @param requestId 不再展示的查询身份
+   * @returns 无返回值
+   */
+  releaseSearch: (sessionId, requestId) =>
+    ipcRenderer.send('commands:release-search', sessionId, requestId),
+  /**
+   * 交由主进程校验并执行选择。
+   * @param request 结果身份或固定项
+   * @returns 执行结果
+   */
+  execute: (request) => ipcRenderer.invoke('commands:execute', request),
+  /**
+   * 获取主页显示状态。
+   * @returns 历史与固定快照
+   */
+  getHome: () => ipcRenderer.invoke('commands:home'),
+  /**
+   * 获取设置操作需要的指令目录。
+   * @returns 原始指令声明
+   */
+  getCatalog: () => ipcRenderer.invoke('commands:catalog'),
+  /**
+   * 更新推荐置顶状态。
+   * @param operation 置顶动作
+   * @returns 更新后的状态
+   */
+  recommendation: (operation) => ipcRenderer.invoke('commands:recommendation', operation),
+  /**
+   * 订阅按查询身份发布的单个动态分组增量。
+   * @param callback 展示更新回调
+   * @returns 解除订阅函数
+   */
+  onSearchUpdate: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, result): void => callback(result)
+    ipcRenderer.on('commands:search-update', handler)
+    return () => ipcRenderer.removeListener('commands:search-update', handler)
+  },
+  /**
+   * 订阅主进程状态通知，区分仅更新主页与完整查询重载。
+   * @param callback 刷新展示的回调
+   * @returns 解除订阅函数
+   */
+  onStateChanged: (callback) => {
+    /**
+     * 将主页专用刷新范围透传给宿主，旧版无参数通知仍触发完整更新。
+     * @param _event Electron 消息。
+     * @param scope 仅更新主页时为 home。
+     * @returns 无返回值。
+     */
+    const handler = (_event: Electron.IpcRendererEvent, scope?: 'home'): void => callback(scope)
+    ipcRenderer.on('commands:state-changed', handler)
+    return () => ipcRenderer.removeListener('commands:state-changed', handler)
+  }
+}
 const api = {
+  commands,
   hideSearchResult: (kind: 'app' | 'file', targets: string[]): Promise<{ success: boolean }> =>
     ipcRenderer.invoke('search:hide-result', kind, targets),
   onSearchSessionStart: (callback: () => void) => {
@@ -199,8 +272,6 @@ const api = {
     ipcRenderer.invoke('unpin-app', appPath, featureCode, name),
   updatePinnedOrder: (newOrder: any[]) => ipcRenderer.invoke('update-pinned-order', newOrder),
   hidePlugin: () => ipcRenderer.send('hide-plugin'),
-  setAssemblyTarget: (token: string) => ipcRenderer.invoke('set-assembly-target', token),
-  endAssemblyPlugin: () => ipcRenderer.invoke('end-assembly-plugin'),
   onContextMenuCommand: (callback: (command: string) => void) => {
     const handler = (_event: any, command: string): void => callback(command)
     ipcRenderer.on('context-menu-command', handler)
@@ -272,8 +343,10 @@ const api = {
   onCommandAliasesChanged: (callback: () => void) => {
     ipcRenderer.on('command-aliases-changed', callback)
   },
-  onShowPluginPlaceholder: (callback: () => void) => {
-    ipcRenderer.on('show-plugin-placeholder', callback)
+  onShowPluginPlaceholder: (
+    callback: (state: import('@shared/pluginLaunch').PluginMainWindowLaunchState) => void
+  ) => {
+    ipcRenderer.on('show-plugin-placeholder', (_event, state) => callback(state))
   },
   onShowSettings: (callback: () => void) => {
     ipcRenderer.on('show-settings', callback)
@@ -647,6 +720,7 @@ declare global {
       }
     }
     ztools: {
+      commands: CommandServiceClient
       hideSearchResult: (kind: 'app' | 'file', targets: string[]) => Promise<{ success: boolean }>
       onUpdateQuickSearchSettings: (callback: (value: unknown) => void) => () => void
       onUpdateFileSearchSettings: (callback: (value: unknown) => void) => () => void
@@ -748,8 +822,6 @@ declare global {
       unpinApp: (appPath: string, featureCode?: string, name?: string) => Promise<void>
       updatePinnedOrder: (newOrder: any[]) => Promise<void>
       hidePlugin: () => void
-      setAssemblyTarget: (token: string) => Promise<boolean>
-      endAssemblyPlugin: () => Promise<string | null>
       onContextMenuCommand: (callback: (command: string) => void) => () => void
       onFocusSearch: (
         callback: (
@@ -794,7 +866,9 @@ declare global {
       onAppsChanged: (callback: () => void) => void
       onLocalShortcutsChanged: (callback: () => void) => void
       onCommandAliasesChanged: (callback: () => void) => void
-      onShowPluginPlaceholder: (callback: () => void) => void
+      onShowPluginPlaceholder: (
+        callback: (state: import('@shared/pluginLaunch').PluginMainWindowLaunchState) => void
+      ) => void
       onShowSettings: (callback: () => void) => void
       onAppLaunched: (callback: () => void) => void
       onHistoryChanged: (callback: () => void) => void

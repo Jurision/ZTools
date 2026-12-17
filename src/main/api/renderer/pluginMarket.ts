@@ -1,5 +1,6 @@
 import { httpGet } from '../../utils/httpRequest.js'
 import databaseAPI from '../shared/database'
+import type { PluginReleaseHistoryResult } from '../../../shared/pluginReleaseHistory'
 import {
   PluginMarketAuthRequiredError,
   PluginMarketAuthMode,
@@ -24,6 +25,8 @@ export type PluginMarketPlugin = {
   publishedAt?: number
   categoryId?: number | null
   categoryTitle?: string
+  sourceType?: 'open_source' | 'closed_source'
+  sourceLabel?: string
   [key: string]: unknown
 }
 
@@ -219,6 +222,8 @@ export class PluginMarketAPI {
         return null
       }
 
+      this.syncInstalledPluginSourceTypes(cachedData)
+
       const storefrontFingerprint = databaseAPI.dbGet(
         PLUGIN_MARKET_STOREFRONT_FINGERPRINT_CACHE_KEY
       )
@@ -267,6 +272,7 @@ export class PluginMarketAPI {
         recent: recentRanking
       }
       const plugins = this.collectPlugins(marketData, rankings)
+      this.syncInstalledPluginSourceTypes(plugins)
       const storefront = this.buildPluginMarketStorefront(marketData, recommendations, rankings)
       const pluginMarketFingerprint = this.getPluginMarketFingerprint(plugins)
 
@@ -359,6 +365,34 @@ export class PluginMarketAPI {
       throw new Error('市场最新版本响应无效')
     }
     return { available: true, plugin: data.plugin }
+  }
+
+  /**
+   * 获取已发布的插件版本日志，沿用市场地址及本地开发覆盖配置。
+   * @param pluginName 插件唯一名称。
+   * @param offset 已读取的版本条数。
+   * @returns 已发布版本日志和上游缓存状态。
+   * @throws 网络失败或响应格式无效时抛出错误。
+   */
+  public async fetchReleaseHistory(
+    pluginName: string,
+    offset = 0
+  ): Promise<PluginReleaseHistoryResult> {
+    if (typeof pluginName !== 'string' || !pluginName.trim()) {
+      throw new Error('插件名称不能为空')
+    }
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效的日志分页')
+    const query = new URLSearchParams({
+      name: pluginName.trim(),
+      limit: '20',
+      offset: String(offset)
+    })
+    const response = await requestPluginMarket(`/plugins/releases?${query}`)
+    const data = typeof response.data === 'string' ? JSON.parse(response.data) : response.data
+    if (!data || !Array.isArray(data.items) || typeof data.currentVersion !== 'string') {
+      throw new Error('更新日志响应无效')
+    }
+    return data as PluginReleaseHistoryResult
   }
 
   public async fetchPluginMarketRecommendations(
@@ -524,6 +558,38 @@ export class PluginMarketAPI {
   private parseMarketPluginsResponse(value: unknown): MarketPluginsResponse {
     const data = typeof value === 'string' ? JSON.parse(value) : value
     return data && typeof data === 'object' ? (data as MarketPluginsResponse) : {}
+  }
+
+  /**
+   * 用市场返回的权威来源类型补齐旧安装记录。
+   * 早期版本的本地插件注册表没有 sourceType，刷新市场后即可恢复闭源插件的限制。
+   */
+  private syncInstalledPluginSourceTypes(plugins: PluginMarketPlugin[]): void {
+    const installed = databaseAPI.dbGet('plugins')
+    if (!Array.isArray(installed) || !Array.isArray(plugins)) return
+
+    const sourceTypes = new Map(
+      plugins
+        .filter(
+          (plugin) =>
+            typeof plugin?.name === 'string' &&
+            plugin.name.trim() &&
+            (plugin.sourceType === 'open_source' || plugin.sourceType === 'closed_source')
+        )
+        .map((plugin) => [plugin.name, plugin.sourceType as 'open_source' | 'closed_source'])
+    )
+    let changed = false
+    const next = installed.map((plugin: any) => {
+      if (!plugin || plugin.isDevelopment === true || typeof plugin.name !== 'string') {
+        return plugin
+      }
+      const sourceType = sourceTypes.get(plugin.name)
+      if (!sourceType || plugin.sourceType === sourceType) return plugin
+      changed = true
+      return { ...plugin, sourceType }
+    })
+
+    if (changed) databaseAPI.dbPut('plugins', next)
   }
 
   private parseCommentPage(value: unknown): PluginMarketCommentPage {

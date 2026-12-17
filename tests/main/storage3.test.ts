@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -11,8 +11,14 @@ import { DefaultAccountImportService } from '../../src/main/core/storage/default
 
 const tempRoots: string[] = []
 
+/**
+ * Give each first-run/import test an unused data root inside its own temporary home.
+ * @returns Temporary home removed after the test.
+ */
 function makeTempRoot(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ztools-storage3-'))
+  // The suite-wide isolated profile already exists and must not count as a prior installation.
+  vi.stubEnv('ZTOOLS_DATA_ROOT', path.join(root, '.ztools'))
   tempRoots.push(root)
   return root
 }
@@ -22,10 +28,30 @@ function cleanup(root: string): void {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   for (const root of tempRoots.splice(0)) cleanup(root)
 })
 
 describe('ZTools 3.0 storage routing', () => {
+  it('notifies local document writes and deletes without adding sync changes', async () => {
+    const manager = new StorageManager({ homeDir: makeTempRoot(), mapSize: 128 * 1024 * 1024 })
+    const device = manager.getDeviceDb()
+    const ids: string[] = []
+    device.on('local-change', (change) => ids.push(change.docId))
+    try {
+      const doc = { _id: 'ZTOOLS/plugins', data: [] }
+      expect(manager.getRouter().put(doc).ok).toBe(true)
+      expect(manager.getRouter().remove(doc._id).ok).toBe(true)
+      // 通知在事务提交后到达，数据库版本与同步日志均已确定。
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(ids).toEqual([doc._id, doc._id])
+      expect(device.getChangesSince(0)).toEqual([])
+      expect(device.get(doc._id)).toBeNull()
+    } finally {
+      manager.close()
+    }
+  })
+
   it('routes device data to device db and account data to current account db', () => {
     const homeDir = makeTempRoot()
     const manager = new StorageManager({

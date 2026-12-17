@@ -330,9 +330,14 @@ export class PluginUIAPI {
     }
   }
 
+  /**
+   * 显式关闭插件时恢复宿主输入框，插件间切换不经过此入口。
+   * @returns 无返回值。
+   */
   private hidePlugin(): void {
     if (this.pluginManager) {
       this.pluginManager.hidePluginView()
+      windowManager.notifyBackToSearch()
     }
   }
 

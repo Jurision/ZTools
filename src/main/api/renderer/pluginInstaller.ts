@@ -315,7 +315,10 @@ export class PluginInstallerAPI {
       const { config: marketConfig, isZpx } = await this.readPluginJson(tempFilePath)
       console.log(`[Plugins] 市场插件格式: ${isZpx ? 'ZPX' : 'ZIP（兼容）'}`)
 
-      const result = await this.installFromPackageFile(tempFilePath, isZpx, marketConfig)
+      const result = await this.installFromPackageFile(tempFilePath, isZpx, marketConfig, {
+        // 市场返回的来源类型由服务端维护，优先于插件包内可被用户修改的字段。
+        sourceType: plugin?.sourceType === 'closed_source' ? 'closed_source' : 'open_source'
+      })
       this.emitMarketDownloadProgress(task, {
         pluginName,
         taskId,
@@ -388,13 +391,13 @@ export class PluginInstallerAPI {
 
     // 优先使用插件对象自带的下载地址，兼容第三方市场（如 badbear）直接提供的完整 URL；
     // 仅当插件未携带下载地址时，才回退到官方 server 端解析。
+    const marketApiBase = getPluginMarketApiBase()
     const providedDownloadUrl =
       typeof plugin?.downloadUrl === 'string' ? plugin.downloadUrl.trim() : ''
     if (providedDownloadUrl) {
-      return providedDownloadUrl
+      return this.resolveMarketDownloadURL(providedDownloadUrl, marketApiBase)
     }
 
-    const marketApiBase = getPluginMarketApiBase()
     const response = await requestPluginMarket(
       `${marketApiBase}/plugins/download?name=${encodeURIComponent(pluginName)}`,
       {},
@@ -403,13 +406,21 @@ export class PluginInstallerAPI {
     const data = typeof response.data === 'string' ? JSON.parse(response.data) : response.data
     // 新版优先安装 ZPX；回退 ZIP 仅用于服务端滚动升级和历史插件数据。
     if (typeof data?.zpxDownloadUrl === 'string' && data.zpxDownloadUrl.trim()) {
-      return data.zpxDownloadUrl.trim()
+      return this.resolveMarketDownloadURL(data.zpxDownloadUrl.trim(), marketApiBase)
     }
     if (typeof data?.downloadUrl === 'string' && data.downloadUrl.trim()) {
-      return data.downloadUrl.trim()
+      return this.resolveMarketDownloadURL(data.downloadUrl.trim(), marketApiBase)
     }
 
     return ''
+  }
+
+  private resolveMarketDownloadURL(value: string, marketApiBase: string): string {
+    try {
+      return new URL(value, marketApiBase).toString()
+    } catch {
+      return value
+    }
   }
 
   /**
@@ -743,6 +754,10 @@ export class PluginInstallerAPI {
       features: config.features,
       path: pluginPath,
       storageKind,
+      sourceType:
+        extra?.sourceType === 'closed_source' || config.sourceType === 'closed_source'
+          ? 'closed_source'
+          : 'open_source',
       isDevelopment: false,
       installedAt: new Date().toISOString(),
       ...extra
@@ -763,6 +778,92 @@ export class PluginInstallerAPI {
     plugins.push(pluginInfo)
     databaseAPI.dbPut('plugins', plugins)
     return pluginInfo
+  }
+
+  /**
+   * 采纳已存在于插件目录中的实体（目录或版本化 ASAR），登记进已安装注册表。
+   * 供同步类插件在实体落盘后补齐注册表记录；同名插件已注册时等价 no-op。
+   * @param entityPath 插件实体绝对路径（必须位于插件根目录内）
+   * @returns {success, adopted, plugin?, error?}；adopted 为 false 表示同名已注册
+   */
+  public async adoptExistingEntity(entityPath: string): Promise<any> {
+    try {
+      // 仅接受插件根目录内的直接子实体，且不接受安装暂存目录。
+      if (typeof entityPath !== 'string' || !path.isAbsolute(entityPath)) {
+        return { success: false, error: '无效的插件实体路径' }
+      }
+      const resolved = path.resolve(entityPath)
+      const pluginsRoot = path.resolve(PLUGIN_DIR)
+      if (!resolved.startsWith(`${pluginsRoot}${path.sep}`)) {
+        return { success: false, error: '插件实体必须位于插件根目录内' }
+      }
+      const relative = path.relative(pluginsRoot, resolved)
+      if (
+        relative.split(path.sep).length !== 1 ||
+        relative.startsWith('.') ||
+        relative.endsWith('.unpacked')
+      ) {
+        return { success: false, error: '仅支持采纳插件根目录下的实体目录或 ASAR 文件' }
+      }
+
+      // 识别实体形态：目录或 ASAR 文件（Electron 的 fs 补丁可直接读取 asar 内文件）。
+      const stats = await fs.stat(resolved)
+      const isAsarFile = stats.isFile() && resolved.toLowerCase().endsWith('.asar')
+      const isDirectory = stats.isDirectory()
+      if (!isAsarFile && !isDirectory) {
+        return { success: false, error: '插件实体必须是目录或 ASAR 文件' }
+      }
+
+      // 读取实体内 plugin.json 作为权威配置。
+      let rawConfig: string
+      try {
+        rawConfig = await fs.readFile(path.join(resolved, 'plugin.json'), 'utf-8')
+      } catch {
+        return { success: false, error: '无效的插件实体：缺少 plugin.json' }
+      }
+      let pluginConfig: any
+      try {
+        pluginConfig = JSON.parse(rawConfig)
+      } catch {
+        return { success: false, error: '无效的插件实体：plugin.json 格式错误' }
+      }
+      if (typeof pluginConfig?.name !== 'string' || !pluginConfig.name.trim()) {
+        return { success: false, error: '无效的插件实体：缺少 name 字段' }
+      }
+
+      // 同名已注册时等价 no-op，直接返回既有记录。
+      const existingPlugins = this.deps.readInstalledPlugins()
+      const existingIndex = existingPlugins.findIndex(
+        (p: any) => p?.name === pluginConfig.name || p?.path === resolved
+      )
+      if (existingIndex >= 0) {
+        return { success: true, adopted: false, plugin: existingPlugins[existingIndex] }
+      }
+
+      // 走与常规安装一致的校验（标题 / 功能码冲突等）。
+      const validation = this.deps.validatePluginConfig(pluginConfig, existingPlugins)
+      if (!validation.valid) {
+        return { success: false, error: validation.error || '插件配置校验未通过' }
+      }
+
+      const pluginInfo = this.buildPluginInfo(
+        pluginConfig,
+        resolved,
+        isAsarFile ? 'asar' : 'directory'
+      )
+      this.deps.writeInstalledPlugins([...existingPlugins, pluginInfo])
+      try {
+        this.logInstalledFeatures(pluginConfig)
+        this.deps.notifyPluginsChanged()
+      } catch (error) {
+        console.error('[Plugins] 采纳实体后通知插件列表更新失败:', error)
+      }
+      console.log('[Plugins] 已采纳现有插件实体:', { name: pluginConfig.name, path: resolved })
+      return { success: true, adopted: true, plugin: pluginInfo }
+    } catch (error: unknown) {
+      console.error('[Plugins] 采纳插件实体失败:', error)
+      return { success: false, error: error instanceof Error ? error.message : '采纳失败' }
+    }
   }
 
   /**

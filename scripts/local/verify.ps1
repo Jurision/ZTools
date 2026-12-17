@@ -9,7 +9,7 @@ try {
     if ($InstallDependencies) {
         & pnpm install --frozen-lockfile
         if ($LASTEXITCODE) { throw 'Root dependency installation failed' }
-        & pnpm --dir internal-plugins/setting install --frozen-lockfile
+        & pnpm --dir internal-plugins/setting install --ignore-workspace --frozen-lockfile
         if ($LASTEXITCODE) { throw 'Settings dependency installation failed' }
     }
     & pnpm typecheck
@@ -30,7 +30,7 @@ try {
     & pnpm exec electron-vite build
     if ($LASTEXITCODE) { throw 'Source build failed' }
     $env:ZTOOLS_BACKGROUND_TEST = '1'
-    & pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/background-runtime.spec.ts tests/e2e/runtime-lifecycle.spec.ts tests/e2e/local-background.spec.ts tests/e2e/super-panel-layout.spec.ts tests/e2e/super-panel-send-to.spec.ts tests/e2e/quick-search.spec.ts tests/e2e/quick-provider-settings.spec.ts tests/e2e/quick-calculation-paper.spec.ts tests/e2e/file-search.spec.ts tests/e2e/application-discovery.spec.ts tests/e2e/installed-inventory.spec.ts tests/e2e/windows-launch-compatibility.spec.ts
+    & pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/background-runtime.spec.ts tests/e2e/runtime-lifecycle.spec.ts tests/e2e/local-background.spec.ts tests/e2e/super-panel-layout.spec.ts tests/e2e/super-panel-send-to.spec.ts tests/e2e/quick-search.spec.ts tests/e2e/quick-provider-settings.spec.ts tests/e2e/quick-calculation-paper.spec.ts tests/e2e/file-search.spec.ts tests/e2e/application-discovery.spec.ts tests/e2e/installed-inventory.spec.ts tests/e2e/windows-launch-compatibility.spec.ts tests/e2e/home-lists.spec.ts tests/e2e/install-events.spec.ts tests/e2e/internal-api-permissions.spec.ts
     if ($LASTEXITCODE) { throw 'Background E2E failed' }
     & pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/avatar-ai-chat.spec.ts
     if ($LASTEXITCODE) { throw 'Avatar AI E2E failed' }

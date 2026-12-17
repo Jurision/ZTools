@@ -77,6 +77,7 @@ import SearchBox from './components/search/SearchBox.vue'
 import SearchResults from './components/search/SearchResults.vue'
 import FileSearchPage from './components/search/FileSearchPage.vue'
 import { parseFileSearchInput } from '@shared/fileSearch'
+import { normalizeHomePreferences } from '@shared/homeLists'
 import { useCommandDataStore } from './stores/commandDataStore'
 import { useWindowStore } from './stores/windowStore'
 import {
@@ -111,6 +112,7 @@ const searchResultsRef = ref<{
   resetCollapseState: () => void
 } | null>(null)
 let removeAutoCheckUpdateChangedListener: (() => void) | null = null
+let removeHomeListener: (() => void) | undefined
 let removeQuickSettingsListener: (() => void) | null = null
 let removeClipboardHistoryReturn: (() => void) | null = null
 let removeSearchSessionListener: (() => void) | null = null
@@ -341,7 +343,7 @@ function focusSearchAfterPluginExit(): void {
  * @returns 无返回值。
  */
 function handlePluginStepExit(): void {
-  if (searchQuery.value.trim()) {
+  if (searchQuery.value.length > 0) {
     // 主窗口插件模式：优先清空子输入框并通知插件
     searchQuery.value = ''
     window.ztools.notifySubInputChange('')
@@ -651,7 +653,7 @@ async function handleKeydown(event: KeyboardEvent): Promise<void> {
     currentView.value === ViewMode.Plugin &&
     windowStore.subInputVisible &&
     isSearchInputTarget &&
-    !searchQuery.value.trim()
+    searchQuery.value.length === 0
   ) {
     // SearchBox 可能已拦截 Backspace（如清理粘贴态），避免重复处理
     if (event.defaultPrevented) {
@@ -680,7 +682,7 @@ async function handleKeydown(event: KeyboardEvent): Promise<void> {
     }
 
     // 搜索页面 - 分步清除
-    if (searchQuery.value.trim()) {
+    if (searchQuery.value.length > 0) {
       // 第一步：清除输入框
       searchQuery.value = ''
     } else if (fileSearchMode.value) {
@@ -828,11 +830,11 @@ onMounted(async () => {
   })
 
   // 监听显示插件占位区域事件（插件启动前）
-  window.ztools.onShowPluginPlaceholder(() => {
+  window.ztools.onShowPluginPlaceholder((state) => {
     console.log('显示插件占位区域')
     currentView.value = ViewMode.Plugin
-    // 清空搜索框和所有粘贴内容
-    searchQuery.value = ''
+    // 聚焦已有插件时恢复输入，首次进入时使用启动快照。
+    searchQuery.value = state?.subInputValue ?? ''
     pastedImageData.value = null
     pastedFilesData.value = null
     pastedTextData.value = null
@@ -924,6 +926,16 @@ onMounted(async () => {
   })
 
   // 监听最近使用行数更新事件
+  // 安装历史属于设备库，变更不会自动触发普通的应用目录通知。
+  let homeRevision = 0
+  removeHomeListener = window.ztools.commands.onStateChanged(async (scope) => {
+    if (scope !== 'home') return
+    const revision = ++homeRevision
+    const preferences = await window.ztools.dbGet('settings-general')
+    if (revision !== homeRevision) return
+    windowStore.updateRecentRows(normalizeHomePreferences(preferences))
+    await commandDataStore.loadCommands()
+  })
   window.ztools.onUpdateRecentRows((rows) => {
     windowStore.updateRecentRows(rows)
   })
@@ -1274,6 +1286,7 @@ onUnmounted(() => {
   // 释放支持主动清理的 IPC 监听器，避免重复挂载后收到多次通知。
   removeAutoCheckUpdateChangedListener?.()
   removeAutoCheckUpdateChangedListener = null
+  removeHomeListener?.()
   removeQuickSettingsListener?.()
   removeClipboardHistoryReturn?.()
   removeSearchSessionListener?.()

@@ -225,6 +225,7 @@ vi.mock('../../src/main/utils/windowUtils', () => ({
 vi.mock('../../src/main/managers/pluginManager', () => ({
   default: {
     getCurrentPluginPath: vi.fn(() => null),
+    getCurrentPluginView: vi.fn(() => null),
     restoreCurrentPluginViewHeightOnWindowShow: vi.fn(),
     isPluginViewFocused: vi.fn(() => false),
     focusPluginView: vi.fn(),

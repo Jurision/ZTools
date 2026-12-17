@@ -1,5 +1,5 @@
 import { allowPluginSearch, isSearchCommandVisible, parseSearchScope } from '@shared/searchSources'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useCommandDataStore } from '../stores/commandDataStore'
 import { useWindowStore } from '../stores/windowStore'
 import { applicationResultKey, type ApplicationIdentity } from '@shared/applicationIdentity'
@@ -114,15 +114,84 @@ export function useSearchResults(props: {
     })
   }
 
+  // 保留同步首屏和立即回车，后台补充多音字、混合拼音和缩写。
+  const appIndex = computed(
+    () =>
+      new Map(
+        commandDataStore.commands
+          .filter((item) => item.subType === 'app')
+          .map((item) => [JSON.stringify([item.path, item.name]), item] as const)
+      )
+  )
+  const extra = shallowRef<import('../stores/commandDataStore').Command[]>([])
+  const client = typeof window !== 'undefined' ? window.ztools?.commands : undefined
+  if (client) {
+    const sessionId = crypto.randomUUID()
+    let version = 0
+    watch(
+      () =>
+        [
+          props.searchQuery,
+          props.pastedText,
+          props.pastedImage,
+          props.pastedFiles,
+          commandDataStore.commands,
+          windowStore.searchSources
+        ] as const,
+      async (_, __, cleanup) => {
+        extra.value = []
+        const scope = parseSearchScope(props.searchQuery)
+        if (
+          !scope.query ||
+          scope.explicit ||
+          props.pastedText ||
+          props.pastedImage ||
+          props.pastedFiles
+        )
+          return
+        const requestId = ++version
+        cleanup(() => client.cancel(sessionId, ++version))
+        try {
+          const result = await client.query({
+            sessionId,
+            requestId,
+            intent: 'applications',
+            context: {
+              searchQuery: scope.query,
+              pastedText: null,
+              pastedFiles: null,
+              pastedImage: null
+            }
+          })
+          if (requestId !== version || result.error || !result.bestSearchResults.length) return
+          // 只使用当前本机索引中的启动目标，保留别名、版本、隐藏和右键菜单信息。
+          extra.value = result.bestSearchResults.flatMap((item) => {
+            const local = appIndex.value.get(JSON.stringify([item.path, item.name]))
+            return local && !commandDataStore.isCommandDisabled(local) ? [local] : []
+          })
+        } catch {
+          // 后台线程重启或不可用时，同步索引仍能独立工作。
+        } finally {
+          client.releaseSearch(sessionId, requestId)
+        }
+      },
+      { immediate: true, flush: 'sync' }
+    )
+  }
+
   // 统一的搜索结果（只执行一次搜索）
   const unifiedSearchResult = computed(() => {
     if (!props.searchQuery.trim()) {
       return { bestMatches: [], regexMatches: [] }
     }
     const scope = parseSearchScope(props.searchQuery)
-    const results = search(scope.query)
+    const results = search(
+      scope.query,
+      undefined,
+      !allowPluginSearch(props.searchQuery, windowStore.searchSources)
+    )
     return {
-      bestMatches: results.bestMatches.filter((command) =>
+      bestMatches: [...results.bestMatches, ...extra.value].filter((command) =>
         isSearchCommandVisible(command, windowStore.searchSources, scope.explicit)
       ),
       regexMatches: allowPluginSearch(props.searchQuery, windowStore.searchSources)
