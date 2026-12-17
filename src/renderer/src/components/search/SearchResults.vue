@@ -239,6 +239,12 @@ const isSearchResultsExpanded = ref(false)
 const isBestMatchesExpanded = ref(false)
 const isRecommendationsExpanded = ref(false)
 
+watch([() => windowStore.homeRows.installDays, () => windowStore.homeRows.showAppUpdates], () => {
+  if (homeMode.value !== '最新安装') return
+  homeOffset.value = 0
+  homeSession.value++
+})
+
 // A newly mounted strip starts at the beginning. Never leave Enter on a hidden tile.
 watch(
   [

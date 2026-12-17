@@ -59,12 +59,18 @@ const commands: CommandServiceClient = {
     return () => ipcRenderer.removeListener('commands:search-update', handler)
   },
   /**
-   * 订阅主进程状态失效通知。
+   * 订阅主进程状态通知，区分仅更新主页与完整查询重载。
    * @param callback 刷新展示的回调
    * @returns 解除订阅函数
    */
   onStateChanged: (callback) => {
-    const handler = (): void => callback()
+    /**
+     * 将主页专用刷新范围透传给宿主，旧版无参数通知仍触发完整更新。
+     * @param _event Electron 消息。
+     * @param scope 仅更新主页时为 home。
+     * @returns 无返回值。
+     */
+    const handler = (_event: Electron.IpcRendererEvent, scope?: 'home'): void => callback(scope)
     ipcRenderer.on('commands:state-changed', handler)
     return () => ipcRenderer.removeListener('commands:state-changed', handler)
   }

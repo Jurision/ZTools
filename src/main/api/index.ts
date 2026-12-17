@@ -197,6 +197,8 @@ class APIManager {
             databaseAPI.dbGet(ENABLED_MAIN_PUSH_PLUGINS_KEY)
           )
         }),
+        // 安装事件仅用于主页，不向搜索线程和历史记录传递。
+        projectInstallations: (apps) => appsAPI.appsWithHistory(apps),
         read: (key) => databaseAPI.dbGet(key),
         write: (key, value) => {
           const result = databaseAPI.dbPut(key, value)

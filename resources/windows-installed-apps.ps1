@@ -1,4 +1,4 @@
-param([switch]$ShortcutMetadataOnly, [switch]$RegistrationSnapshotOnly)
+param([switch]$ShortcutMetadataOnly, [switch]$RegistrationSnapshotOnly, [switch]$RegistrationDetailsOnly)
 $ErrorActionPreference = 'Stop'
 # Node writes stdin as UTF-8; the Windows console OEM encoding can corrupt a mixed-path JSON list.
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -11,6 +11,7 @@ $items = [System.Collections.Generic.List[object]]::new()
 $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $shortcutMetadata = [System.Collections.Generic.List[object]]::new()
 $registrations = [System.Collections.Generic.List[object]]::new()
+$componentRoots = [System.Collections.Generic.List[string]]::new()
 $fileMetadata = @{}
 $registryRoots = @('HKCU:\Software\Microsoft\Windows\CurrentVersion', 'HKLM:\Software\Microsoft\Windows\CurrentVersion', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion')
 <#
@@ -19,6 +20,8 @@ Fingerprint installation registrations without touching application files or wak
 #>
 function Get-InstallationSnapshot {
   $rows = [System.Collections.Generic.List[string]]::new()
+  # Backfill installation metadata without invalidating the first paint of the application cache.
+  $rows.Add('install-events-v1')
   foreach ($root in $registryRoots) {
     foreach ($kind in @('App Paths', 'Uninstall')) {
       Get-ChildItem -LiteralPath "$root\$kind" -ErrorAction SilentlyContinue | ForEach-Object {
@@ -174,6 +177,22 @@ if ($ShortcutMetadataOnly) {
   ConvertTo-Json -InputObject @{candidates=@();complete=(-not $script:metadataTruncated);processed=$script:metadataProcessed;shortcuts=@($shortcutMetadata.ToArray())} -Depth 4 -Compress
   exit 0
 }
+$provisioned = @()
+$packageDates = @{}
+if ($RegistrationDetailsOnly) {
+  # This opt-in, local migration path never launches or scans user programs.
+  . (Join-Path $PSScriptRoot 'windows-provisioned-apps.ps1')
+  $provisioned = @( (Get-ProvisionedAppFamilies) | ForEach-Object { $_ } )
+  try {
+    Get-AppxPackage -PackageTypeFilter Main -ErrorAction Stop | ForEach-Object {
+      # A package directory time is only corroboration for a previously absent app.
+      if ($_.InstallLocation -and $_.InstallLocation.StartsWith($env:SystemDrive + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        $info = Get-Item -LiteralPath $_.InstallLocation -ErrorAction SilentlyContinue
+        if ($info) { $packageDates[$_.PackageFamilyName] = ([DateTimeOffset]$info.CreationTimeUtc).ToUnixTimeMilliseconds() }
+      }
+    }
+  } catch { $packageDates = @{} }
+}
 $registrationSnapshot = Get-InstallationSnapshot
 # Keep metadata work from consuming the installation scan budget (overall caller timeout: 40 s).
 $timer.Restart()
@@ -227,23 +246,35 @@ function Scan-Directory([string]$directory, [string]$label) {
     Get-ChildItem -LiteralPath $directory -File -Filter '*.exe' -ErrorAction SilentlyContinue | Select-Object -First 60 | ForEach-Object { Add-Candidate $_.FullName $label 'directory' }
   } catch { }
 }
-$programs = Join-Path $env:LOCALAPPDATA 'Programs'
-Get-ChildItem -LiteralPath $programs -Directory -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 160 | ForEach-Object {
-  Scan-Directory $_.FullName $_.Name
-  Get-ChildItem -LiteralPath $_.FullName -Directory -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 12 | ForEach-Object { Scan-Directory $_.FullName $_.Parent.Name }
+if (!$RegistrationDetailsOnly) {
+  $programs = Join-Path $env:LOCALAPPDATA 'Programs'
+  Get-ChildItem -LiteralPath $programs -Directory -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 160 | ForEach-Object {
+    Scan-Directory $_.FullName $_.Name
+    Get-ChildItem -LiteralPath $_.FullName -Directory -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Select-Object -First 12 | ForEach-Object { Scan-Directory $_.FullName $_.Parent.Name }
+  }
 }
 foreach ($root in $registryRoots) {
-  Get-ChildItem -LiteralPath "$root\App Paths" -ErrorAction SilentlyContinue | Select-Object -First 250 | ForEach-Object {
-    Add-Candidate $_.GetValue('') $_.PSChildName 'app-path'
+  if (!$RegistrationDetailsOnly) {
+    Get-ChildItem -LiteralPath "$root\App Paths" -ErrorAction SilentlyContinue | Select-Object -First 250 | ForEach-Object {
+      Add-Candidate $_.GetValue('') $_.PSChildName 'app-path'
+    }
   }
   Get-ChildItem -LiteralPath "$root\Uninstall" -ErrorAction SilentlyContinue | Select-Object -First 400 | ForEach-Object {
     $entry = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
-    if ($entry.DisplayName -and -not $entry.SystemComponent -and -not $entry.ParentKeyName) {
+    if ($entry.SystemComponent -or $entry.ParentKeyName) {
+      # Scope exclusion to the registered component directory, never a shared uninstaller.
+      if ($entry.InstallLocation) {
+        $component = Get-RegistrationRoot $entry
+        if ($component) { $componentRoots.Add($component) }
+      }
+    } elseif ($entry.DisplayName) {
       $installRoot = Get-RegistrationRoot $entry
       if ($installRoot) { $registrations.Add([pscustomobject]@{id=$_.Name;root=$installRoot;name=[string]$entry.DisplayName;publisher=[string]$entry.Publisher;version=[string]$entry.DisplayVersion;installDate=[string]$entry.InstallDate;icon=[string]$entry.DisplayIcon}) }
-      Add-Candidate $entry.DisplayIcon $entry.DisplayName 'registered'
-      Scan-Directory $entry.InstallLocation $entry.DisplayName
+      if (!$RegistrationDetailsOnly) {
+        Add-Candidate $entry.DisplayIcon $entry.DisplayName 'registered'
+        Scan-Directory $entry.InstallLocation $entry.DisplayName
+      }
     }
   }
 }
-ConvertTo-Json -InputObject @{ candidates=@($items.ToArray()); shortcuts=@($shortcutMetadata.ToArray()); registrations=@($registrations.ToArray()); registrationSnapshot=$registrationSnapshot; complete=(-not $script:truncated -and -not $script:metadataTruncated); error=$(if ($script:metadataTruncated) { 'Shortcut identity metadata budget exceeded' } elseif ($script:truncated) { 'Installed application discovery budget exceeded' } else { $null }) } -Depth 4 -Compress
+ConvertTo-Json -InputObject @{ candidates=@($items.ToArray()); shortcuts=@($shortcutMetadata.ToArray()); registrations=@($registrations.ToArray()); provisioned=$provisioned; packageDates=$packageDates; componentRoots=@($componentRoots.ToArray()); registrationSnapshot=$registrationSnapshot; complete=(-not $script:truncated -and -not $script:metadataTruncated); error=$(if ($script:metadataTruncated) { 'Shortcut identity metadata budget exceeded' } elseif ($script:truncated) { 'Installed application discovery budget exceeded' } else { $null }) } -Depth 4 -Compress

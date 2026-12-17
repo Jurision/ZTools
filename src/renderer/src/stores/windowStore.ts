@@ -1,4 +1,4 @@
-import { normalizeHomeRows, type HomeRows } from '@shared/homeLists'
+import { normalizeHomePreferences, type HomePreferences, type HomeRows } from '@shared/homeLists'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import defaultAvatar from '../assets/image/default.png'
@@ -103,7 +103,7 @@ export const useWindowStore = defineStore('window', () => {
   const autoClear = ref<AutoClearOption>('immediately')
   const showRecentInSearch = ref(true)
   const showMatchRecommendation = ref(true)
-  const homeRows = ref(normalizeHomeRows({}))
+  const homeRows = ref(normalizeHomePreferences({}))
   // 固定栏显示行数
   const pinnedRows = ref(2)
   // 搜索框模式
@@ -234,14 +234,15 @@ export const useWindowStore = defineStore('window', () => {
   }
 
   /**
-   * Apply live row settings while supporting older plugins that only update recents.
+   * Apply live installation filters and row settings while supporting older plugins that only update recents.
    * @param rows New row configuration or a legacy count.
    * @returns No return value.
    */
-  function updateRecentRows(rows: HomeRows | number): void {
-    homeRows.value = normalizeHomeRows(
-      typeof rows === 'number' ? { ...homeRows.value, recentRows: rows } : rows
-    )
+  function updateRecentRows(rows: HomePreferences | HomeRows | number): void {
+    homeRows.value = normalizeHomePreferences({
+      ...homeRows.value,
+      ...(typeof rows === 'number' ? { recentRows: rows } : rows)
+    })
   }
 
   function updatePinnedRows(rows: number): void {
@@ -693,7 +694,7 @@ export const useWindowStore = defineStore('window', () => {
         if (data.showMatchRecommendation !== undefined) {
           showMatchRecommendation.value = data.showMatchRecommendation
         }
-        homeRows.value = normalizeHomeRows(data)
+        homeRows.value = normalizeHomePreferences(data)
         if (data.pinnedRows) {
           pinnedRows.value = data.pinnedRows
         }

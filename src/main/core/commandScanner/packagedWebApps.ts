@@ -15,16 +15,17 @@ export interface WebAppIdentity {
   browserHost?: string
   browserProfile?: string
 }
+type PackageMetadata = WebAppIdentity | { appId: string; component: true }
 const execFileAsync = promisify(execFile)
 
 /**
- * Read only the manifests of already enumerated packages in a bounded hidden process.
+ * Read provisioning flags and only the manifests of already enumerated packages in a bounded hidden process.
  * @param entries Native package activation IDs and installation directories.
  * @returns Proven browser/profile/app identities; failures retain independent package entries.
  */
 export async function readPackagedWebAppIdentities(
   entries: PackageEntry[]
-): Promise<WebAppIdentity[]> {
+): Promise<PackageMetadata[]> {
   const input = entries.filter((entry) => entry.installLocation)
   if (!input.length) return []
   const script = app.isPackaged
@@ -58,8 +59,8 @@ export async function readPackagedWebAppIdentities(
       ? value.filter(
           (item) =>
             allowed.has(item.appId) &&
-            /^[a-f0-9]{64}$/.test(item.identity) &&
-            typeof item.store === 'boolean'
+            (item.component === true ||
+              (/^[a-f0-9]{64}$/.test(item.identity) && typeof item.store === 'boolean'))
         )
       : []
   } catch {
@@ -70,16 +71,23 @@ export async function readPackagedWebAppIdentities(
 /**
  * Merge proven aliases of one packaged PWA without merging browser channels or profiles.
  * @param entries Original package activation commands.
- * @param identities Manifest-derived identity digests with no raw launch parameters.
+ * @param identities Manifest-derived identity digests and provisioned package markers without raw launch parameters.
  * @returns Canonical commands with all original activations retained as launch variants.
  */
 export function mergePackagedWebApps<T extends ApplicationIdentity>(
   entries: T[],
-  identities: WebAppIdentity[]
+  identities: PackageMetadata[]
 ): T[] {
-  const metadata = new Map(identities.map((item) => [`uwp:${item.appId}`, item]))
-  if (!metadata.size) return entries
-  const decorated = entries.map((entry) => {
+  if (!identities.length) return entries
+  // A provisioned package may also carry a PWA identity. Keep both signals independent.
+  const metadata = new Map<string, WebAppIdentity>()
+  const provisioned = new Set<string>()
+  for (const item of identities) {
+    if ('component' in item) provisioned.add('uwp:' + item.appId)
+    else metadata.set('uwp:' + item.appId, item)
+  }
+  const decorated = entries.map((source) => {
+    const entry = provisioned.has(source.path) ? { ...source, installComponent: true } : source
     const detail = metadata.get(entry.path)
     return detail
       ? {

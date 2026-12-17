@@ -21,11 +21,13 @@ export interface CommandServiceFixture {
  * 创建无 Electron 副作用的真实业务服务夹具。
  * @param overrides 目录来源覆盖
  * @param documents 用户数据初始值
+ * @param projectInstallations 可选设备安装历史投影，使用隔离的测试数据
  * @returns 服务、输入与运行时观察器
  */
 export function commandServiceFixture(
   overrides: Partial<CommandCatalogInput> = {},
-  documents: Record<string, any> = {}
+  documents: Record<string, any> = {},
+  projectInstallations?: CommandServiceDependencies['projectInstallations']
 ): CommandServiceFixture {
   const input: CommandCatalogInput = {
     apps: [],
@@ -57,6 +59,7 @@ export function commandServiceFixture(
   }
   const service = new CommandService({
     sources,
+    projectInstallations,
     worker,
     read: (key) => structuredClone(storage.get(key)),
     write,

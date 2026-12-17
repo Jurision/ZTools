@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Worker } from 'node:worker_threads'
+import {
+  advanceInstallHistory,
+  applyInstallHistory
+} from '../../src/main/core/commandScanner/installHistory'
+import type { Command } from '../../src/shared/commandService'
 import { commandServiceFixture } from '../helpers/commandService'
 import { getCommandId } from '../../src/shared/commandShared'
 import { SearchWorkerClient } from '../../src/main/core/commands/workerClient'
@@ -605,9 +610,14 @@ describe('隔离线程预算与恢复', () => {
 
 it('ranks canonical installs using history including retired paths, without counting aliases twice', async () => {
   const apps = [
-    { name: '配置工具', path: '/tools', installedAtMs: 30, targetProductName: 'Example Suite' },
-    { name: 'Alpha', path: '/a', installedAtMs: 2, aliases: ['AA'] },
-    { name: 'Beta', path: '/b', installedAtMs: 1, previousLaunchPaths: ['/old'] }
+    {
+      name: '配置工具',
+      path: '/tools',
+      installedAtMs: Date.now(),
+      targetProductName: 'Example Suite'
+    },
+    { name: 'Alpha', path: '/a', installedAtMs: Date.now() - 1000, aliases: ['AA'] },
+    { name: 'Beta', path: '/b', installedAtMs: Date.now() - 2000, previousLaunchPaths: ['/old'] }
   ]
   const history = [
     { name: 'Old', path: '/old', type: 'direct', subType: 'app', useCount: 7 },
@@ -619,4 +629,91 @@ it('ranks canonical installs using history including retired paths, without coun
   expect((await service.getCatalog()).commands.some((c) => c.name === '配置工具')).toBe(true)
   expect(home.frequentApps?.map((a) => a.name)).toEqual(['Beta', 'Alpha'])
   expect(storage.get('command-history')).toEqual(history)
+})
+
+describe('安装视图和主线指令目录', () => {
+  it('只给最新安装匹配设备记录，切换筛选不重扫，更新记录和目录均可独立刷新', async () => {
+    const now = Date.now()
+    const day = 86400000
+    const old = { name: 'Editor', path: 'C:/Editor.exe', targetVersion: '1.0' }
+    const updated = { ...old, targetVersion: '2.0' }
+    const fresh = { name: 'Reader', path: 'C:/Reader.exe', aliases: ['Read'] }
+    const earlier = { name: 'Painter', path: 'C:/Paint.exe' }
+    const extra = { name: '配置工具', path: 'C:/Cfg.exe', targetProductName: 'Sample Suite' }
+    const component = { name: 'Framework', path: 'C:/Framework.exe', installComponent: true }
+    const initial = advanceInstallHistory(undefined, [old], { now: now - 60 * day })
+    const previous = advanceInstallHistory(initial, [old, earlier], { now: now - 45 * day })
+    const apps = [updated, earlier, fresh, extra, component]
+    let ledger = advanceInstallHistory(previous, apps, { now: now - day })
+    const project = vi.fn(async (rows: Command[]) => applyInstallHistory(rows, ledger))
+    const history = [{ ...old, type: 'direct', subType: 'app', useCount: 9, lastUsed: now }]
+    const { service, storage, sources, input } = commandServiceFixture(
+      { apps },
+      { 'command-history': history },
+      project
+    )
+    expect((await service.getHome()).installedApps?.map((item) => item.name)).toEqual(['Reader'])
+    storage.set('settings-general', { installDays: 90, showAppUpdates: true })
+    service.invalidateInstallations('filters')
+    const home = await service.getHome()
+    expect(home.installedApps?.map((item) => [item.name, item.installDisplay])).toEqual([
+      ['Reader', 'new'],
+      ['Painter', 'new'],
+      ['Editor', 'update']
+    ])
+    expect(home.installedApps?.at(-1)?.installActivity).toMatchObject({
+      from: '1.0',
+      version: '2.0'
+    })
+    expect(home.frequentApps?.[0]?.name).toBe('Editor')
+    expect(home.frequentApps?.[0]).not.toHaveProperty('installActivity')
+    expect(home.history[0]).not.toHaveProperty('installDisplay')
+    const results = await service.query('main', request(1, context('配置工具')))
+    expect(results.bestSearchResults[0]?.name).toBe('配置工具')
+    expect(results.bestSearchResults[0]).not.toHaveProperty('installActivity')
+    expect(storage.get('command-history')).toEqual(history)
+    expect(project).toHaveBeenCalledTimes(1)
+    expect(sources).toHaveBeenCalledTimes(1)
+
+    // Late journal writes must refresh dates even after cached commands have already been published.
+    ledger = advanceInstallHistory(
+      ledger,
+      [{ ...updated, targetVersion: '3.0' }, earlier, fresh, extra, component],
+      { now: now - 1000 }
+    )
+    service.invalidateInstallations('history')
+    expect((await service.getHome()).installedApps?.at(-1)?.installActivity).toMatchObject({
+      from: '2.0',
+      version: '3.0'
+    })
+    expect(project).toHaveBeenCalledTimes(2)
+    expect(sources).toHaveBeenCalledTimes(1)
+    input.apps = [earlier]
+    service.invalidate()
+    expect((await service.getHome()).installedApps?.map((item) => item.name)).toEqual(['Painter'])
+    expect(sources).toHaveBeenCalledTimes(2)
+  })
+
+  it('缓存的安装记录在本地午夜按自然日过期，切回不限时间仍能找到', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 5, 30, 23, 59))
+      const { service, storage } = commandServiceFixture({
+        apps: [
+          {
+            name: 'Drawing',
+            path: 'C:/Drawing.exe',
+            installedAtMs: new Date(2026, 5, 1, 9).getTime()
+          }
+        ]
+      })
+      expect((await service.getHome()).installedApps).toHaveLength(1)
+      vi.setSystemTime(new Date(2026, 6, 1, 0, 0))
+      expect((await service.getHome()).installedApps).toHaveLength(0)
+      storage.set('settings-general', { installDays: 0 })
+      expect((await service.getHome()).installedApps).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -27,11 +27,12 @@ vi.mock('../../src/main/core/lmdb/lmdbInstance', () => ({
 /**
  * 初始化使用内存设置和存储通知的运行时，不创建真实 Worker 或读写用户数据。
  * @param settings 初始化时的常规设置
- * @returns 可变设置文档和目录失效观察器
+ * @returns 可变设置文档、目录与安装视图失效观察器
  */
 async function runtimeFixture(settings?: Record<string, unknown>): Promise<{
   documents: Map<string, Record<string, unknown>>
   invalidate: ReturnType<typeof vi.spyOn>
+  installations: ReturnType<typeof vi.spyOn>
 }> {
   const documents = new Map<string, Record<string, unknown>>()
   if (settings) documents.set('settings-general', settings)
@@ -62,7 +63,11 @@ async function runtimeFixture(settings?: Record<string, unknown>): Promise<{
       send: vi.fn()
     } as unknown as WebContents
   )
-  return { documents, invalidate: vi.spyOn(service, 'invalidate') }
+  return {
+    documents,
+    invalidate: vi.spyOn(service, 'invalidate'),
+    installations: vi.spyOn(service, 'invalidateInstallations')
+  }
 }
 
 describe('指令运行时目录失效范围', () => {
@@ -80,6 +85,26 @@ describe('指令运行时目录失效范围', () => {
     events.device.get('local-change')!({ docId: 'ZTOOLS/settings-general' })
     documents.set('settings-general', { theme: 'light', localAppSearch: true })
     events.account.get('change')!({ docId: 'ZTOOLS/settings-general' })
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('安装筛选不影响搜索索引，设备记录更新只清除安装快照', async () => {
+    const { documents, invalidate, installations } = await runtimeFixture()
+    documents.set('settings-general', { installDays: 30, showAppUpdates: false })
+    events.device.get('local-change')!({ docId: 'ZTOOLS/settings-general' })
+    expect(invalidate).not.toHaveBeenCalled()
+    for (const settings of [
+      { installDays: 7 },
+      { installDays: 7, showAppUpdates: true },
+      { installDays: 0 }
+    ]) {
+      documents.set('settings-general', settings)
+      events.device.get('local-change')!({ docId: 'ZTOOLS/settings-general' })
+      expect(installations).toHaveBeenLastCalledWith('filters')
+    }
+    expect(installations).toHaveBeenCalledTimes(3)
+    events.device.get('local-change')!({ docId: 'ZTOOLS/application-install-history-v1' })
+    expect(installations).toHaveBeenLastCalledWith('history')
     expect(invalidate).not.toHaveBeenCalled()
   })
 

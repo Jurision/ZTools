@@ -27,12 +27,14 @@ import { normalizeSearchText } from './searchNormalization'
 export interface CommandServiceDependencies {
   worker: Pick<SearchWorkerClient, 'publish' | 'query' | 'validateCommand'>
   sources: () => Promise<CommandCatalogInput>
+  /** Only the installation list needs the device journal. */
+  projectInstallations?: (apps: Command[]) => Promise<Command[]>
   read: (key: string) => any
   write: (key: string, value: any) => void
   launch: (options: any) => Promise<any>
   queryMainPush: (path: string, code: string, data: any) => Promise<any[]>
   selectMainPush: (path: string, code: string, data: any) => Promise<boolean>
-  stateChanged: () => void
+  stateChanged: (scope?: 'home') => void
 }
 
 interface SearchSession {
@@ -49,6 +51,7 @@ interface SearchSession {
 export class CommandService {
   private catalog: CommandCatalog = { commands: [], rules: [], canonical: [], plugins: [] }
   private catalogGeneration = 0
+  private installationView?: Promise<Command[]>
   private dirty = true
   private building: Promise<void> | undefined
   private userState: CommandUserState | undefined
@@ -71,6 +74,7 @@ export class CommandService {
   invalidate(catalogChanged = true): void {
     this.userState = undefined
     if (catalogChanged) {
+      this.installationView = undefined
       this.dirty = true
       this.catalogGeneration++
       for (const session of this.sessions.values()) {
@@ -80,6 +84,16 @@ export class CommandService {
       }
     }
     this.dependencies.stateChanged()
+  }
+
+  /**
+   * 仅刷新安装视图，保留搜索的请求编号、选中项和列表展开状态。
+   * @param source 筛选变更可直接重用已匹配的记录，设备历史变化才需要重新匹配。
+   * @returns 无返回值。
+   */
+  invalidateInstallations(source: 'filters' | 'history'): void {
+    if (source === 'history') this.installationView = undefined
+    this.dependencies.stateChanged('home')
   }
 
   /**
@@ -544,7 +558,7 @@ export class CommandService {
   }
 
   /**
-   * 返回经过目录校验的历史、固定与推荐置顶快照。
+   * 返回经过目录校验的历史、固定与推荐置顶快照，仅对最新安装应用时间与更新筛选。
    * @returns 主页状态
    */
   async getHome(): Promise<CommandHomeState> {
@@ -557,13 +571,18 @@ export class CommandService {
         (item) => item.subType === 'app' && item.name === item.originalName
       )
     )
+    // 同一个目录只匹配一次设备记录。单独筛选副本，保留常用、搜索和固定的原始入口。
+    this.installationView ??=
+      this.dependencies.projectInstallations?.(apps) ?? Promise.resolve(apps)
+    const installationApps = await this.installationView
+    const filters = this.dependencies.read('settings-general') || {}
     const panel = state.superPanelPinned.flatMap((item) => {
       if (!item.isFolder) return this.reconcile([item])
       const items = this.reconcile(item.items || [])
       return items.length > 1 ? [{ ...item, items }] : items
     })
     return structuredClone({
-      installedApps: recentlyInstalledApps(apps),
+      installedApps: recentlyInstalledApps(installationApps, filters),
       frequentApps: frequentlyUsedApps(apps, state.history as unknown as AppUsage[]),
       history: this.reconcile(state.history),
       pinned: this.reconcile(state.pinned),

@@ -389,7 +389,10 @@ export async function reconcileInstalledLaunchers(
           normalizeApplicationPath(d.targetPath) === normalizeApplicationPath(engine)
         )
       })
+      // A pre-existing package directory can disprove a fresh install after provider recovery.
+      const packageInfo = await fs.stat(path.dirname(iconPath)).catch(() => undefined)
       const command: Command = {
+        ...(packageInfo?.isDirectory() ? { installEvidenceMs: packageInfo.birthtimeMs } : {}),
         name: row.name.trim(),
         path: destination,
         targetPath: engine,

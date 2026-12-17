@@ -15,7 +15,11 @@
         <div
           :ref="(el) => setItemRef(el, index)"
           class="app-item"
-          :class="{ selected: index === selectedIndex }"
+          :class="{
+            selected: index === selectedIndex,
+            'updated-app': app.installDisplay === 'update'
+          }"
+          :aria-label="app.name"
           :title="getTitleText(app)"
           @click="$emit('select', app)"
           @contextmenu.prevent="$emit('contextmenu', app)"
@@ -58,7 +62,11 @@
         :key="`${app.path}-${app.featureCode || ''}-${app.name}`"
         :ref="(el) => setItemRef(el, index)"
         class="app-item"
-        :class="{ selected: index === selectedIndex }"
+        :class="{
+          selected: index === selectedIndex,
+          'updated-app': app.installDisplay === 'update'
+        }"
+        :aria-label="app.name"
         draggable="false"
         :title="getTitleText(app)"
         @click="$emit('select', app)"
@@ -103,6 +111,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type ComponentPublicInstance } from 'vue'
 import Draggable from 'vuedraggable'
+import { applicationTooltip } from '@shared/applicationPresentation'
 import type { Command } from '../../stores/commandDataStore'
 import { highlightMatch } from '../../utils/highlight'
 import AdaptiveIcon from '../common/AdaptiveIcon.vue'
@@ -207,7 +216,11 @@ function getHighlightedName(app: Command): string {
   return highlightMatch(app.name, props.searchQuery, app.highlightRanges)
 }
 
-// 获取 title 文本（悬浮提示）
+/**
+ * Describe plugin actions or expose version and installation details on hover.
+ * @param app Command displayed by this tile.
+ * @returns The native tooltip.
+ */
 function getTitleText(app: Command): string {
   // 插件类型：显示功能说明和插件标题
   if (app.type === 'plugin' && app.pluginExplain) {
@@ -215,8 +228,7 @@ function getTitleText(app: Command): string {
     return title ? `${app.pluginExplain}\n插件应用【${title}】` : app.pluginExplain
   }
 
-  // 其他类型：显示名称
-  return app.name
+  return applicationTooltip(app)
 }
 
 // 记录图标加载失败的应用
@@ -390,6 +402,16 @@ defineExpose({
 }
 
 /* 高亮样式 */
+.updated-app .app-name {
+  color: #aa5800;
+}
+
+@media (prefers-color-scheme: dark) {
+  .updated-app .app-name {
+    color: #ffbd59;
+  }
+}
+
 .app-name :deep(mark.highlight) {
   background-color: transparent; /* 不使用背景色 */
   color: var(--highlight-color); /* 橙色文字 */

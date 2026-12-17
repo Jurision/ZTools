@@ -22,6 +22,8 @@ function Read-PwaArguments([string]$value) {
     return $result
 }
 
+. (Join-Path $PSScriptRoot 'windows-provisioned-apps.ps1')
+$provisioned = Get-ProvisionedAppFamilies
 $entries = @(ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))
 $output = [Collections.Generic.List[object]]::new()
 $sha = [Security.Cryptography.SHA256]::Create()
@@ -29,6 +31,9 @@ try {
     foreach ($entry in ($entries | Select-Object -First 1500)) {
         try {
             if (!$entry.appId -or !$entry.installLocation -or $entry.installLocation -notmatch '^[a-zA-Z]:[\\/]') { continue }
+            if ($provisioned.Contains(([string]$entry.appId).Split('!')[0])) {
+                $output.Add(@{ appId=[string]$entry.appId; component=$true })
+            }
             $manifest = Join-Path $entry.installLocation 'AppxManifest.xml'
             if (!(Test-Path -LiteralPath $manifest) -or (Get-Item -LiteralPath $manifest).Length -gt 524288) { continue }
             # Never resolve DTDs/external entities or read browser profile contents.

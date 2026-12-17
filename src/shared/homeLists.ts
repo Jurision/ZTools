@@ -22,3 +22,25 @@ export function normalizeHomeRows(settings: Partial<HomeRows> | number): HomeRow
     frequentRows: valid(data.frequentRows)
   }
 }
+
+export interface HomePreferences extends HomeRows {
+  installDays: 7 | 30 | 90 | 0
+  showAppUpdates: boolean
+}
+
+/**
+ * Read installation filters independently of the three existing layout preferences.
+ * @param settings Saved preferences or an older settings event.
+ * @returns Only an explicit opt-in exposes updates. Zero means no age limit.
+ */
+export function normalizeHomePreferences(
+  settings: Partial<HomePreferences> | number
+): HomePreferences {
+  const data = typeof settings === 'number' ? {} : settings
+  const days = data.installDays
+  return {
+    ...normalizeHomeRows(settings),
+    installDays: days === 7 || days === 90 || days === 0 ? days : 30,
+    showAppUpdates: data.showAppUpdates === true
+  }
+}

@@ -11,7 +11,12 @@
       v-for="(app, index) in visibleApps"
       :key="app.name + '|' + app.path + (app.featureCode || '')"
       class="list-item"
-      :class="{ selected: index + startIndex === selectedIndex }"
+      :class="{
+        selected: index + startIndex === selectedIndex,
+        'updated-app': app.installDisplay === 'update'
+      }"
+      :aria-label="app.name"
+      :title="applicationTooltip(app)"
       @click="$emit('select', app)"
       @contextmenu.prevent="$emit('contextmenu', app)"
     >
@@ -38,6 +43,7 @@
 </template>
 
 <script setup lang="ts">
+import { applicationTooltip } from '@shared/applicationPresentation'
 import { computed } from 'vue'
 import type { Command } from '../../stores/commandDataStore'
 import { highlightMatch } from '../../utils/highlight'
@@ -188,6 +194,16 @@ function getSubtitle(app: Command): string {
 }
 
 /* 高亮样式 */
+.updated-app .item-title {
+  color: #aa5800;
+}
+
+@media (prefers-color-scheme: dark) {
+  .updated-app .item-title {
+    color: #ffbd59;
+  }
+}
+
 .item-title :deep(mark.highlight) {
   background-color: transparent;
   color: var(--highlight-color);

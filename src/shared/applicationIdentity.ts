@@ -1,3 +1,14 @@
+/** Summary for a live application only. No retired paths or other apps' history cross IPC here. */
+export interface InstallActivity {
+  installed?: number
+  detected?: number
+  estimated?: number
+  reinstalled?: boolean
+  updated?: number
+  from?: string
+  version?: string
+}
+
 export interface ApplicationIdentity {
   name: string
   path: string
@@ -7,6 +18,16 @@ export interface ApplicationIdentity {
   applicationId?: string
   installationIdentity?: string
   installedAtMs?: number
+  /** Installation metadata is independent of command deduplication and launch routes. */
+  installActivity?: InstallActivity
+  installOwner?: string
+  installOwnerName?: string
+  installVersion?: string
+  installComponent?: boolean
+  /** A directory creation timestamp is only corroboration within an observed addition window. */
+  installEvidenceMs?: number
+  /** Only set on the copy displayed in the installation section. */
+  installDisplay?: 'new' | 'update'
   /** An update was observed, but its original installation date is unavailable. */
   unknownOriginalDate?: boolean
   webApplicationIdentity?: string

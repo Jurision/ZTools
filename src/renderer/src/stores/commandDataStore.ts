@@ -161,17 +161,44 @@ export const useCommandDataStore = defineStore('commandData', () => {
   }
 
   /**
-   * 初始化主页快照与跨窗口失效通知。
+   * 在本地日期变化时更新主页，避免跨午夜后仍显示超过时间范围的应用。
+   * @returns 无返回值
+   */
+  function scheduleHomeRollover(): void {
+    let timer: ReturnType<typeof setTimeout>
+    /**
+     * 每天按本地午夜重新计算延时，兼容夏令时和设备休眠。
+     * @returns 无返回值
+     */
+    function schedule(): void {
+      const now = new Date()
+      const midnight = new Date(now).setHours(24, 0, 0, 0)
+      timer = setTimeout(
+        () => {
+          schedule()
+          void reloadUserData().catch((error) => console.error('[Commands] 跨日刷新失败:', error))
+        },
+        Math.max(1, midnight - now.getTime())
+      )
+    }
+    schedule()
+    listeners.push(() => clearTimeout(timer))
+  }
+
+  /**
+   * 初始化主页快照、跨日刷新与跨窗口失效通知。
    * @returns 初始化完成的 Promise
    */
   async function initializeData(): Promise<void> {
     if (isInitialized.value) return
     isInitialized.value = true
     loading.value = true
+    scheduleHomeRollover()
     listeners.push(window.ztools.commands.onSearchUpdate(applyUpdate))
     listeners.push(
-      window.ztools.commands.onStateChanged(() => {
-        stateVersion.value++
+      window.ztools.commands.onStateChanged((scope) => {
+        // 主页筛选和安装记录不会改变搜索结果。重复查询会把已展开列表收回第一行。
+        if (scope !== 'home') stateVersion.value++
         void reloadUserData().catch((error) => console.error('[Commands] 状态刷新失败:', error))
       })
     )

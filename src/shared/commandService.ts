@@ -1,3 +1,4 @@
+import type { ApplicationIdentity } from './applicationIdentity'
 import type { CommandAliasStore } from './commandShared'
 import type { FilesCmdLike, OverCmdLike, RegexCmdLike, WindowCmdLike } from './commandContextShared'
 import type { PluginLaunchSource } from './pluginLaunch'
@@ -12,10 +13,7 @@ export type MatchCmd =
   | WindowCmdLike
   | { type: 'img'; label?: string }
 
-export interface Command {
-  installedAtMs?: number
-  name: string
-  path: string
+export interface Command extends ApplicationIdentity {
   type: CommandType
   subType?: CommandSubType
   icon?: string
@@ -29,7 +27,6 @@ export interface Command {
   pinyin?: string
   pinyinAbbr?: string
   acronym?: string
-  aliases?: string[]
   highlightRanges?: Array<[number, number]>
   settingUri?: string
   category?: string
@@ -253,7 +250,7 @@ export interface CommandServiceClient {
   getCatalog(): Promise<Command[]>
   recommendation(operation: RecommendationOperation): Promise<CommandHomeState>
   onSearchUpdate(callback: (update: CommandSearchUpdate) => void): () => void
-  onStateChanged(callback: () => void): () => void
+  onStateChanged(callback: (scope?: 'home') => void): () => void
 }
 
 /**

@@ -1,3 +1,5 @@
+import { normalizeHomePreferences } from '@shared/homeLists'
+import { INSTALL_HISTORY_KEY } from '../commandScanner/installHistory'
 import { finishSearchVoice } from '../searchVoice'
 import { app, ipcMain, type WebContents } from 'electron'
 import createSearchWorker from './searchWorker?nodeWorker'
@@ -60,9 +62,14 @@ export function initializeCommandService(
   service = new CommandService({
     ...dependencies,
     worker,
-    stateChanged: () => {
+    /**
+     * 通知宿主按需刷新主页或整个查询。
+     * @param scope 仅更新主页时使用 home。
+     * @returns 无返回值。
+     */
+    stateChanged: (scope) => {
       for (const contents of hosts.values())
-        if (!contents.isDestroyed()) contents.send('commands:state-changed')
+        if (!contents.isDestroyed()) contents.send('commands:state-changed', scope)
     }
   })
   registerCommandHost(mainContents)
@@ -124,6 +131,7 @@ export function initializeCommandService(
   ])
   // 目录只依赖本地应用开关；主题、窗口和其它常规设置不影响搜索索引。
   let localAppSearchEnabled = dependencies.read('settings-general')?.localAppSearch !== false
+  let filters = normalizeHomePreferences(dependencies.read('settings-general') || {})
   /**
    * 按实际目录依赖或用户状态变化刷新搜索，忽略无关配置写入。
    * @param change 已提交的存储文档变更
@@ -133,11 +141,21 @@ export function initializeCommandService(
     const id = change.docId || ''
     const key = id.replace(/^ZTOOLS\//, '')
     if (key === 'settings-general') {
-      const enabled = dependencies.read(key)?.localAppSearch !== false
+      const settings = dependencies.read(key) || {}
+      const enabled = settings.localAppSearch !== false
+      const next = normalizeHomePreferences(settings)
+      const filtersChanged =
+        filters.installDays !== next.installDays || filters.showAppUpdates !== next.showAppUpdates
+      filters = next
+      // 变更时间范围或更新开关只刷新主页，不重新扫描应用或打断当前查询。
       if (enabled !== localAppSearchEnabled) {
         localAppSearchEnabled = enabled
         service!.invalidate()
-      }
+      } else if (filtersChanged) service!.invalidateInstallations('filters')
+      return
+    }
+    if (key === INSTALL_HISTORY_KEY) {
+      service!.invalidateInstallations('history')
       return
     }
     if (catalogKeys.has(key) || (id.startsWith('PLUGIN/') && id.endsWith('/dynamic-features')))
@@ -149,7 +167,9 @@ export function initializeCommandService(
   lmdbInstance.on('change', changed)
   storageManager.on('account-switched', () => {
     // 账号切换重建来源，同时以新账号的有效配置作为后续变更比较基线。
-    localAppSearchEnabled = dependencies.read('settings-general')?.localAppSearch !== false
+    const settings = dependencies.read('settings-general') || {}
+    localAppSearchEnabled = settings.localAppSearch !== false
+    filters = normalizeHomePreferences(settings)
     service!.invalidate()
   })
   app.once('before-quit', () => worker.dispose())

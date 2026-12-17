@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { normalizeHomeRows } from '@shared/homeLists'
+import { normalizeHomePreferences } from '@shared/homeLists'
 import { useRouter } from 'vue-router'
 import {
   DEFAULT_AVATAR,
@@ -78,6 +78,13 @@ const recentRowsOptions = [
   { label: '2行', value: 2 },
   { label: '3行', value: 3 },
   { label: '4行', value: 4 }
+]
+
+const installDayOptions = [
+  { label: '最近 7 天', value: 7 },
+  { label: '最近 30 天', value: 30 },
+  { label: '最近 90 天', value: 90 },
+  { label: '不限时间', value: 0 }
 ]
 
 const pinnedRowsOptions = [
@@ -184,7 +191,7 @@ const windowPositionStrategy = ref<WindowPositionStrategy>('remember')
 const showRecentInSearch = ref(true)
 const showMatchRecommendation = ref(true)
 const localAppSearch = ref(true)
-const homeRows = ref(normalizeHomeRows({}))
+const homeRows = ref(normalizeHomePreferences({}))
 const homeRowLabels = {
   recentRows: '最近使用',
   installedRows: '最新安装',
@@ -669,7 +676,7 @@ async function handleLocalAppSearchChange(): Promise<void> {
 }
 
 /**
- * Save all three limits together and refresh the active launcher view.
+ * Save home filters and all three limits together and refresh the active launcher view.
  * @returns Completes after notifying the main window.
  */
 async function handleRecentRowsChange(): Promise<void> {
@@ -1316,7 +1323,7 @@ async function loadSettings(): Promise<void> {
       showRecentInSearch.value = data.showRecentInSearch ?? true
       showMatchRecommendation.value = data.showMatchRecommendation ?? true
       localAppSearch.value = data.localAppSearch ?? true
-      homeRows.value = normalizeHomeRows(data)
+      homeRows.value = normalizeHomePreferences(data)
       pinnedRows.value = data.pinnedRows ?? 2
       theme.value = data.theme ?? 'system'
       primaryColor.value = data.primaryColor ?? 'green'
@@ -1943,7 +1950,7 @@ onUnmounted(() => {
           <div class="setting-label">
             <span>{{ label }}显示行数</span>
             <span v-if="key === 'installedRows'" class="setting-desc"
-              >优先使用系统安装日期，缺少日期的新应用按首次发现时间排序</span
+              >只列独立应用，自动过滤系统组件和附属工具</span
             >
             <span v-else-if="key === 'frequentRows'" class="setting-desc"
               >按从 ZTools 打开应用的次数排序</span
@@ -1956,6 +1963,35 @@ onUnmounted(() => {
               :options="recentRowsOptions"
               @change="handleRecentRowsChange"
             />
+          </div>
+        </div>
+        <div class="setting-item" data-setting="install-days">
+          <div class="setting-label">
+            <span>最新安装的时间范围</span>
+            <span class="setting-desc">只显示所选时间内的记录</span>
+          </div>
+          <div class="setting-control">
+            <Dropdown
+              v-model="homeRows.installDays"
+              :options="installDayOptions"
+              @change="handleRecentRowsChange"
+            />
+          </div>
+        </div>
+        <div class="setting-item" data-setting="show-app-updates">
+          <div class="setting-label">
+            <span>同时显示最近更新的应用</span>
+            <span class="setting-desc">更新排在新安装之后，名称标为橙黄色。悬停可查看版本变化</span>
+          </div>
+          <div class="setting-control">
+            <label class="toggle">
+              <input
+                v-model="homeRows.showAppUpdates"
+                type="checkbox"
+                @change="handleRecentRowsChange"
+              />
+              <span class="toggle-slider"></span>
+            </label>
           </div>
         </div>
       </template>

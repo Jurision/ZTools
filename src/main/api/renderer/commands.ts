@@ -2,7 +2,15 @@ import {
   readPackagedWebAppIdentities,
   mergePackagedWebApps
 } from '../../core/commandScanner/packagedWebApps'
-import { ipcMain, shell } from 'electron'
+import { app, ipcMain, shell } from 'electron'
+import { getZToolsRoot } from '../../core/appData/appDataPaths'
+import {
+  advanceInstallHistory,
+  applyInstallHistory,
+  INSTALL_HISTORY_KEY,
+  isInstallHistory,
+  type InstallHistory
+} from '../../core/commandScanner/installHistory'
 import { foldReleaseCopies } from '../../core/commandScanner/releaseCopies'
 import { withInstallTimes } from '../../core/commandScanner/appInstallTime'
 import { execFile } from 'child_process'
@@ -26,6 +34,20 @@ import { executeSystemCommand } from './systemCommands'
 import { findCommandIndex, filterOutCommand, hasCommand } from './commandMatchers'
 import { shouldKeepMainWindowHiddenForLaunch, type PluginLaunchSource } from '@shared/pluginLaunch'
 import type { CommandCatalog } from '../../../shared/commandService'
+
+/**
+ * 限制后台端到端测试使用的应用目录与窗口，避免访问真实安装记录或抢焦点。
+ * @returns 仅当未打包的测试进程同时指定两个隔离目录时返回 true。
+ */
+function isIsolatedBackgroundTest(): boolean {
+  return (
+    process.env.ZTOOLS_E2E === '1' &&
+    process.env.ZTOOLS_BACKGROUND_TEST === '1' &&
+    !!process.env.ZTOOLS_DATA_ROOT &&
+    !!process.env.ZTOOLS_LEGACY_USER_DATA_PATH &&
+    !app.isPackaged
+  )
+}
 
 /**
  * 上次匹配状态接口
@@ -79,6 +101,8 @@ export class AppsAPI {
   private isLocalAppSearchEnabled = true
   private afterFirstAppsReadyCallback: (() => void) | null = null
   private hasNotifiedFirstAppsReady = false
+  private seed?: Promise<InstallHistory | undefined>
+  private pendingSeed?: { file: string; source: string }
   private refreshQueue: Promise<unknown> = Promise.resolve()
 
   /**
@@ -174,6 +198,102 @@ export class AppsAPI {
   }
 
   /**
+   * Load only the device ledger. A local release may provide a one-time anonymized snapshot
+   * replay after a profile backup. The app never enumerates backups or opens another profile.
+   * @returns Verified history or undefined for a new profile.
+   */
+  private async readInstallHistory(): Promise<InstallHistory | undefined> {
+    const data = databaseAPI.dbGet(INSTALL_HISTORY_KEY)
+    if (isInstallHistory(data)) return data
+    if (!this.seed) {
+      this.seed = (async () => {
+        if (
+          (process.env.VITEST ||
+            process.env.ZTOOLS_E2E === '1' ||
+            process.env.ZTOOLS_BACKGROUND_TEST === '1') &&
+          !process.env.ZTOOLS_DATA_ROOT
+        )
+          return
+        const file = path.join(getZToolsRoot(), 'install-history-seed-v1.json')
+        try {
+          const stat = await fs.lstat(file)
+          if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return
+          const source = await fs.readFile(file, 'utf8')
+          const seed = JSON.parse(source)
+          if (isInstallHistory(seed) && seed.records.length) {
+            this.pendingSeed = { file, source }
+            return seed
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+            console.warn('[Commands] 安装历史迁移文件不可用')
+        }
+        return undefined
+      })()
+    }
+    return this.seed
+  }
+
+  /**
+   * Record only completed inventories, in the same writer queue as the launch cache.
+   * @param apps Authoritative source data before discovery-time fallback.
+   * @param prior Previously known commands for pre-journal upgrades.
+   * @param scope Sources that can authoritatively report removals.
+   * @param packages Current package names with version details.
+   * @returns Resolves when the independent local journal has been saved.
+   */
+  private async recordInstallHistory(
+    apps: Command[],
+    prior: Command[],
+    scope: 'all' | 'native' | 'store',
+    packages?: string[]
+  ): Promise<void> {
+    if (process.platform !== 'win32') return
+    try {
+      const now = Date.now()
+      let previous = await this.readInstallHistory()
+      // A pre-existing cache is evidence of presence only, not a batch of fresh installs.
+      if (!previous && prior.length) {
+        previous = advanceInstallHistory(undefined, prior, { now })
+      }
+      const next = advanceInstallHistory(previous, apps, { now, scope, packages })
+      databaseAPI.dbPut(INSTALL_HISTORY_KEY, next)
+      if (this.pendingSeed) {
+        const { file, source } = this.pendingSeed
+        // Keep a failed or concurrently replaced import intact for a later retry.
+        if (JSON.stringify(databaseAPI.dbGet(INSTALL_HISTORY_KEY)) === JSON.stringify(next)) {
+          this.seed = undefined
+          this.pendingSeed = undefined
+          try {
+            if ((await fs.lstat(file)).isFile() && (await fs.readFile(file, 'utf8')) === source) {
+              await fs.unlink(file)
+            }
+          } catch {
+            /* A redundant seed never takes precedence over an existing ledger. */
+          }
+        }
+      }
+    } catch {
+      // A ledger failure must not block launching or invalidate an otherwise healthy app cache.
+      console.warn('[Commands] 本轮未能保存安装历史')
+    }
+  }
+
+  /**
+   * Keep original cache fields for usage continuity but supply only confirmed events to the grid.
+   * @param apps Canonical, enabled entries, before filtering the installation list.
+   * @returns Launch commands, including unknown dates when history is unavailable.
+   */
+  public async appsWithHistory<T extends Command>(apps: T[]): Promise<T[]> {
+    if (process.platform !== 'win32' || !apps.length) return apps
+    try {
+      return applyInstallHistory(apps, await this.readInstallHistory())
+    } catch {
+      return apps.map((app) => ({ ...app, installActivity: {} }))
+    }
+  }
+
+  /**
    * 注册应用列表和启动请求。
    * @returns 无返回值。
    */
@@ -249,7 +369,7 @@ export class AppsAPI {
 
   /**
    * 获取系统应用列表，并处理图标缓存
-   * 优先从数据库缓存读取，没有缓存时才扫描
+   * 优先读取有效应用缓存，后台隔离测试仅使用临时数据中的应用
    *
    * @returns 系统应用列表；有效缓存存在时直接返回缓存。
    */
@@ -262,6 +382,11 @@ export class AppsAPI {
       return []
     }
 
+    // 隐藏窗口的测试从隔离库注入应用，不能回退到系统开始菜单、注册表或商店。
+    if (isIsolatedBackgroundTest()) {
+      const fixtures = databaseAPI.dbGet('cached-commands')
+      return Array.isArray(fixtures) ? foldReleaseCopies(fixtures) : []
+    }
     let currentUwpPackageSnapshot: string[] | undefined
 
     // 尝试从数据库缓存读取
@@ -380,7 +505,7 @@ export class AppsAPI {
   }
 
   /**
-   * 使用最新 UWP 条目替换缓存中的旧 UWP 条目并持久化。
+   * 替换 UWP 缓存并单独更新商店应用的安装历史。
    *
    * @param cachedApps 已确认版本有效的应用缓存。
    * @param knownUwpPackageSnapshot 调用方已经读取的包注册快照。
@@ -405,6 +530,7 @@ export class AppsAPI {
         ...withInstallTimes(uwpScan.apps, cachedApps, true)
       ]
       databaseAPI.dbPut('cached-commands', apps)
+      await this.recordInstallHistory(uwpScan.apps, cachedApps, 'store', uwpScan.packageSnapshot)
       if (uwpScan.packageSnapshot) {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpScan.packageSnapshot)
       }
@@ -426,7 +552,7 @@ export class AppsAPI {
   }
 
   /**
-   * Publish verified additions or replace an authoritative inventory while holding the cache writer queue.
+   * Publish additions or replace a complete inventory, recording install events only for completed sources.
    * @param knownUwpPackageSnapshot Optional startup package snapshot.
    * @returns Published entries and separate flags for cache changes and successful reconciliation.
    */
@@ -532,6 +658,12 @@ export class AppsAPI {
       databaseAPI.dbPut('cached-commands', datedApps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
+      await this.recordInstallHistory(
+        apps,
+        fallbackApps,
+        complete ? 'all' : 'native',
+        uwpPackageSnapshot
+      )
       if (!complete || scanResult.registrationSnapshot)
         databaseAPI.dbPut(
           AppsAPI.INSTALLATION_SNAPSHOT_KEY,
@@ -624,18 +756,22 @@ export class AppsAPI {
   }
 
   /**
-   * Detect registry-only installs or offline changes using a lightweight fingerprint.
+   * Detect missing history baselines and registry-only or offline changes in the background.
    * @returns Whether current registrations still need a complete application scan.
    */
   public async haveInstalledRegistrationsChanged(): Promise<boolean> {
     if (process.platform !== 'win32' || !this.isLocalAppSearchEnabled) return false
     const previous = databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)
+    // A v17 cache can match the registry but predate the journal. Establish one baseline
+    // via the background watcher without delaying first paint or promoting existing apps.
+    const history = databaseAPI.dbGet(INSTALL_HISTORY_KEY)
+    if (!isInstallHistory(history) || !history.native) return true
     // A pending repair must still run if the lightweight probe itself is unavailable.
     return !previous || previous !== (await readInstalledRegistrationSnapshot())
   }
 
   /**
-   * 编排插件启动，在唤起主窗口前统一确定搜索状态和进入行为，并处理自动分离。
+   * 编排插件启动与自动分离，隔离测试加载实际插件视图时保持宿主隐藏。
    * @param options 插件路径、功能代码、显示名称和启动来源。
    * @param pluginConfig 已读取的插件配置。
    * @returns 插件启动结果。
@@ -723,7 +859,11 @@ export class AppsAPI {
       )
 
       // 检查主窗口是否可见
-      if (!shouldKeepMainWindowHidden && !this.mainWindow?.isVisible()) {
+      if (
+        !isIsolatedBackgroundTest() &&
+        !shouldKeepMainWindowHidden &&
+        !this.mainWindow?.isVisible()
+      ) {
         // 使用注入的回调（会跟随光标所在屏幕），降级到直接 show()
         if (this.showWindowCallback) {
           this.showWindowCallback()

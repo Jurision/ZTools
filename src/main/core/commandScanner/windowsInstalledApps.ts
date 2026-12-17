@@ -351,6 +351,7 @@ function isPrimaryProductEntry(entry: Command, candidate: InstalledAppCandidate)
 }
 
 export interface InstalledAppDiscoveryResult {
+  componentRoots?: string[]
   registrationSnapshot?: string
   candidates: InstalledAppCandidate[]
   complete: boolean
@@ -388,6 +389,9 @@ export function parseInstalledDiscoveryResult(value: unknown): InstalledAppDisco
     ...(typeof data.registrationSnapshot === 'string' &&
     /^[a-f0-9]{64}$/.test(data.registrationSnapshot)
       ? { registrationSnapshot: data.registrationSnapshot }
+      : {}),
+    ...(Array.isArray(data.componentRoots)
+      ? { componentRoots: data.componentRoots.filter((root) => typeof root === 'string' && !!root) }
       : {}),
     ...(Array.isArray(data.registrations)
       ? {
@@ -460,7 +464,10 @@ export async function discoverInstalledApplications(
      * @param metadataOnly Whether to use the fixture-safe shortcut-only mode.
      * @returns Validated discovery output and optional resume cursor.
      */
-    async function read(entries: Command[], metadataOnly: boolean) {
+    async function read(
+      entries: Command[],
+      metadataOnly: boolean
+    ): Promise<InstalledAppDiscoveryResult & { processed?: number }> {
       const pending = execFileAsync(
         powershell,
         [

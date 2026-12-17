@@ -1,3 +1,10 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  advanceInstallHistory,
+  INSTALL_HISTORY_KEY
+} from '../../src/main/core/commandScanner/installHistory'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
@@ -358,6 +365,113 @@ describe('AppsAPI 应用缓存刷新', () => {
     ])
     expect(mocks.store.get('cached-uwp-package-snapshot')).toEqual([
       'Publisher.NewStoreApp_2.0.0.0_x64'
+    ])
+  })
+})
+
+describe('device installation journal integration', () => {
+  it('reconciles a pre-journal cache once in the background even if registration is unchanged', async () => {
+    mocks.store.clear()
+    const app = { name: 'Existing', path: 'C:/Existing.exe', installedAtMs: Date.now() - 3000 }
+    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-commands', [app])
+    mocks.store.set('cached-installed-registration-snapshot', 'unchanged')
+    mocks.store.set('cached-uwp-package-snapshot', [])
+    mocks.readInstalledRegistrationSnapshot.mockResolvedValue('unchanged')
+    mocks.getUwpApps.mockReturnValue([])
+    mocks.getPackageSnapshot.mockReturnValue([])
+    mocks.readPackagedWebAppIdentities.mockResolvedValue([])
+    const api = new AppsAPI()
+    expect(await api.getApps()).toEqual([app])
+    expect(await api.haveInstalledRegistrationsChanged()).toBe(true)
+    mocks.scanApplications.mockResolvedValueOnce({
+      apps: [app],
+      complete: true,
+      errors: [],
+      registrationSnapshot: 'unchanged'
+    })
+    expect(await api.refreshAppsCache()).toBe(true)
+    expect(await api.haveInstalledRegistrationsChanged()).toBe(false)
+    const activity = (await api.appsWithHistory(await api.getApps()))[0].installActivity
+    expect(activity.detected).toBeUndefined()
+    expect(activity.installed).toBeUndefined()
+    expect(activity.updated).toBeUndefined()
+  })
+
+  it('consumes one validated migration after saving and ignores a later seed when a ledger exists', async () => {
+    const temp = await mkdtemp(path.join(os.tmpdir(), 'ztools-events-'))
+    const file = path.join(temp, 'install-history-seed-v1.json')
+    const fixture = { name: 'Paper', path: 'D:/Paper.exe', targetVersion: '3.0' }
+    const now = Date.now()
+    const seed = advanceInstallHistory(
+      advanceInstallHistory(undefined, [], { now: now - 10000 }),
+      [fixture],
+      { now: now - 5000 }
+    )
+    mocks.store.clear()
+    mocks.readPackagedWebAppIdentities.mockResolvedValue([])
+    mocks.getPackageSnapshot.mockReturnValue([])
+    mocks.getUwpApps.mockReturnValue([])
+    vi.stubEnv('ZTOOLS_DATA_ROOT', temp)
+    try {
+      await writeFile(file, JSON.stringify(seed))
+      mocks.scanApplications.mockResolvedValueOnce({ apps: [fixture], complete: true, errors: [] })
+      const api = new AppsAPI()
+      expect(await api.refreshAppsCache()).toBe(true)
+      expect(mocks.store.get(INSTALL_HISTORY_KEY)).toMatchObject({
+        records: [{ detected: now - 5000 }]
+      })
+      await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
+      const newer = advanceInstallHistory(seed, [{ ...fixture, targetVersion: '4.0' }], { now })
+      await writeFile(file, JSON.stringify(newer))
+      const reopened = new AppsAPI()
+      expect(
+        (await reopened.appsWithHistory(await reopened.getApps()))[0].installActivity
+      ).toMatchObject({
+        detected: now - 5000,
+        version: '3.0'
+      })
+      expect(await readFile(file, 'utf8')).toEqual(JSON.stringify(newer))
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(temp, { force: true, recursive: true })
+    }
+  })
+
+  it('only records verified changes, survives a new API instance, never promotes a partial scan', async () => {
+    mocks.store.clear()
+    mocks.getUwpApps.mockReturnValue([])
+    mocks.getPackageSnapshot.mockReturnValue([])
+    mocks.readPackagedWebAppIdentities.mockResolvedValue([])
+    const previous = { name: 'Ink', path: 'D:/Ink.exe', targetVersion: '1.0' }
+    const next = { ...previous, targetVersion: '2.0' }
+    const fresh = { name: 'Paint', path: 'D:/Paint.exe' }
+    const key = 'application-install-history-v1'
+    mocks.scanApplications.mockResolvedValueOnce({ apps: [previous], complete: true, errors: [] })
+    const api = new AppsAPI()
+    expect(await api.refreshAppsCache()).toBe(true)
+    const first = mocks.store.get(key)
+    expect(first).toMatchObject({ format: 1, records: [{ version: '1.0' }] })
+    mocks.scanApplications.mockResolvedValueOnce({
+      apps: [fresh],
+      complete: false,
+      errors: ['test']
+    })
+    expect(await api.refreshAppsCache()).toBe(false)
+    expect(mocks.store.get(key)).toEqual(first)
+    mocks.scanApplications.mockResolvedValueOnce({
+      apps: [next, fresh],
+      complete: true,
+      errors: []
+    })
+    expect(await api.refreshAppsCache()).toBe(true)
+    const reopened = new AppsAPI()
+    expect(await reopened.appsWithHistory(await reopened.getApps())).toMatchObject([
+      {
+        name: 'Ink',
+        installActivity: { from: '1.0', version: '2.0', updated: expect.any(Number) }
+      },
+      { name: 'Paint', installActivity: { detected: expect.any(Number) } }
     ])
   })
 })
