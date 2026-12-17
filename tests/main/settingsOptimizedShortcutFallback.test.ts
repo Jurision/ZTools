@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: {},
+  app: { on: vi.fn() },
   globalShortcut: {
     register: mocks.electronRegister,
     unregister: mocks.electronUnregister
@@ -49,6 +49,8 @@ vi.mock('../../src/main/core/doubleTapManager.js', () => ({
 }))
 
 vi.mock('../../src/main/managers/proxyManager.js', () => ({ default: {} }))
+// Shortcut fallback does not use detached windows or their persistent storage.
+vi.mock('../../src/main/core/detachedWindowManager', () => ({ default: {} }))
 vi.mock('../../src/main/managers/windowManager.js', () => ({
   default: { captureCurrentActiveWindow: mocks.captureCurrentActiveWindow }
 }))
@@ -86,6 +88,17 @@ describe('SettingsAPI optimized shortcut fallback', () => {
     expect(mocks.unregisterShortcut).toHaveBeenCalledWith('Alt+F')
     expect(mocks.stopListener).toHaveBeenCalledOnce()
     expect(mocks.electronRegister).toHaveBeenCalledWith('Alt+F', expect.any(Function))
+  })
+
+  it('reports a double failure and can register the same shortcut on retry', async () => {
+    const settings = new SettingsAPI()
+    mocks.electronRegister.mockReturnValueOnce(false)
+    const rejected = await settings.registerGlobalShortcut('Alt+F', 'demo/action', false, true)
+    expect(rejected).toMatchObject({ success: false })
+    expect(rejected.error).toContain('Electron')
+    const retried = await settings.registerGlobalShortcut('Alt+F', 'demo/action', false, true)
+    expect(retried).toMatchObject({ success: true, degraded: true })
+    expect(mocks.electronRegister).toHaveBeenCalledTimes(2)
   })
 
   it('captures the active window before handling a global shortcut', async () => {

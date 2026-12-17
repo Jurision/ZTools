@@ -1,3 +1,4 @@
+import { recentlyInstalledApps } from '@shared/recentInstallations'
 import { uniqueHomeApps, frequentlyUsedApps, type AppUsage } from '@shared/homeApplications'
 import {
   emptyCommandSearchResult,
@@ -562,9 +563,7 @@ export class CommandService {
       return items.length > 1 ? [{ ...item, items }] : items
     })
     return structuredClone({
-      installedApps: apps
-        .filter((item) => item.installedAtMs)
-        .sort((a, b) => b.installedAtMs! - a.installedAtMs!),
+      installedApps: recentlyInstalledApps(apps),
       frequentApps: frequentlyUsedApps(apps, state.history as unknown as AppUsage[]),
       history: this.reconcile(state.history),
       pinned: this.reconcile(state.pinned),

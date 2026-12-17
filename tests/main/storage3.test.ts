@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -11,8 +11,14 @@ import { DefaultAccountImportService } from '../../src/main/core/storage/default
 
 const tempRoots: string[] = []
 
+/**
+ * Give each first-run/import test an unused data root inside its own temporary home.
+ * @returns Temporary home removed after the test.
+ */
 function makeTempRoot(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ztools-storage3-'))
+  // The suite-wide isolated profile already exists and must not count as a prior installation.
+  vi.stubEnv('ZTOOLS_DATA_ROOT', path.join(root, '.ztools'))
   tempRoots.push(root)
   return root
 }
@@ -22,6 +28,7 @@ function cleanup(root: string): void {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   for (const root of tempRoots.splice(0)) cleanup(root)
 })
 

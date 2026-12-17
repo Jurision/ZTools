@@ -605,6 +605,7 @@ describe('隔离线程预算与恢复', () => {
 
 it('ranks canonical installs using history including retired paths, without counting aliases twice', async () => {
   const apps = [
+    { name: '配置工具', path: '/tools', installedAtMs: 30, targetProductName: 'Example Suite' },
     { name: 'Alpha', path: '/a', installedAtMs: 2, aliases: ['AA'] },
     { name: 'Beta', path: '/b', installedAtMs: 1, previousLaunchPaths: ['/old'] }
   ]
@@ -615,6 +616,7 @@ it('ranks canonical installs using history including retired paths, without coun
   const { service, storage } = commandServiceFixture({ apps }, { 'command-history': history })
   const home = await service.getHome()
   expect(home.installedApps?.map((a) => a.name)).toEqual(['Alpha', 'Beta'])
+  expect((await service.getCatalog()).commands.some((c) => c.name === '配置工具')).toBe(true)
   expect(home.frequentApps?.map((a) => a.name)).toEqual(['Beta', 'Alpha'])
   expect(storage.get('command-history')).toEqual(history)
 })
