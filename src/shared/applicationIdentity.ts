@@ -7,6 +7,8 @@ export interface ApplicationIdentity {
   applicationId?: string
   installationIdentity?: string
   installedAtMs?: number
+  /** An update was observed, but its original installation date is unavailable. */
+  unknownOriginalDate?: boolean
   webApplicationIdentity?: string
   webApplicationStore?: boolean
   targetProductName?: string
@@ -18,7 +20,7 @@ export interface ApplicationIdentity {
   applicationName?: string
   aliases?: string[]
   sourcePaths?: string[]
-  /** Prior private shortcuts after a verified update, used only for date and usage continuity. */
+  /** Prior launch paths after a verified update, used only for date and usage continuity. */
   previousLaunchPaths?: string[]
   launchVariants?: ApplicationLaunchVariant[]
   /** Opaque launch settings digest; default denotes a verified ordinary executable launch. */

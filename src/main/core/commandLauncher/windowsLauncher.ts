@@ -6,6 +6,13 @@ import type { ConfirmDialogOptions } from './types'
 
 type ElectronShellFallback = 'openPath' | 'openExternal'
 
+/**
+ * Retry executable launches when Electron returns an error message or rejects opening the path.
+ * @param appPath Original application or protocol target.
+ * @param fallback Shell operation suitable for that target.
+ * @returns Resolves on the first successful launch.
+ * @throws If the selected shell operation and any applicable fallback both fail.
+ */
 async function openWithElectronShell(
   appPath: string,
   fallback: ElectronShellFallback
@@ -15,9 +22,14 @@ async function openWithElectronShell(
     return
   }
 
-  const error = await shell.openPath(appPath)
-  if (!error) {
-    return
+  let error: string
+  try {
+    error = await shell.openPath(appPath)
+    if (!error) return
+  } catch (cause) {
+    // Handle rejected promises as well as Electron's usual resolved error message.
+    if (!appPath.toLowerCase().endsWith('.exe')) throw cause
+    error = cause instanceof Error ? cause.message : String(cause)
   }
 
   if (appPath.toLowerCase().endsWith('.exe')) {
@@ -43,6 +55,8 @@ async function openWithElectronShell(
  * 为对齐用户在资源管理器中直接双击 exe 的行为，这里返回 exe 所在目录，
  * 作为其启动工作目录。仅对带有目录分隔符的 .exe 生效；.lnk 由快捷方式
  * 自身的“起始位置”决定，故不覆盖。
+ * @param appPath 可执行文件或其他启动目标。
+ * @returns 适用时返回程序所在目录，否则保留系统默认行为。
  */
 export function resolveLaunchWorkingDirectory(appPath: string): string | undefined {
   if (!appPath.toLowerCase().endsWith('.exe')) {
@@ -58,6 +72,14 @@ export function resolveLaunchWorkingDirectory(appPath: string): string | undefin
   return dir
 }
 
+/**
+ * Keep Windows system executables on the Explorer path and retry only on launch failure.
+ * @param appPath Target passed verbatim, including bare names resolved by Windows.
+ * @param fallback Electron operation when Explorer is unavailable.
+ * @param workingDirectory Explicit directory for executables with a parent path.
+ * @returns Resolves after Windows accepts the launch.
+ * @throws When no backend can open the target.
+ */
 async function openApplicationViaExplorer(
   appPath: string,
   fallback: ElectronShellFallback,

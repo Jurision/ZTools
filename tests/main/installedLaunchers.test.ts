@@ -184,6 +184,46 @@ describe.runIf(process.platform === 'win32')('shortcut-independent application i
     expect((await reconcileInstalledLaunchers([], [], [], options)).commands).toEqual([])
   })
 
+  it('moves a dotted-version shortcut under one registration without losing it on later scans', async () => {
+    const previousTarget = path.join(registration.root, '1.0.0.1', 'office', 'tool.exe')
+    const nextTarget = path.join(registration.root, '1.0.0.2', 'office', 'tool.exe')
+    await put(previousTarget)
+    await put(nextTarget)
+    const info = {
+      ...metadata,
+      productName: 'Office',
+      publisher: 'Publisher',
+      targetPath: previousTarget
+    }
+    const first = await reconcileInstalledLaunchers(
+      [{ ...command, targetPath: previousTarget }],
+      [info],
+      [registration],
+      options
+    )
+    const second = await reconcileInstalledLaunchers(
+      [...first.commands, { ...command, targetPath: nextTarget }],
+      [...first.metadata, { ...info, targetPath: nextTarget }],
+      [registration],
+      options
+    )
+    expect(second.commands).toMatchObject([
+      { targetPath: nextTarget, previousLaunchPaths: [first.commands[0].path] }
+    ])
+    expect(await getRetainedLauncherCommands(options)).toHaveLength(1)
+    await fs.unlink(command.path)
+    const after = await reconcileInstalledLaunchers(
+      second.commands,
+      second.metadata,
+      [registration],
+      options
+    )
+    expect(after.commands).toMatchObject([
+      { targetPath: nextTarget, previousLaunchPaths: [first.commands[0].path] }
+    ])
+    expect(await fs.stat(previousTarget)).toBeTruthy()
+  })
+
   it('retires a replaced private release across rescans and preserves the new route after removing the live link', async () => {
     const makeTarget = (stamp: string) =>
       path.join(root, 'Suite', 'releases', stamp, 'win-unpacked', 'Editor.exe')

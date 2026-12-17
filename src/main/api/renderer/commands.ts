@@ -475,18 +475,18 @@ export class AppsAPI {
       )
       // A partial upgrade can fill dates without replacing richer cached launch metadata.
       const dates = new Map(
-        apps
+        withInstallTimes(apps, fallbackApps, false, false)
           .filter((app) => app.installedAtMs)
           .map((app) => [applicationResultKey(app), app.installedAtMs])
       )
       let cacheUpdated = additions.length > 0
       const merged = fallbackApps.map((app) => {
         const date = dates.get(applicationResultKey(app))
-        if (!date || app.installedAtMs) return app
+        if (!date || app.installedAtMs || app.unknownOriginalDate) return app
         cacheUpdated = true
         return { ...app, installedAtMs: date }
       })
-      merged.push(...withInstallTimes(additions, fallbackApps, hasBaseline))
+      merged.push(...withInstallTimes(additions, fallbackApps, hasBaseline, false))
       // Invalidate the completed snapshot so reconciliation survives an application restart.
       if (databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)) {
         databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, null)

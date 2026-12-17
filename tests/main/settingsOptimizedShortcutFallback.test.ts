@@ -90,6 +90,17 @@ describe('SettingsAPI optimized shortcut fallback', () => {
     expect(mocks.electronRegister).toHaveBeenCalledWith('Alt+F', expect.any(Function))
   })
 
+  it('reports a double failure and can register the same shortcut on retry', async () => {
+    const settings = new SettingsAPI()
+    mocks.electronRegister.mockReturnValueOnce(false)
+    const rejected = await settings.registerGlobalShortcut('Alt+F', 'demo/action', false, true)
+    expect(rejected).toMatchObject({ success: false })
+    expect(rejected.error).toContain('Electron')
+    const retried = await settings.registerGlobalShortcut('Alt+F', 'demo/action', false, true)
+    expect(retried).toMatchObject({ success: true, degraded: true })
+    expect(mocks.electronRegister).toHaveBeenCalledTimes(2)
+  })
+
   it('captures the active window before handling a global shortcut', async () => {
     const settings = new SettingsAPI()
     const handler = vi.fn()

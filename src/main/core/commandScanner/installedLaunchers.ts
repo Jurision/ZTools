@@ -177,7 +177,7 @@ export async function extendInstallationSnapshot(
     })
   )
   return createHash('sha256')
-    .update(JSON.stringify(['release-lineage-v1', base, stamps]))
+    .update(JSON.stringify(['release-lineage-v2', base, stamps]))
     .digest('hex')
 }
 
@@ -423,10 +423,11 @@ export async function reconcileInstalledLaunchers(
       ...command,
       targetProductName: detail.productName,
       targetPublisher: detail.publisher,
-      launchSignature: detail.launchSignature,
+      // Ambiguous suite roots must not collapse independent registrations.
+      launchSignature: owners.length > 1 ? undefined : detail.launchSignature,
       argumentSignature: detail.argumentSignature,
       runAsAdmin: detail.runAsAdmin,
-      installationIdentity: JSON.stringify([...owners].sort())
+      installationIdentity: owners.length === 1 ? owners[0] : undefined
     })
   )
   const active = foldReleaseCopies(routes)

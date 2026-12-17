@@ -187,6 +187,7 @@ import {
 } from '../../composables/useMainPushSetting'
 import { useNavigation } from '../../composables/useNavigation'
 import { homeModes, type HomeMode } from '@shared/homeLists'
+import { recentlyInstalledApps } from '@shared/recentInstallations'
 import { frequentlyUsedApps, uniqueHomeApps } from '../../composables/homeApplications'
 import { useSearchResults } from '../../composables/useSearchResults'
 import { useCommandDataStore } from '../../stores/commandDataStore'
@@ -467,9 +468,7 @@ const homeApps = computed(() =>
 const displayApps = computed(() => {
   if (hasSearchContent.value || !showRecentInSearch.value) return []
   if (homeMode.value === '最新安装') {
-    return homeApps.value
-      .filter((app) => app.installedAtMs)
-      .sort((a, b) => (b.installedAtMs || 0) - (a.installedAtMs || 0))
+    return recentlyInstalledApps(homeApps.value)
   }
   if (homeMode.value === '最常使用')
     return frequentlyUsedApps(homeApps.value, commandDataStore.applicationUsage)

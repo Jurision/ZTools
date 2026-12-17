@@ -73,6 +73,7 @@ describe('launchApp 传递工作目录 (#603)', () => {
       stage: 'completed'
     })
     mockOpenPath.mockClear()
+    mockOpenExternal.mockClear()
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -109,6 +110,45 @@ describe('launchApp 传递工作目录 (#603)', () => {
 
     expect(mockLaunch).toHaveBeenCalledTimes(1)
     expect(mockLaunch).toHaveBeenCalledWith({ target: 'calc.exe', showCommand: 1 })
+    expect(mockOpenPath).not.toHaveBeenCalled()
+  })
+})
+
+describe('Explorer and Electron fallback boundaries', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+  it('retries a bare name once through openPath after a COM refusal', async () => {
+    mockLaunch.mockResolvedValueOnce({ success: false, hresult: 0x80004005, stage: 'shell' })
+    await launchApp('fixture.exe')
+    expect(mockLaunch).toHaveBeenCalledWith({ target: 'fixture.exe', showCommand: 1 })
+    expect(mockOpenPath).toHaveBeenCalledExactlyOnceWith('fixture.exe')
+    expect(mockOpenExternal).not.toHaveBeenCalled()
+  })
+  it.each(['resolved', 'rejected'])(
+    'handles a %s openPath failure after a native exception',
+    async (mode) => {
+      mockLaunch.mockRejectedValueOnce(new Error('backend unavailable'))
+      if (mode === 'resolved') mockOpenPath.mockResolvedValueOnce('not found')
+      else mockOpenPath.mockRejectedValueOnce(new Error('not found'))
+      await launchApp('Fixture.exe')
+      expect(mockOpenExternal).toHaveBeenCalledExactlyOnceWith('Fixture.exe')
+    }
+  )
+  it('propagates total failure and never retries a shortcut as a protocol', async () => {
+    mockLaunch.mockRejectedValueOnce(new Error('unavailable'))
+    mockOpenPath.mockResolvedValueOnce('missing exe')
+    mockOpenExternal.mockRejectedValueOnce(new Error('also missing'))
+    await expect(launchApp('Missing.exe')).rejects.toThrow('missing exe')
+    mockLaunch.mockRejectedValueOnce(new Error('unavailable'))
+    mockOpenPath.mockResolvedValueOnce('missing link')
+    await expect(launchApp('C:/Menu/Example.lnk')).rejects.toThrow('missing link')
+    expect(mockOpenExternal).toHaveBeenCalledTimes(1)
+  })
+  it('does not send failed protocol launches through openPath', async () => {
+    mockLaunch.mockRejectedValueOnce(new Error('unavailable'))
+    await launchApp('fixture://example')
+    expect(mockOpenExternal).toHaveBeenCalledExactlyOnceWith('fixture://example')
     expect(mockOpenPath).not.toHaveBeenCalled()
   })
 })

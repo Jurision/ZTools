@@ -72,7 +72,15 @@ test('home title cycles independent row limits and works even without any histor
     }))
     await app.evaluate(({ ipcMain }, apps) => {
       ipcMain.removeHandler('get-apps')
-      ipcMain.handle('get-apps', () => apps)
+      ipcMain.handle('get-apps', () => [
+        ...apps,
+        {
+          name: '配置工具',
+          targetProductName: 'Sample Suite',
+          path: 'C:/Fixture/Tool.exe',
+          installedAtMs: 999
+        }
+      ])
       // Fake every launch, including an accidental click after dragging.
       const launches: unknown[] = []
       ipcMain.removeHandler('launch')
@@ -222,6 +230,9 @@ test('home title cycles independent row limits and works even without any histor
     await expect(title).toHaveText('最常使用')
     await expect(items.first()).toHaveAttribute('title', 'Sample 0')
     await expect(items).toHaveCount(18)
+    // Secondary commands are omitted only from the installed list, not explicit searches.
+    await input(host, '配置工具')
+    await expect(host.locator('.app-item[title="配置工具"]')).toHaveCount(1)
     await input(host, 'Sample 10')
     await expect(title).toHaveCount(0)
     await host.locator('.app-item[title="Sample 10"]').first().dispatchEvent('click')
