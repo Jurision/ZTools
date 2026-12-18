@@ -11,9 +11,13 @@ jobs:
   regression:
     runs-on: windows-latest
     timeout-minutes: 35
-    env:
-      ZTOOLS_BACKGROUND_TEST: '1'
     steps:
+      # Keep cross-process fixture paths stable. The link tests also exercise 8.3 aliases explicitly.
+      - name: Use the runner's full temporary directory
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -25,13 +29,25 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --dir internal-plugins/setting install --ignore-workspace --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm --dir internal-plugins/setting exec vue-tsc --noEmit
-      - run: pwsh -NoProfile -File scripts/local/recovery.test.ps1
-      - run: pnpm exec vitest run --exclude tests/main/fileSearchWorkerBenchmark.test.ts
-      - run: pnpm exec vitest run tests/main/fileSearchWorkerBenchmark.test.ts --maxWorkers=1
-      - run: node --test local-plugins/calculation-paper-next/core.test.cjs local-plugins/calculation-paper-history/history.test.cjs
-      - run: pnpm exec electron-vite build
+      - id: installed
+        run: pnpm --dir internal-plugins/setting install --ignore-workspace --frozen-lockfile
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        run: pnpm typecheck
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        run: pnpm --dir internal-plugins/setting exec vue-tsc --noEmit
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        run: pwsh -NoProfile -File scripts/local/recovery.test.ps1
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        run: pnpm exec vitest run --exclude tests/main/fileSearchWorkerBenchmark.test.ts
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        run: pnpm exec vitest run tests/main/fileSearchWorkerBenchmark.test.ts --maxWorkers=1
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        run: node --test local-plugins/calculation-paper-next/core.test.cjs local-plugins/calculation-paper-history/history.test.cjs
+      - if: "!cancelled() && steps.installed.outcome == 'success'"
+        id: built
+        run: pnpm exec electron-vite build
       # Private original paper bundles stay local. No signing or deployment secrets.
-      - run: pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/ime-search.spec.ts tests/e2e/avatar-ai-chat.spec.ts tests/e2e/background-runtime.spec.ts tests/e2e/runtime-lifecycle.spec.ts tests/e2e/super-panel-layout.spec.ts tests/e2e/super-panel-send-to.spec.ts tests/e2e/quick-search.spec.ts tests/e2e/quick-provider-settings.spec.ts tests/e2e/file-search.spec.ts tests/e2e/application-discovery.spec.ts tests/e2e/installed-inventory.spec.ts tests/e2e/windows-launch-compatibility.spec.ts tests/e2e/home-lists.spec.ts tests/e2e/install-events.spec.ts tests/e2e/internal-api-permissions.spec.ts
+      - if: "!cancelled() && steps.built.outcome == 'success'"
+        run: pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/ime-search.spec.ts tests/e2e/avatar-ai-chat.spec.ts tests/e2e/background-runtime.spec.ts tests/e2e/runtime-lifecycle.spec.ts tests/e2e/super-panel-layout.spec.ts tests/e2e/super-panel-send-to.spec.ts tests/e2e/quick-search.spec.ts tests/e2e/quick-provider-settings.spec.ts tests/e2e/file-search.spec.ts tests/e2e/application-discovery.spec.ts tests/e2e/installed-inventory.spec.ts tests/e2e/windows-launch-compatibility.spec.ts tests/e2e/home-lists.spec.ts tests/e2e/install-events.spec.ts tests/e2e/internal-api-permissions.spec.ts
+        env:
+          ZTOOLS_BACKGROUND_TEST: '1'

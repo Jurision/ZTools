@@ -24,6 +24,7 @@ try {
     if ($LASTEXITCODE) { throw 'Plugin packaging failed' }
     if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\out\main\PanelSelection.exe'))) { throw 'Missing selection reader' }
     Set-Content -LiteralPath (Join-Path $release 'ready-v1.txt') -Value '1' -Encoding ascii
+    if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\resources\WindowsLink.cs'))) { throw 'Missing Unicode shortcut reader' }
     # Signal only releases that understand the single-instance update request.
     Set-Content -LiteralPath (Join-Path $release 'update-quit-v1.txt') -Value '1' -Encoding ascii
     Get-ChildItem -LiteralPath $release -Recurse -File | ForEach-Object {

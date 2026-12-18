@@ -87,8 +87,8 @@ Read existing launch settings without executing shortcuts or exposing raw argume
 #>
 function Read-ShortcutMetadata([object[]]$paths) {
   if ($paths.Count -gt 1800) { $script:metadataTruncated = $true }
+  if (!('ZToolsLink' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot 'WindowsLink.cs') }
   $metadataTimer = [Diagnostics.Stopwatch]::StartNew()
-  $shell = New-Object -ComObject WScript.Shell
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
     foreach ($linkEntry in ($paths | Select-Object -First 1800)) {
@@ -126,16 +126,16 @@ public static class ZToolsMsiInventory {
           if ([ZToolsMsiInventory]::MsiGetShortcutTargetW($linkPath, $product, $feature, $component) -ne 0) { $script:metadataTruncated = $true; continue }
           $installerPresent = [ZToolsMsiInventory]::MsiQueryProductStateW($product.ToString()) -eq 5
         }
-        $link = $shell.CreateShortcut($linkPath)
-        $target = [Environment]::ExpandEnvironmentVariables($link.TargetPath)
-        # Some ID-list shortcuts have no WScript target; retain the native scanner resolved target.
-        if ([string]::IsNullOrWhiteSpace($target) -and $linkEntry -isnot [string]) { $target = [string]$linkEntry.targetPath }
+        $link = [ZToolsLink]::Read($linkPath)
+        $target = $link.TargetPath
+        # Some ID-list shortcuts have no filesystem target; retain the native scanner resolved target.
+        if ([string]::IsNullOrWhiteSpace($target) -and $linkEntry -isnot [string]) { $target = [ZToolsLink]::Canonical([string]$linkEntry.targetPath) }
         if ($target -notmatch '^[a-zA-Z]:[\\/].*\.(?:exe|cmd|bat|com)$') { continue }
         # Missing fixed-drive targets are stale shortcuts, not a second installed version.
         $targetExists = $null
         if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($target))).DriveType -eq 'Fixed') { $targetExists = [IO.File]::Exists($target) }
         $productInfo = if ($targetExists) { Get-ProductMetadata $target } else { $null }
-        $working = [Environment]::ExpandEnvironmentVariables($link.WorkingDirectory).Replace('/', '\').TrimEnd('\').ToLowerInvariant()
+        $working = $link.WorkingDirectory.Replace('/', '\').TrimEnd('\').ToLowerInvariant()
         $targetDirectory = [IO.Path]::GetDirectoryName($target).TrimEnd('\').ToLowerInvariant()
         $runAs = [bool]($flags -band 0x2000)
         $argumentSignature = 'default'

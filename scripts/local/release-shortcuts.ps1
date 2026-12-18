@@ -10,22 +10,22 @@ Update existing managed shortcuts before the new process scans them, preserving 
 #>
 function Set-ReleaseShortcuts {
     param([string[]]$Links, [string]$ReleaseExe, [string]$ReleasesRoot, [string]$OriginalExe, [string]$BackupDirectory)
-    $shell = New-Object -ComObject WScript.Shell
-    $managedRoot = [IO.Path]::GetFullPath($ReleasesRoot).TrimEnd('\') + '\'
+    if (!('ZToolsLink' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot '../../resources/WindowsLink.cs') }
+    $OriginalExe = [ZToolsLink]::Canonical($OriginalExe)
+    $ReleaseExe = [ZToolsLink]::Canonical($ReleaseExe)
+    $managedRoot = [ZToolsLink]::Canonical($ReleasesRoot).TrimEnd('\') + '\'
     $saved = [Collections.Generic.List[object]]::new()
     try {
         foreach ($link in ($Links | Select-Object -Unique)) {
             if (!(Test-Path -LiteralPath $link)) { continue }
-            $shortcut = $shell.CreateShortcut($link)
-            $target = $shortcut.TargetPath
+            try { $target = [ZToolsLink]::Read($link).TargetPath } catch { continue }
+            if (!$target) { continue }
             if ($target -ine $OriginalExe -and !($target.StartsWith($managedRoot, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($target) -ieq 'ZTools.exe')) { continue }
             $copy = Join-Path $BackupDirectory ('managed-shortcut-' + $saved.Count + '.lnk')
             Copy-Item -LiteralPath $link -Destination $copy -ErrorAction Stop
             $saved.Add(@{path=$link;backup=$copy;target=$target})
-            $shortcut.TargetPath = $ReleaseExe
-            $shortcut.WorkingDirectory = Split-Path -Parent $ReleaseExe
-            $shortcut.IconLocation = $ReleaseExe + ',0'
-            $shortcut.Save()
+            [ZToolsLink]::Save($link,$ReleaseExe,(Split-Path -Parent $ReleaseExe),$null,0,$null)
+            if ([ZToolsLink]::Read($link).TargetPath -ine $ReleaseExe) { throw 'Shortcut target verification failed' }
         }
         ConvertTo-Json -InputObject @($saved.ToArray()) -Depth 3 | Set-Content -LiteralPath (Join-Path $BackupDirectory 'managed-shortcuts.json') -Encoding utf8
         return @($saved | ForEach-Object { $_.path })

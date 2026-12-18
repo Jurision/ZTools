@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -31,22 +31,20 @@ describe.skipIf(process.platform !== 'win32')(
       try {
         await mkdir(path.join(root, 'working'), { recursive: true })
         await writeFile(path.join(root, 'Fixture.exe'), 'not executable - never launched')
+        const canonicalTarget = await realpath(path.join(root, 'Fixture.exe'))
         const script = path.join(root, 'create.ps1')
         await writeFile(
           script,
-          `param([string]$Root)
+          `param([string]$Root,[string]$Reader)
 $ErrorActionPreference = 'Stop'
-$shell = New-Object -ComObject WScript.Shell
+Add-Type -LiteralPath $Reader
 foreach ($name in @('ordinary','duplicate','profile-a','profile-b','working','minimized','elevated','native-target')) {
   $linkPath = Join-Path $Root ($name + '.lnk')
-  $link = $shell.CreateShortcut($linkPath)
-  $link.TargetPath = Join-Path $Root 'Fixture.exe'
-  $link.WorkingDirectory = $Root
-  if ($name -like 'profile-*') { $link.Arguments = '--profile=' + $name }
-  if ($name -eq 'working') { $link.WorkingDirectory = Join-Path $Root 'working' }
-  if ($name -eq 'minimized') { $link.WindowStyle = 7 }
-  if ($name -eq 'native-target') { $link.TargetPath = '' }
-  $link.Save()
+  $target = if ($name -eq 'native-target') { '' } else { Join-Path $Root 'Fixture.exe' }
+  $work = if ($name -eq 'working') { Join-Path $Root 'working' } else { $Root }
+  $arguments = if ($name -like 'profile-*') { '--profile=' + $name } else { '' }
+  $style = if ($name -eq 'minimized') { 7 } else { 1 }
+  [ZToolsLink]::Save($linkPath,$target,$work,$arguments,$style,$null)
   if ($name -eq 'elevated') {
     $bytes = [IO.File]::ReadAllBytes($linkPath)
     $flags = [BitConverter]::ToUInt32($bytes,20) -bor 0x2000
@@ -56,7 +54,7 @@ foreach ($name in @('ordinary','duplicate','profile-a','profile-b','working','mi
 }
 `
         )
-        await powershell(['-File', script, root])
+        await powershell(['-File', script, root, path.resolve('resources/WindowsLink.cs')])
         await writeFile(path.join(root, 'broken.lnk'), 'broken')
         const names = [
           'ordinary',
@@ -90,7 +88,7 @@ foreach ($name in @('ordinary','duplicate','profile-a','profile-b','working','mi
         ).toEqual(['elevated.lnk'])
         expect(
           result.shortcuts.every(
-            (item: { targetPath: string }) => item.targetPath === path.join(root, 'Fixture.exe')
+            (item: { targetPath: string }) => item.targetPath === canonicalTarget
           )
         ).toBe(true)
         const signatures = new Map<string, string>(
