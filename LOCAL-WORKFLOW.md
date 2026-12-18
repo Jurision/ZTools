@@ -17,7 +17,11 @@
 普通切换仍需先正常退出 ZTools；未传 -ManagedUpdate 不自动请求退出或改自启。
 
 - `pwsh -File scripts/local/switch-release.ps1 -Action Activate`：复制已关闭的 `.ztools` 到 `.local-work/backups` 后启动本地版。原安装文件保留不动。不会自动改 Windows 自启项。
-- `pwsh -File scripts/local/switch-release.ps1 -Action Rollback`：在正常退出本地版后启动原安装。保留最新数据，不自动用旧备份覆盖后来新增的计算。
+- `pwsh -File scripts/local/switch-release.ps1 -UseDevReleases -Action Rollback` 会校验并切换到上一份定制版，先正常退出并备份当前资料。当前数据继续使用。只有明确要求启动官方版时才使用 -Action Official。
+- 新版启动后至少观察 6 秒，核对进程、初始化完成记录和自启项。启动失败时恢复受管入口并重启上一版。检测到其他安装正在运行、拒绝正常退出或自启被第三方修改时停止，禁止强杀。
+- `pwsh -File scripts/local/storage-preview.ps1` 只读统计两个工作区。各自保留最近三个版本、五个备份，额外保护当前版本、上一版和最近打包目标。review 表示仍需核对其他引用，不能直接当作可删除清单。目录大小按文件逻辑长度统计，不跨重解析点。
+- Windows 超级面板只通过辅助功能接口和资源管理器选区读取上下文。密码框、超时、无障碍接口不可用时仅显示收藏。不会通过复制图片或文本探测选区。
+- Windows regression 工作流在 main 推送、目标分支为 main 的 PR 和手动运行时执行。原版计算稿纸私有文件仅在本机验证，CI 不获取、上传或发布它。
 - 备份恢复需要明确选择时间点；不要把“回退程序”误当成“回退个人数据”。
 
 激活时会在启动进程前更新已有的受管理 ZTools 快捷方式（原安装或本仓库 release 目标），避免新进程索引到旧目标；恢复副本位于该次备份目录中的 `managed-shortcut-*.lnk` 和 `managed-shortcuts.json`。开机自启仍须单独核对。

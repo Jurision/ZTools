@@ -257,7 +257,7 @@ const {
 } = commandDataStore
 
 // 使用搜索结果 composable
-const { bestSearchResults, bestMatches, recommendations, allListModeResults } =
+const { bestSearchResults, bestMatches, recommendations, allListModeResults, resolvePending } =
   useSearchResults(props)
 
 // Built-in results stay independent of plugin search and never consume pasted attachments automatically.
@@ -292,6 +292,7 @@ const {
   query: () => mainFileQuery.value,
   limit: 6,
   channel: 'main',
+  expanded: () => filesExpanded.value,
   debounceMs: 250
 })
 const {
@@ -1247,6 +1248,13 @@ async function handleEnterMainPushApp(group: MainPushGroup): Promise<void> {
  * @returns Resolves after the selected action is handled.
  */
 async function handleKeydown(event: KeyboardEvent): Promise<void> {
+  // An immediate Enter can precede the first worker reply. Resolve the same query locally.
+  if (event.key === 'Enter' && resolvePending()) {
+    event.preventDefault()
+    const query = props.searchQuery
+    await nextTick()
+    if (query !== props.searchQuery) return
+  }
   const grid = navigationGrid.value
   if (!grid || grid.length === 0) return
 

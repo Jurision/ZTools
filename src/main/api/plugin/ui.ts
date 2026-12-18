@@ -243,7 +243,7 @@ export class PluginUIAPI {
 
       // 发送事件到目标窗口渲染进程，设置输入框的值
       targetWindow.webContents.send('set-sub-input-value', text)
-      console.log('[PluginUI] 设置子输入框值:', text)
+      console.log('[PluginUI] 子输入框已更新')
 
       // 触发插件的 onChange 回调
       this.notifySubInputChange(text, event)

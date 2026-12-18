@@ -103,6 +103,13 @@ export class SearchWorkerClient {
         clearTimeout(task.timer)
         this.pending.delete(response.id)
         this.active = undefined
+        // A rejected catalog must never poison the next query or expose the preceding index.
+        if (response.error && 'type' in task.message && task.message.type === 'catalog') {
+          const failure = new Error('搜索索引构建失败')
+          task.reject(failure)
+          this.reset(failure)
+          return
+        }
         if (response.error) task.reject(new Error(response.error))
         else task.resolve(response.value)
         this.dispatchNext()
@@ -166,6 +173,7 @@ export class SearchWorkerClient {
    * @returns 无返回值
    */
   dispose(): void {
+    this.input = undefined
     this.reset(new Error('搜索服务已关闭'))
   }
 }

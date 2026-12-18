@@ -1739,7 +1739,7 @@ export class PluginManager {
     _featureCode: string,
     queryData: { code: string; type: string; payload: string }
   ): Promise<any[]> {
-    console.log('[Plugin][MainPush] query start:', { pluginPath, queryData })
+    console.log('[Plugin][MainPush] query start:', { type: queryData.type })
     // 确保插件已加载
     let plugin = this.pluginViews.find((v) => v.path === pluginPath)
     if (!plugin) {

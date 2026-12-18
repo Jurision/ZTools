@@ -1,0 +1,51 @@
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/recovery.ps1"
+# All mutable targets are isolated fixtures. Never consult the user profile or real startup.
+$testRoot=Join-Path ([IO.Path]::GetTempPath()) ('zt-recovery-'+[guid]::NewGuid())
+$work=Join-Path $testRoot '.local-work'
+$releases=Join-Path $work 'releases'
+$backup=Join-Path $work 'backups\20260101-010101'
+New-Item -ItemType Directory -Path $backup -Force | Out-Null
+try {
+    foreach($i in 1..6){
+        $bin=Join-Path $releases "20260101-01010$i\win-unpacked"
+        New-Item -ItemType Directory -Path $bin -Force | Out-Null
+        Set-Content (Join-Path $bin 'ZTools.exe') stub
+    }
+    $old=Join-Path $releases '20260101-010101\win-unpacked\ZTools.exe'
+    $new=Join-Path $bin 'ZTools.exe'
+    $previous=@{releaseExe=$old;backup=$backup}
+    $previous|ConvertTo-Json|Set-Content (Join-Path $backup 'active-release.json')
+    $link=Join-Path $testRoot 'link.txt'
+    Set-Content $link $new
+    $copy=Join-Path $backup 'copy.txt'
+    Set-Content $copy $old
+    @{path=$link;backup=$copy}|ConvertTo-Json|Set-Content (Join-Path $backup 'managed-shortcuts.json')
+    $refused=$false
+    try { Get-ManagedRelease $releases (Join-Path $testRoot 'other.exe') } catch {$refused=$true}
+    if(!$refused){throw 'Accepted foreign executable'}
+    function Get-Process { param($Name,$Id,$ErrorAction) if($Id){return $null} }
+    $failed=$false
+    try { Wait-ManagedReady 128 $new $link 0 $true }catch{$failed=$true}
+    if(!$failed){throw 'Missing host accepted'}
+    function Get-ItemPropertyValue {param($LiteralPath,$Name) return $new}
+    function Set-ItemProperty {param($LiteralPath,$Name,$Value) $script:restored=$Value}
+    # Load the real recovery block with simulated SendTo and detached starter scripts.
+    Copy-Item "$PSScriptRoot/recovery.ps1" $testRoot
+    Set-Content (Join-Path $testRoot 'panel-send-to.ps1') 'param($Action,$ReleaseExe,$ReleasesRoot) Set-Content (Join-Path $PSScriptRoot "send.txt") $ReleaseExe'
+    Set-Content (Join-Path $testRoot 'start-release-process.ps1') 'param($Executable) Set-Content (Join-Path $PSScriptRoot "started.txt") $Executable; 12'
+    . (Join-Path $testRoot 'recovery.ps1')
+    function Wait-ManagedReady {param($HostId,$Executable,$Log,$Since,$RequireReady) if($Executable -ne $old){throw 'Incorrect restart'}}
+    Restore-ManagedRelease $previous $testRoot $releases $new 'fake' $backup $true
+    if($script:restored.Trim('"') -ne $old -or (Get-Content $link) -ne $old -or
+       (Get-Content (Join-Path $testRoot 'send.txt')) -ne $old -or (Get-Content (Join-Path $testRoot 'started.txt')) -ne $old){throw 'Rollback failed'}
+    $report=@(& "$PSScriptRoot/storage-preview.ps1" -Workspaces @($work))
+    if($report.Count -ne 7 -or @($report|Where-Object Reason -eq 'review').Count -ne 2 -or
+       !(Test-Path $old) -or !(Test-Path $new)){throw 'Bad preview'}
+    Write-Output 'Recovery, launcher redirection and read-only retention checks passed'
+} finally {
+    $resolved=(Resolve-Path -LiteralPath $testRoot).Path
+    if((Split-Path $resolved) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and (Split-Path $resolved -Leaf) -match '^zt-recovery-[a-f0-9-]{36}$'){
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

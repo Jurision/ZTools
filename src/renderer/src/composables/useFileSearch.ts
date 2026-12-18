@@ -16,6 +16,7 @@ interface FileSearchOptions {
   channel: string
   /** Also run the slower typo/insertion search for non-Chinese words. */
   deep?: boolean
+  expanded?: () => boolean
   /** Wait this long after the last change before searching. */
   debounceMs?: number
 }
@@ -97,7 +98,13 @@ export function useFileSearch(options: FileSearchOptions): FileSearchState {
         current,
         await window.ztools.searchFiles({ ...request, phase: 'literal' })
       )
-      if (applied && current === sequence && view.mode === 'fuzzy' && status.value === 'ok')
+      if (
+        applied &&
+        current === sequence &&
+        view.mode === 'fuzzy' &&
+        status.value === 'ok' &&
+        (options.expanded?.() ?? true)
+      )
         apply(
           current,
           await window.ztools.searchFiles({
@@ -122,24 +129,33 @@ export function useFileSearch(options: FileSearchOptions): FileSearchState {
     [
       options.query,
       refreshRevision,
+      () => options.expanded?.(),
       () => (options.channel === 'main' ? null : windowStore.fileSearchView),
       () => windowStore.fileSearch.excludes.join('\n'),
       () => (windowStore.fileSearch.hiddenPaths || []).join('\n')
     ],
-    ([query]) => {
+    ([query, , expanded], previous) => {
+      const foldOnly = previous && query === previous[0] && expanded !== previous[2]
       clearTimeout(timer)
       // Invalidate immediately, including the debounce interval before the next request starts.
       sequence++
       // Old rows must not remain actionable while the text or filters already describe a new search.
-      items.value = []
-      total.value = 0
-      status.value = 'idle'
+      // Retain literal hits while opening. Closing invalidates any unfinished fuzzy pass.
+      if (foldOnly && !expanded) {
+        loading.value = false
+        return
+      }
+      if (!foldOnly) {
+        items.value = []
+        total.value = 0
+        status.value = 'idle'
+      }
       message.value = ''
       loading.value = Boolean(query)
       if (!query) {
         return
       }
-      timer = setTimeout(() => void run(query), options.debounceMs ?? 150)
+      timer = setTimeout(() => void run(query), foldOnly ? 0 : (options.debounceMs ?? 150))
     },
     { immediate: true }
   )

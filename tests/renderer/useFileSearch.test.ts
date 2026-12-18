@@ -173,3 +173,25 @@ describe('inline file preview request lifetime', () => {
     expect(search).toHaveBeenCalledTimes(1)
   })
 })
+
+it('only starts fuzzy matching when the preview opens', async () => {
+  const expanded = ref(false)
+  scope.run(() =>
+    useFileSearch({
+      query: () => 'sample',
+      channel: 'main',
+      limit: 6,
+      expanded: () => expanded.value
+    })
+  )
+  await vi.advanceTimersByTimeAsync(600)
+  expect(search.mock.calls.map(([req]) => req.phase)).toEqual(['literal'])
+  expanded.value = true
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(10)
+  expect(search.mock.calls.at(-1)?.[0].phase).toBe('fuzzy')
+  expanded.value = false
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(search.mock.calls.filter(([req]) => req.phase === 'fuzzy')).toHaveLength(1)
+})

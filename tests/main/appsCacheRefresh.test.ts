@@ -167,6 +167,13 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.scanApplications).not.toHaveBeenCalled()
   })
 
+  it('shares one cold scan across concurrent consumers', async () => {
+    mocks.scanApplications.mockResolvedValue({ apps: [], complete: true, errors: [] })
+    const api = new AppsAPI()
+    await Promise.all([api.getApps(), api.getApps(), api.getApps()])
+    expect(mocks.scanApplications).toHaveBeenCalledTimes(1)
+  })
+
   it('rebuilds a stale version 16 cache once on upgrade', async () => {
     mocks.store.set('cached-commands', [{ name: 'Old App', path: 'C:/Fixture/old.exe' }])
     mocks.store.set('cached-commands-version', 16)

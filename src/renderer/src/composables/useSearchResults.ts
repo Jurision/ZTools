@@ -61,6 +61,7 @@ export function useSearchResults(props: {
   bestMatches: any
   recommendations: any
   allListModeResults: any
+  resolvePending: () => boolean
 } {
   const commandDataStore = useCommandDataStore()
   const windowStore = useWindowStore()
@@ -114,12 +115,22 @@ export function useSearchResults(props: {
     })
   }
 
-  // 保留同步首屏和立即回车，后台补充多音字、混合拼音和缩写。
+  // One worker owns normal application matching. Keep the local index for errors and early Enter.
+  const route = ref<'local' | 'pending' | 'worker'>('local')
+  /**
+   * Allow immediate Enter while the worker is still indexing.
+   * @returns Whether navigation must wait one render tick.
+   */
+  function resolvePending(): boolean {
+    if (route.value !== 'pending') return false
+    route.value = 'local'
+    return true
+  }
   const appIndex = computed(
     () =>
       new Map(
         commandDataStore.commands
-          .filter((item) => item.subType === 'app')
+          .filter((item) => item.subType === 'app' || item.subType === 'local-shortcut')
           .map((item) => [JSON.stringify([item.path, item.name]), item] as const)
       )
   )
@@ -139,6 +150,7 @@ export function useSearchResults(props: {
           windowStore.searchSources
         ] as const,
       async (_, __, cleanup) => {
+        route.value = 'local'
         extra.value = []
         const scope = parseSearchScope(props.searchQuery)
         if (
@@ -150,7 +162,14 @@ export function useSearchResults(props: {
         )
           return
         const requestId = ++version
-        cleanup(() => client.cancel(sessionId, ++version))
+        const sources = windowStore.searchSources
+        const primary = !sources.plugins && !sources.files && !sources.systemSettings
+        if (primary) route.value = 'pending'
+        const deadline = setTimeout(resolvePending, 180)
+        cleanup(() => {
+          clearTimeout(deadline)
+          client.cancel(sessionId, ++version)
+        })
         try {
           const result = await client.query({
             sessionId,
@@ -163,15 +182,29 @@ export function useSearchResults(props: {
               pastedImage: null
             }
           })
-          if (requestId !== version || result.error || !result.bestSearchResults.length) return
+          if (requestId !== version || result.error) return
+          let missing = false
           // 只使用当前本机索引中的启动目标，保留别名、版本、隐藏和右键菜单信息。
           extra.value = result.bestSearchResults.flatMap((item) => {
             const local = appIndex.value.get(JSON.stringify([item.path, item.name]))
-            return local && !commandDataStore.isCommandDisabled(local) ? [local] : []
+            if (!local) missing = true
+            if (!local || commandDataStore.isCommandDisabled(local)) return []
+            if (!item.highlightRanges?.length) return [local]
+            return [
+              {
+                ...local,
+                matches: [{ key: 'name', value: local.name, indices: item.highlightRanges || [] }]
+              }
+            ]
           })
+          // Incomplete catalogs may lag a just-installed app or a renamed shortcut.
+          if (primary && !missing && extra.value.length && route.value === 'pending')
+            route.value = 'worker'
         } catch {
           // 后台线程重启或不可用时，同步索引仍能独立工作。
         } finally {
+          clearTimeout(deadline)
+          if (requestId === version) resolvePending()
           client.releaseSearch(sessionId, requestId)
         }
       },
@@ -185,11 +218,14 @@ export function useSearchResults(props: {
       return { bestMatches: [], regexMatches: [] }
     }
     const scope = parseSearchScope(props.searchQuery)
-    const results = search(
-      scope.query,
-      undefined,
-      !allowPluginSearch(props.searchQuery, windowStore.searchSources)
-    )
+    const results =
+      route.value !== 'local'
+        ? { bestMatches: [], regexMatches: [] }
+        : search(
+            scope.query,
+            undefined,
+            !allowPluginSearch(props.searchQuery, windowStore.searchSources)
+          )
     return {
       bestMatches: [...results.bestMatches, ...extra.value].filter((command) =>
         isSearchCommandVisible(command, windowStore.searchSources, scope.explicit)
@@ -399,6 +435,7 @@ export function useSearchResults(props: {
     bestSearchResults,
     bestMatches,
     recommendations,
-    allListModeResults
+    allListModeResults,
+    resolvePending
   }
 }

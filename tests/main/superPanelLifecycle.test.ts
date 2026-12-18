@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   active: vi.fn(),
   browserWindow: vi.fn()
 }))
+vi.mock('../../src/main/core/panelSelection', () => ({ readPanelSelection: mocks.copied }))
 vi.mock('electron', () => ({
   ipcMain: {
     on: mocks.on,
@@ -117,7 +118,7 @@ describe('super panel shutdown', () => {
     expect(mocks.dbPut).not.toHaveBeenCalled()
   })
 
-  it('does not show a panel or start a translation when pending clipboard work finishes late', async () => {
+  it('does not show a panel or start a translation when pending selection work finishes late', async () => {
     let finish!: (value: unknown) => void
     mocks.copied.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -125,9 +126,10 @@ describe('super panel shutdown', () => {
       })
     )
     const pending = (manager as any).onMouseTriggerAsync({ x: 10, y: 20 })
-    expect(mocks.simulate).toHaveBeenCalledTimes(1)
+    expect(mocks.copied).toHaveBeenCalledTimes(1)
+    expect(mocks.simulate).toHaveBeenCalledTimes(process.platform === 'win32' ? 0 : 1)
     manager.cleanup()
-    finish({ type: 'text', data: 'fixture', timestamp: 1, sequence: 2 })
+    finish({ type: 'text', text: 'fixture', data: 'fixture', timestamp: 1, sequence: 2 })
     await pending
     expect(mocks.browserWindow).not.toHaveBeenCalled()
     expect(mocks.send).not.toHaveBeenCalled()

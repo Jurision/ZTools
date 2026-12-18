@@ -37,6 +37,16 @@ const isE2ETest = process.env.ZTOOLS_E2E === '1'
 let runtimeShuttingDown = false
 const recordRuntimePhase = createRuntimeLifecycleRecorder(getLogsPath(), process.pid)
 recordRuntimePhase('started')
+// Keep native error handling intact. Never serialize exceptions, URLs or process arguments.
+process.on('uncaughtExceptionMonitor', () => recordRuntimePhase('main-exception'))
+app.on('render-process-gone', (_, _contents, details) => {
+  if (!runtimeShuttingDown && details.reason !== 'clean-exit')
+    recordRuntimePhase('renderer-gone', details.exitCode)
+})
+app.on('child-process-gone', (_, details) => {
+  if (!runtimeShuttingDown && details.reason !== 'clean-exit')
+    recordRuntimePhase('child-gone', details.exitCode)
+})
 
 // Stop native threads before their window and storage consumers are destroyed.
 const cleanupRuntime = createRuntimeCleanup(
@@ -297,6 +307,7 @@ app.whenReady().then(async () => {
   }
 
   applicationInitialized = true
+  recordRuntimePhase('ready')
   if (pendingPanelPaths.length) receivePanelPaths(pendingPanelPaths.splice(0))
 
   // 处理文件关联打开：macOS pending 文件 / Windows 命令行参数

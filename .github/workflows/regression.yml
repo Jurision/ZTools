@@ -1,0 +1,37 @@
+name: Windows regression
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      ZTOOLS_BACKGROUND_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir internal-plugins/setting install --ignore-workspace --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm --dir internal-plugins/setting exec vue-tsc --noEmit
+      - run: pwsh -NoProfile -File scripts/local/recovery.test.ps1
+      - run: pnpm exec vitest run --exclude tests/main/fileSearchWorkerBenchmark.test.ts
+      - run: pnpm exec vitest run tests/main/fileSearchWorkerBenchmark.test.ts --maxWorkers=1
+      - run: node --test local-plugins/calculation-paper-next/core.test.cjs local-plugins/calculation-paper-history/history.test.cjs
+      - run: pnpm exec electron-vite build
+      # Private original paper bundles stay local. No signing or deployment secrets.
+      - run: pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/ime-search.spec.ts tests/e2e/avatar-ai-chat.spec.ts tests/e2e/background-runtime.spec.ts tests/e2e/runtime-lifecycle.spec.ts tests/e2e/super-panel-layout.spec.ts tests/e2e/super-panel-send-to.spec.ts tests/e2e/quick-search.spec.ts tests/e2e/quick-provider-settings.spec.ts tests/e2e/file-search.spec.ts tests/e2e/application-discovery.spec.ts tests/e2e/installed-inventory.spec.ts tests/e2e/windows-launch-compatibility.spec.ts tests/e2e/home-lists.spec.ts tests/e2e/install-events.spec.ts tests/e2e/internal-api-permissions.spec.ts

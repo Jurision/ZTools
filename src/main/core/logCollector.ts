@@ -1,4 +1,5 @@
 import log from 'electron-log'
+import { privateLog } from './logPrivacy'
 
 /**
  * 日志级别类型
@@ -34,9 +35,11 @@ class LogCollector {
 
   /**
    * 安装 electron-log hook，应用启动时调用一次
-   * hook 不影响原有 transport 管道，仅在启用时收集日志
+   * 所有输出先脱敏，仅在启用时收集日志
+   * @returns 无返回值
    */
   install(): void {
+    log.hooks.unshift((message) => ({ ...message, data: privateLog(message.data) }))
     log.hooks.push((message, _transport, transportName) => {
       // 仅拦截 file transport 的日志（避免重复，因为每个 transport 都会触发 hook）
       if (transportName !== 'file') return message

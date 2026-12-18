@@ -18,6 +18,7 @@ import {
   type Point
 } from './panelWheel'
 import { wheelSettings, wheelSettingsKey } from '../../shared/wheelSettings'
+import { readPanelSelection } from './panelSelection'
 import { sendPanelHotkey } from './panelHotkey'
 import { resolvePanelIcons } from './superPanelIcons'
 import { app, BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
@@ -678,7 +679,7 @@ export class SuperPanelManager {
         return { shouldBlock: false }
       }
 
-      // 异步部分：模拟复制、读取剪贴板、显示面板
+      // Windows 只读获取选区，不发送复制按键
       this.onMouseTriggerAsync(cursorPoint)
 
       return { shouldBlock: true }
@@ -688,32 +689,31 @@ export class SuperPanelManager {
     }
   }
 
+  private selectionGeneration = 0
+
   /**
-   * Resolve copied content and show the panel only while its lifecycle is active.
-   * @param cursorPoint Pointer coordinates recorded by the triggering input.
-   * @returns Completion of the trigger, or cancellation during shutdown.
+   * Capture context without touching the Windows clipboard or overwriting a later gesture.
+   * @param cursorPoint Pointer coordinates at gesture start.
+   * @returns Completion of the trigger or cancellation.
    */
   private async onMouseTriggerAsync(cursorPoint: { x: number; y: number }): Promise<void> {
     if (this.disposed) return
+    const generation = ++this.selectionGeneration
     try {
-      const lastSequence = clipboardManager.getLastCopiedSequence()
-
-      // 2. 超级面板触发前，临时提升 macOS 剪贴板轮询频率
-      if (process.platform === 'darwin') {
-        ClipboardMonitor.setClipboardPollingBoost(20, 400)
+      let newContent: ClipboardContent | null
+      if (process.platform === 'win32') {
+        const owner = this.hotkeyTarget?.hwnd
+        newContent = await readPanelSelection(owner, __dirname)
+        if (owner && WindowManager.getActiveWindow()?.hwnd !== owner) return
+      } else {
+        const lastSequence = clipboardManager.getLastCopiedSequence()
+        if (process.platform === 'darwin') ClipboardMonitor.setClipboardPollingBoost(20, 400)
+        WindowManager.simulateKeyboardTap('c', process.platform === 'darwin' ? 'meta' : 'ctrl')
+        newContent = this.convertLastCopiedContent(
+          await clipboardManager.getLastCopiedContent(CLIPBOARD_WAIT_MS, lastSequence)
+        )
       }
-
-      // 3. 模拟复制（Cmd+C on macOS, Ctrl+C on Windows）
-      const modifier = process.platform === 'darwin' ? 'meta' : 'ctrl'
-      WindowManager.simulateKeyboardTap('c', modifier)
-
-      // 4. 等待剪贴板监听捕获本次复制事件
-      const lastCopiedContent = await clipboardManager.getLastCopiedContent(
-        CLIPBOARD_WAIT_MS,
-        lastSequence
-      )
-      if (this.disposed) return
-      const newContent = this.convertLastCopiedContent(lastCopiedContent)
+      if (this.disposed || generation !== this.selectionGeneration) return
       const hasNewContent = !!newContent
 
       // 4. 保存当前剪贴板内容

@@ -80,7 +80,7 @@ export class PluginRedirectAPI {
   }
 
   private handleRedirect(label: string | [string, string], payload?: any): boolean {
-    console.log('[Redirect] 收到插件跳转请求:', { label, payload })
+    console.log('[Redirect] 收到插件跳转请求:')
     try {
       this.processRedirect(label, payload)
       return true
@@ -91,11 +91,11 @@ export class PluginRedirectAPI {
   }
 
   private processRedirect(label: string | [string, string], payload?: any): void {
-    console.log('[Redirect] processRedirect', label, payload)
+    console.log('[Redirect] processRedirect')
 
     // 检查 payload 类型：只支持字符串类型（用于 regex 或 over 类型的匹配指令）
     if (payload !== undefined && payload !== null && typeof payload !== 'string') {
-      console.log('[Redirect] 暂不支持非字符串类型的 payload:', typeof payload, payload)
+      console.log('[Redirect] 暂不支持非字符串类型的 payload:')
       return
     }
 
@@ -238,7 +238,7 @@ export class PluginRedirectAPI {
   }
 
   private redirectSearch(cmdName: string, payload: any): void {
-    console.log('[Redirect] 跳转到搜索页:', { cmdName, payload })
+    console.log('[Redirect] 跳转到搜索页:')
 
     this.toSearchPage()
 

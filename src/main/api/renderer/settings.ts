@@ -270,7 +270,7 @@ export class SettingsAPI {
   private async loadAndApplySettings(): Promise<void> {
     try {
       const data = databaseAPI.dbGet('settings-general')
-      console.log('[Settings] 加载到的设置:', data)
+      console.log('[Settings] 设置已加载')
       // 应用托盘图标显示设置（默认显示，在 if(data) 块外确保首次启动也能创建托盘）
       windowManager.setTrayIconVisible(data?.showTrayIcon ?? true)
       console.log('[Settings] 启动时应用托盘图标显示设置:', data?.showTrayIcon ?? true)

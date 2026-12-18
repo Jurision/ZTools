@@ -1,0 +1,62 @@
+# Resolve only a real managed release, never a launcher supplied by an external backup.
+function Get-ManagedRelease([string]$Releases, [string]$Executable) {
+    $base = [IO.Path]::GetFullPath($Releases).TrimEnd('\') + '\'
+    $file = [IO.Path]::GetFullPath($Executable)
+    if (!$file.StartsWith($base,[StringComparison]::OrdinalIgnoreCase) -or
+        $file.Substring($base.Length) -notmatch '^\d{8}-\d{6}\\win-unpacked\\ZTools\.exe$') { throw 'Invalid managed release' }
+    $dir = Split-Path (Split-Path $file)
+    foreach ($item in @($dir,(Split-Path $file),$file)) {
+        if ((Get-Item -LiteralPath $item -ErrorAction Stop).LinkType) { throw 'Release link not allowed' }
+    }
+    return $dir
+}
+
+# Require the intended host and a new readiness marker, not just a surviving GPU process.
+function Wait-ManagedReady([int]$HostId,[string]$Executable,[string]$Log,[long]$Since,[bool]$RequireReady) {
+    for ($i=0;$i -lt 80;$i++) {
+        $hostProcess = Get-Process -Id $HostId -ErrorAction SilentlyContinue
+        if (!$hostProcess -or $hostProcess.Path -ine $Executable) { throw 'Managed host stopped during startup' }
+        if ($i -ge 12) {
+            if (!$RequireReady) { return }
+            if (Test-Path -LiteralPath $Log) {
+                $phases = @(Get-Content -LiteralPath $Log -Tail 32 | ForEach-Object {
+                    $entry = $_ | ConvertFrom-Json -ErrorAction SilentlyContinue
+                    if ($entry.pid -eq $HostId -and ([DateTimeOffset]$entry.at).ToUnixTimeMilliseconds() -ge $Since) { $entry.phase }
+                })
+                if ($phases -contains 'main-exception') { throw 'Startup exception' }
+                if ($phases -contains 'ready') { return }
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'Application initialization not confirmed'
+}
+
+# Repoint only managed shortcuts and startup. Never overwrite the live profile.
+function Restore-ManagedRelease($Previous,[string]$Root,[string]$Releases,[string]$FailedExe,[string]$RunKey,[string]$Backup,[bool]$Changed) {
+    $old = $Previous.releaseExe
+    $dir = Get-ManagedRelease $Releases $old
+    $current = @(Get-Process ZTools -ErrorAction SilentlyContinue)
+    if ($current.Count -and !@($current | Where-Object Path -ne $FailedExe).Count) {
+        Request-ManagedZToolsQuit $FailedExe
+    }
+    if (@(Get-Process ZTools -ErrorAction SilentlyContinue | Where-Object Path -ne $old).Count) { throw 'Another host is still running; recovery paused' }
+    if ($Changed) {
+        if ((Get-ItemPropertyValue -LiteralPath $RunKey -Name 'top.z-tools').Trim('"') -notin @($old,$FailedExe)) { throw 'Startup changed externally' }
+        $saved = Join-Path $Backup 'managed-shortcuts.json'
+        if (Test-Path -LiteralPath $saved) {
+            foreach ($entry in (Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json)) {
+                Copy-Item -LiteralPath $entry.backup -Destination $entry.path -Force
+            }
+        }
+        & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $old -ReleasesRoot $Releases
+        Set-ItemProperty -LiteralPath $RunKey -Name 'top.z-tools' -Value ('"'+$old+'"')
+        Copy-Item -LiteralPath (Join-Path $Backup 'active-release.json') -Destination (Join-Path $Root '.local-work\active-release.json') -Force
+        Set-Content -LiteralPath (Join-Path $Root '.local-work\latest-release.txt') -Value $dir
+    }
+    if (!(Get-Process ZTools -ErrorAction SilentlyContinue)) {
+        $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $started = & (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $old
+        Wait-ManagedReady $started $old (Join-Path $env:USERPROFILE '.ztools\logs\runtime-lifecycle.jsonl') $since (Test-Path (Join-Path $dir 'ready-v1.txt'))
+    }
+}

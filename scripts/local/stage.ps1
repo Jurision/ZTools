@@ -22,6 +22,8 @@ try {
         "owner: ZToolsCenter`nrepo: ZTools`nprovider: github`nupdaterCacheDirName: ztools-updater`n")
     & node scripts/local/package-plugin.cjs $release
     if ($LASTEXITCODE) { throw 'Plugin packaging failed' }
+    if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\out\main\PanelSelection.exe'))) { throw 'Missing selection reader' }
+    Set-Content -LiteralPath (Join-Path $release 'ready-v1.txt') -Value '1' -Encoding ascii
     # Signal only releases that understand the single-instance update request.
     Set-Content -LiteralPath (Join-Path $release 'update-quit-v1.txt') -Value '1' -Encoding ascii
     Get-ChildItem -LiteralPath $release -Recurse -File | ForEach-Object {

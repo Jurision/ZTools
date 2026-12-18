@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import svgLoader from 'vite-svg-loader'
@@ -34,7 +35,40 @@ export default defineConfig({
         '@platform-updater': getPlatformUpdaterEntry()
       }
     },
-    plugins: [externalizeDepsPlugin()],
+    plugins: [
+      externalizeDepsPlugin(),
+      {
+        name: 'windows-read-only-selection',
+        apply: 'build',
+        /**
+         * Build the isolated UI Automation reader alongside the Windows host.
+         * @returns No value.
+         * @throws When the installed framework cannot compile the reader.
+         */
+        writeBundle() {
+          if (process.platform !== 'win32') return
+          const net = resolve(
+            process.env.SystemRoot || 'C:\\Windows',
+            'Microsoft.NET/Framework64/v4.0.30319'
+          )
+          execFileSync(
+            resolve(net, 'csc.exe'),
+            [
+              '/nologo',
+              '/optimize+',
+              '/out:out/main/PanelSelection.exe',
+              '/r:System.Web.Extensions.dll',
+              '/r:Microsoft.CSharp.dll',
+              ...['UIAutomationClient', 'UIAutomationTypes', 'WindowsBase'].map(
+                (name) => '/r:' + resolve(net, 'WPF', name + '.dll')
+              ),
+              resolve(__dirname, 'scripts/local/PanelSelection.cs')
+            ],
+            { windowsHide: true, stdio: 'inherit' }
+          )
+        }
+      }
+    ],
     build: {
       rollupOptions: {
         input: {

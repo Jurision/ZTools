@@ -310,7 +310,7 @@ export class ClipboardManager {
       if (item) {
         // 连续复制相同内容时跳过记录（保留顺序去重）
         if (item.hash && item.hash === this.lastSavedHash) {
-          console.log('[Clipboard] 连续重复内容，跳过保存:', item.preview)
+          console.log('[Clipboard] 连续重复内容，跳过保存:')
           return
         }
         await this.saveItem(item as ClipboardItem)
@@ -351,7 +351,7 @@ export class ClipboardManager {
 
       if (os.platform() === 'darwin' || os.platform() === 'win32') {
         files = readClipboardFiles()
-        console.log('[Clipboard] 读取到的文件列表:', files)
+        console.log('[Clipboard] 读取到的文件列表:', files.length)
       }
 
       if (!Array.isArray(files) || files.length === 0) {
@@ -535,12 +535,7 @@ export class ClipboardManager {
       await lmdbInstance.promises.put(doc)
       if (this.disposed) return
 
-      console.log(
-        '剪贴板记录已保存:',
-        item.type,
-        item.preview,
-        item.appName ? `来自: ${item.appName}` : ''
-      )
+      console.log('剪贴板记录已保存:', item.type)
 
       // 检查并清理旧记录
       await this.checkAndCleanOldItems()
@@ -635,7 +630,7 @@ export class ClipboardManager {
             if (this.disposed) return
             await fs.unlink(item.imagePath!)
             totalSize -= stat.size
-            console.log('[Clipboard] 删除旧图片:', item.imagePath)
+            console.log('[Clipboard] 删除旧图片:')
           } catch {
             // 文件已不存在
           }
@@ -764,7 +759,7 @@ export class ClipboardManager {
         if (doc.type === 'image' && doc.imagePath) {
           try {
             await fs.unlink(doc.imagePath)
-            console.log('[Clipboard] 删除图片文件:', doc.imagePath)
+            console.log('[Clipboard] 删除图片文件:')
           } catch {
             // 文件可能已被删除
           }
@@ -853,7 +848,7 @@ export class ClipboardManager {
 
       // 如果内容一致，不执行写回和删除操作
       if (isSame) {
-        console.log('[Clipboard] 剪贴板内容与要写回的内容一致，跳过操作:', item.type, item.preview)
+        console.log('[Clipboard] 剪贴板内容与要写回的内容一致，跳过操作:', item.type)
         return true
       }
 
@@ -888,7 +883,7 @@ export class ClipboardManager {
             try {
               const filePaths = item.files.map((f: FileItem) => f.path)
               writeClipboardFiles(filePaths)
-              console.log('[Clipboard] 文件列表已写回剪贴板:', filePaths)
+              console.log('[Clipboard] 文件列表已写回剪贴板:', filePaths.length)
               return true
             } catch (error) {
               console.error('[Clipboard] 写回文件列表失败:', error)

@@ -260,7 +260,11 @@ export class CommandSearchEngine {
     if (request.intent === 'applications') {
       if (query.text)
         result.bestSearchResults = this.names(
-          this.catalog.commands.filter((item) => item.type === 'direct' && item.subType === 'app'),
+          this.catalog.commands.filter(
+            (item) =>
+              item.type === 'direct' &&
+              (item.subType === 'app' || item.subType === 'local-shortcut')
+          ),
           query,
           work
         )

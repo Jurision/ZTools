@@ -92,6 +92,7 @@ export class AppsAPI {
   private hasNotifiedFirstAppsReady = false
   private seed?: Promise<InstallHistory | undefined>
   private pendingSeed?: { file: string; source: string }
+  private coldScan?: Promise<AppsCacheRefreshResult>
   private refreshQueue: Promise<unknown> = Promise.resolve()
 
   /**
@@ -456,7 +457,11 @@ export class AppsAPI {
 
     // 缓存缺失、版本过旧或图标格式失效时执行一次修复性扫描。
     console.log('[Commands] 应用缓存不可用，开始扫描应用...')
-    const { apps } = await this.scanAndCacheApps(currentUwpPackageSnapshot)
+    // Share startup recovery between renderer and worker; explicit refreshes still queue independently.
+    this.coldScan ??= this.scanAndCacheApps(currentUwpPackageSnapshot).finally(() => {
+      this.coldScan = undefined
+    })
+    const { apps } = await this.coldScan
     this.notifyFirstAppsReady()
     return apps
   }
