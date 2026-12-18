@@ -884,7 +884,7 @@ test('edits panel presentation and adds files, directories and installed apps', 
   }
 })
 test('wheel saves independent directions and launches once on release without taking focus', async () => {
-  test.setTimeout(90000)
+  test.setTimeout(150000)
   if (process.platform !== 'win32') return
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-wheel-'))
   const legacyRoot = path.join(dataRoot, 'legacy')
@@ -911,7 +911,16 @@ test('wheel saves independent directions and launches once on release without ta
         { type: 'panel-hotkey', path: 'Win+V', name: 'Clipboard', hotkeyMode: 'global' }
       ])
     )
-    await app.evaluate(({ shell }) => {
+    await app.evaluate(({ shell, ipcMain }) => {
+      ipcMain.removeHandler('get-apps')
+      ipcMain.handle('get-apps', () => [
+        { name: 'WheelFixture', path: 'C:/fake/WheelFixture.exe', type: 'direct' }
+      ])
+      ipcMain.removeHandler('super-panel:pick-asset')
+      ipcMain.handle('super-panel:pick-asset', () => ({
+        value:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      }))
       const seen: string[] = []
       ;(globalThis as any).wheelSeen = seen
       shell.openExternal = async (url) => {
@@ -923,18 +932,165 @@ test('wheel saves independent directions and launches once on release without ta
     const panel = app.windows().find((w) => w !== host)!
     await expect(panel.locator('.super-panel')).toBeAttached()
     await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
-    await panel.getByRole('button', { name: '快捷轮盘' }).click()
-    const dialog = panel.getByRole('dialog', { name: '快捷轮盘' })
-    await expect(dialog.getByText('Docs（当前）')).toBeAttached()
-    await dialog.getByLabel('↑ 上', { exact: true }).selectOption('-1')
-    await dialog.getByLabel('→ 右', { exact: true }).selectOption('0')
-    await dialog.getByText('保存', { exact: true }).click()
+    const dialog = panel.locator('.wheel-editor')
+    /**
+     * Locate a direction in the live editor.
+     * @param i Clockwise position from the top.
+     * @returns Interactive slot.
+     */
+    const slot = (i: number) => dialog.locator('[data-wheel-slot="' + i + '"]')
+    const btn = panel.getByRole('button', { name: '快捷轮盘', exact: true })
+    // Start from the actual panel grid, open the preview by hovering the wheel icon.
+    const source = await panel
+      .locator('.pinned-grid .grid-item')
+      .filter({ hasText: 'Docs' })
+      .boundingBox()
+    const header = await btn.boundingBox()
+    if (!source || !header) throw Error('missing wheel drag source')
+    await panel.mouse.move(source.x + source.width / 2, source.y + source.height / 2)
+    await panel.mouse.down()
+    await panel.mouse.move(header.x + header.width / 2, header.y + header.height / 2, { steps: 8 })
+    await expect(slot(0)).toHaveAttribute('title', 'Docs')
+    const target = await slot(4).boundingBox()
+    if (!target) throw Error('no preview slot')
+    await panel.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 4 })
+    await panel.mouse.up()
+    await expect(slot(4)).toHaveAttribute('title', 'Docs')
+    // Opaque editor even when Windows injects transparent acrylic or mica underneath.
+    await expect(panel.locator('.pinned-header')).toBeHidden()
+    await expect(panel.locator('.pinned-grid')).toBeHidden()
+    for (const scheme of ['dark', 'light'] as const) {
+      await panel.emulateMedia({ colorScheme: scheme })
+      await panel.evaluate(
+        (material) => {
+          document.documentElement.classList.add('os-windows')
+          document.documentElement.setAttribute('data-material', material)
+          document.documentElement.style.setProperty('--bg-color', 'transparent')
+        },
+        scheme === 'dark' ? 'mica' : 'acrylic'
+      )
+      const surface = scheme === 'dark' ? 'rgb(40, 43, 49)' : 'rgb(247, 248, 250)'
+      await expect(dialog).toHaveCSS('background-color', surface)
+      await expect(dialog.locator('nav')).toHaveCSS('background-color', surface)
+      expect(
+        await dialog.evaluate((el) => {
+          const rect = el.getBoundingClientRect()
+          // DOMRect is fractional at Windows display scaling, while innerWidth is integral.
+          return [rect.left, rect.top, rect.width - innerWidth, rect.height - innerHeight].map(
+            (value) => Math.round(Math.abs(value))
+          )
+        })
+      ).toEqual([0, 0, 0, 0])
+    }
+    await slot(4).click({ button: 'right' })
+    await expect(dialog.getByRole('menu')).toHaveCSS('background-color', 'rgb(247, 248, 250)')
+    await dialog.getByRole('menuitem', { name: '移出轮盘' }).click()
+    await expect(slot(4)).toHaveAttribute('title', '添加快捷方式')
+    await slot(0).dragTo(slot(2))
+    await expect(slot(2)).toHaveAttribute('title', 'Docs')
+    await expect(slot(0)).toHaveAttribute('title', '添加快捷方式')
+    await slot(2).click({ button: 'right' })
+    await dialog.getByRole('menuitem', { name: '编辑名称和图标' }).click()
+    const form = dialog.locator('dialog[open]')
+    await form.getByRole('button', { name: '选择图标' }).click()
+    await expect(form.locator('.icon-row img')).toHaveJSProperty('naturalWidth', 1)
+    await form.getByLabel('名称').fill('Wheel Docs')
+    await form.getByText('保存', { exact: true }).click()
+    await expect(slot(2)).toHaveAttribute('title', 'Wheel Docs')
+    await slot(6).click()
+    await dialog.getByText('＋ 添加应用或快捷方式').click()
+    await form.getByPlaceholder('应用名称').fill('WheelFixture')
+    await form.locator('.choices button').filter({ hasText: 'WheelFixture' }).first().click()
+    await form.getByText('保存', { exact: true }).click()
+    await expect(slot(6)).toHaveAttribute('title', 'WheelFixture')
+    await dialog.getByText('手感与大小').click()
+    for (const [label, n] of [
+      ['长按时间', 410],
+      ['轮盘直径', 360],
+      ['取消半径', 52],
+      ['图标大小', 48]
+    ] as const) {
+      await dialog.getByRole('slider', { name: label }).evaluate((el, value) => {
+        ;(el as HTMLInputElement).value = String(value)
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }, n)
+    }
+    await dialog.locator('header .save').click()
+    await expect(dialog).not.toBeAttached()
+    expect(
+      await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-settings'))
+    ).toEqual({ holdMs: 410, diameter: 360, deadZone: 52, iconSize: 48 })
+    expect(
+      await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
+    ).toHaveLength(2)
+    await expect(panel.locator('.pinned-header')).toBeVisible()
+    await expect(panel.locator('.pinned-grid')).toBeVisible()
+    // Stale automatic images must resolve like the wheel itself. Never rewrite the saved pins.
+    await host.evaluate(async () => {
+      const api = (window as any).ztools
+      const icon =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+      await api.dbPut('cached-commands', [
+        { name: 'Refreshed', type: 'direct', path: 'C:/fake/fresh.exe', icon }
+      ])
+      await api.dbPut('super-panel-pinned', [
+        {
+          name: 'Refreshed',
+          type: 'direct',
+          path: 'C:/fake/fresh.exe',
+          icon: 'data:image/png;base64,broken'
+        },
+        {
+          name: 'Missing',
+          type: 'direct',
+          path: 'C:/fake/missing.exe',
+          icon: 'data:image/png;base64,broken'
+        },
+        { name: 'Custom', type: 'direct', path: 'C:/fake/custom.exe', panelIcon: icon }
+      ])
+    })
+    await btn.click()
+    const choices = dialog.locator('aside .choices button')
+    for (const name of ['Refreshed', 'Custom'])
+      await expect(choices.filter({ hasText: name }).locator('img')).toHaveJSProperty(
+        'naturalWidth',
+        1
+      )
+    await expect(choices.filter({ hasText: 'Missing' }).locator('.fallback')).toHaveCount(1)
+    expect(
+      await host.evaluate(
+        async () => (await (window as any).ztools.dbGet('super-panel-pinned'))[0].icon
+      )
+    ).toContain('broken')
+    await expect(slot(2)).toHaveAttribute('title', 'Wheel Docs')
+    await expect(dialog.locator('header')).toHaveCSS('-webkit-app-region', 'drag')
+    await expect(dialog.locator('header .save')).toHaveCSS('-webkit-app-region', 'no-drag')
+    await expect(dialog.locator('.workspace')).toHaveCSS('-webkit-app-region', 'no-drag')
+    // Start on the actual image and drop near the outside edge of an occupied sector.
+    const dial = await dialog.locator('.dial.preview').boundingBox()
+    const image = await slot(2).locator('img').boundingBox()
+    if (!dial || !image) throw new Error('wheel unavailable')
+    await panel.mouse.move(image.x + image.width / 2, image.y + image.height / 2)
+    await panel.mouse.down()
+    await panel.mouse.move(dial.x + dial.width * 0.91, dial.y + dial.height * 0.28, { steps: 3 })
+    await expect(dialog.locator('.wheel-ghost img')).toHaveCount(1)
+    await expect(slot(1)).toHaveClass(/chosen/)
+    await panel.mouse.up()
+    await expect(dialog.locator('.wheel-ghost')).toHaveCount(0)
+    await expect(slot(1)).toHaveAttribute('title', 'Wheel Docs')
+    await expect(slot(2)).toHaveAttribute('title', 'Clipboard')
+    await slot(1).dragTo(dialog.locator('.hub'))
+    await expect(slot(1)).toHaveAttribute('title', 'Wheel Docs')
+    await slot(2).click()
+    await dialog.getByText('移出', { exact: true }).click()
+    await dialog.locator('header').getByText('取消').click()
     await expect(dialog).not.toBeAttached()
     const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-v1'))
     expect(saved).toHaveLength(8)
     expect(saved[0]).toBeNull()
     expect(saved[1].hotkeyMode).toBe('global')
     expect(saved[2].name).toBe('Docs')
+    expect(saved[2].panelIcon).toMatch(/^data:image\/png;base64,/)
     await host.evaluate(() => (window as any).ztools.dbPut('super-panel-pinned', []))
     /**
      * Drive the actual isolated controller with fake positions and no input hook.
@@ -958,7 +1114,8 @@ test('wheel saves independent directions and launches once on release without ta
     await wheel.waitForLoadState('load')
     await gesture('begin')
     await gesture('move', 780)
-    await expect(wheel.locator('.hub strong')).toHaveText('Docs')
+    await expect(wheel.locator('.hub strong')).toHaveText('Wheel Docs')
+    await expect(wheel.locator('[data-wheel-slot="2"] img')).toHaveJSProperty('naturalWidth', 1)
     await expect(wheel.locator('.spoke.chosen')).toHaveCount(1)
     await gesture('end')
     await gesture('begin')
@@ -968,11 +1125,34 @@ test('wheel saves independent directions and launches once on release without ta
     await gesture('end', 300, 100)
     expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([])
     await gesture('begin')
-    await gesture('end', 500)
+    await gesture('move', 500)
+    await gesture('end', 500, 190)
     await gesture('end', 500)
     expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([
       'https://example.org/'
     ])
+    // A dismissed editor must not become the first compositor frame of the next summon.
+    await btn.click()
+    await expect(slot(2)).toHaveAttribute('title', 'Wheel Docs')
+    await slot(2).click()
+    await dialog.getByText('移出', { exact: true }).click()
+    const panelWindow = await app.browserWindow(panel)
+    const closed = panel.waitForEvent('close', { timeout: 8000 })
+    await panelWindow.evaluate((win) => {
+      win.emit('blur')
+    })
+    await closed
+    await preparePanel(app)
+    await expect.poll(() => app.windows().length).toBe(3)
+    const fresh = app.windows().find((p) => p !== wheel && p !== host)!
+    await expect(fresh.locator('.super-panel')).toBeAttached()
+    await expect(fresh.locator('.wheel-editor')).toHaveCount(0)
+    await fresh.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    await expect(fresh.locator('.pinned-header')).toBeVisible()
+    await expect(fresh.locator('.wheel-editor')).toHaveCount(0)
+    expect(await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-v1'))).toEqual(
+      saved
+    )
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((w) => w.isVisible())

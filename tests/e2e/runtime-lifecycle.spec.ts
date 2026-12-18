@@ -1,12 +1,15 @@
 import { test, expect, _electron as electron, type ElectronApplication } from '@playwright/test'
 import fs from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import os from 'node:os'
 import path from 'node:path'
 
 const projectRoot = path.resolve(__dirname, '../..')
 
-for (const directExit of [false, true]) {
-  test(`hidden runtime ${directExit ? 'direct exit' : 'idle and normal quit'} releases subscriptions`, async () => {
+for (const mode of ['normal', 'direct', ...(process.platform === 'win32' ? ['update'] : [])]) {
+  const directExit = mode === 'direct'
+  test(`hidden runtime ${mode} quit releases subscriptions`, async () => {
     const soakMs = directExit ? 0 : Number(process.env.ZTOOLS_STABILITY_TEST_MS || 1000)
     test.setTimeout(soakMs + 90_000)
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-runtime-lifecycle-'))
@@ -54,7 +57,38 @@ for (const directExit of [false, true]) {
           await page.waitForTimeout(Math.min(5000, soakMs - (Date.now() - start)))
       } while (Date.now() - start < soakMs)
 
-      if (directExit) {
+      if (mode === 'update') {
+        // A stale PID must neither close nor show the primary instance.
+        // Playwright can return a wrapper process on Windows. Address the Electron host itself.
+        const { exe, hostPid } = await application.evaluate(() => ({
+          exe: process.execPath,
+          hostPid: process.pid
+        }))
+        const env = {
+          ...process.env,
+          ZTOOLS_E2E: '1',
+          ZTOOLS_BACKGROUND_TEST: '1',
+          ZTOOLS_DATA_ROOT: root,
+          ZTOOLS_LEGACY_USER_DATA_PATH: legacy
+        }
+        await promisify(execFile)(exe, [projectRoot, '--ztools-update-quit=0:' + Date.now()], {
+          env,
+          windowsHide: true,
+          timeout: 12000
+        })
+        expect(
+          await application.evaluate(({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows().some((w) => w.isVisible())
+          )
+        ).toBe(false)
+        const closed = application.waitForEvent('close', { timeout: 18000 })
+        await promisify(execFile)(
+          exe,
+          [projectRoot, '--ztools-update-quit=' + hostPid + ':' + Date.now()],
+          { env, windowsHide: true, timeout: 12000 }
+        )
+        await closed
+      } else if (directExit) {
         const closed = application.waitForEvent('close')
         await application.evaluate(() => {
           setTimeout(() => process.exit(0), 50)
@@ -78,9 +112,7 @@ for (const directExit of [false, true]) {
         )
         expect(phases.indexOf('will-quit')).toBeGreaterThan(phases.indexOf('listeners-stopped'))
       }
-      console.log(
-        `Lifecycle validation: mode=${directExit ? 'direct-exit' : 'normal'} elapsedMs=${Date.now() - start} exitCode=0`
-      )
+      console.log(`Lifecycle validation: mode=${mode} elapsedMs=${Date.now() - start} exitCode=0`)
       application = undefined
     } finally {
       await application?.close()

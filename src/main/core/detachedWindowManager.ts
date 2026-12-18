@@ -18,6 +18,16 @@ import {
   resolveDetachedWindowTitlebarHeight
 } from '../../shared/mainWindowLayout'
 
+/**
+ * Electron 可能先释放插件页面，随后才发出宿主的 closed 事件。
+ * @param view 独立窗口持有的插件视图
+ * @returns 仍可操作的页面，或已释放时的 undefined
+ */
+function liveContents(view: WebContentsView): Electron.WebContents | undefined {
+  const contents = view.webContents
+  return contents && !contents.isDestroyed() ? contents : undefined
+}
+
 export const DETACHED_TITLEBAR_HEIGHT = STANDARD_DETACHED_WINDOW_TITLEBAR_HEIGHT
 const MIN_WINDOW_WIDTH = 400
 const MIN_WINDOW_HEIGHT = 300
@@ -220,6 +230,9 @@ class DetachedWindowManager {
     // 后台测试只验证嵌入视图，不创建可抢占桌面的独立窗口。
     if (process.env.ZTOOLS_BACKGROUND_TEST === '1') return null
     try {
+      const initialContents = liveContents(pluginView)
+      if (!initialContents) return null
+      let focusTimer: ReturnType<typeof setTimeout> | undefined
       const windowId = uuidv4()
 
       // 新窗口直接使用持久化密度，避免标题栏首次显示后再跳变。
@@ -295,6 +308,7 @@ class DetachedWindowManager {
 
       // 标题栏加载完成后发送插件信息，并添加插件视图
       win.webContents.on('did-finish-load', () => {
+        if (win.isDestroyed() || !liveContents(pluginView)) return
         console.log('[DetachedWindow] 标题栏加载完成，发送插件信息', {
           pluginName,
           options
@@ -327,19 +341,18 @@ class DetachedWindowManager {
         win.contentView.addChildView(pluginView)
 
         // 如果需要自动聚焦子输入框，延迟聚焦搜索框（等待 DOM 渲染完成）
-        if (options.autoFocusSubInput === true) {
-          setTimeout(() => {
+        clearTimeout(focusTimer)
+        focusTimer = setTimeout(() => {
+          // 延迟期间宿主或插件可能已单独关闭。
+          const contents = liveContents(pluginView)
+          if (win.isDestroyed() || !contents || !this.detachedWindowMap.has(windowId)) return
+          if (options.autoFocusSubInput === true) {
             win.webContents.focus()
-            win.webContents.send('focus-sub-input')
-          }, 100) // 延迟 100ms，确保 Vue 组件已经渲染
-        } else {
-          // 插件视图聚焦：分离前焦点在插件上，分离后恢复插件焦点
-          setTimeout(() => {
-            if (!pluginView.webContents.isDestroyed()) {
-              pluginView.webContents.focus()
-            }
-          }, 100)
-        }
+            if (!win.isDestroyed()) win.webContents.send('focus-sub-input')
+          } else {
+            contents.focus()
+          }
+        }, 100)
       })
 
       // 监听窗口大小变化
@@ -382,7 +395,8 @@ class DetachedWindowManager {
       this.detachedWindowMap.set(windowId, windowInfo)
 
       // 监听窗口关闭
-      win.on('closed', () => {
+      win.once('closed', () => {
+        clearTimeout(focusTimer)
         this.detachedWindowMap.delete(windowId)
         this.suppressedSizePersistenceWindows.delete(windowId)
         const timer = this.resizeSaveTimers.get(windowId)
@@ -393,9 +407,7 @@ class DetachedWindowManager {
         // 关闭该插件通过 createBrowserWindow 创建的所有独立窗口
         pluginWindowManager.closeByPlugin(pluginPath)
         // 销毁插件视图的 webContents
-        if (!pluginView.webContents.isDestroyed()) {
-          pluginView.webContents.close()
-        }
+        liveContents(pluginView)?.close()
         console.log(`[DetachedWindow] 分离窗口已关闭: ${pluginName}`)
         // 更新 Dock 图标显示状态
         this.updateDockVisibility()
@@ -412,10 +424,11 @@ class DetachedWindowManager {
         windowInfo.lastFocusTarget = 'titlebar'
       })
 
-      pluginView.webContents.on('focus', () => {
+      initialContents.on('focus', () => {
         windowInfo.lastFocusTarget = 'plugin'
-        if (!pluginView.webContents.isDestroyed()) {
-          devToolsShortcut.register(pluginView.webContents, () => {
+        if (!win.isDestroyed() && liveContents(pluginView)) {
+          devToolsShortcut.register(initialContents, () => {
+            if (win.isDestroyed() || !liveContents(pluginView)) return
             if (windowInfo.toggleDevTools) {
               const result = windowInfo.toggleDevTools(pluginView.webContents, pluginPath)
               if (!result.success && result.error) {
@@ -433,12 +446,12 @@ class DetachedWindowManager {
         }
       })
 
-      pluginView.webContents.on('blur', () => {
+      initialContents.on('blur', () => {
         devToolsShortcut.unregister()
       })
 
       // 拦截外部链接跳转，使用系统默认浏览器打开
-      registerExternalLinkInterceptor(pluginView.webContents)
+      registerExternalLinkInterceptor(initialContents)
 
       // 窗口失焦时快照焦点状态（此时 lastFocusTarget 还是正确的）
       win.on('blur', () => {
@@ -449,9 +462,7 @@ class DetachedWindowManager {
       // （此时 webContents focus 事件已经把 lastFocusTarget 覆盖成 titlebar 了）
       win.on('focus', () => {
         if (windowInfo.savedFocusTarget === 'plugin') {
-          if (!pluginView.webContents.isDestroyed()) {
-            pluginView.webContents.focus()
-          }
+          if (!win.isDestroyed()) liveContents(pluginView)?.focus()
         }
       })
 
@@ -467,7 +478,9 @@ class DetachedWindowManager {
   }
 
   /**
-   * 设置标题栏 IPC 通信
+   * 设置标题栏 IPC 通信，宿主销毁后跳过迟到的请求。
+   * @param windowId 分离窗口标识
+   * @returns 无返回值
    */
   private setupTitlebarIPC(windowId: string): void {
     const windowInfo = this.detachedWindowMap.get(windowId)
@@ -478,8 +491,7 @@ class DetachedWindowManager {
     // 使用闭包保存 windowInfo，避免后续查找
     const handleTitlebarAction = (_event: Electron.IpcMainEvent, action: string): void => {
       // 验证事件来自这个窗口
-      if (_event.sender.id !== win.webContents.id) return
-      if (win.isDestroyed()) return
+      if (win.isDestroyed() || _event.sender.id !== win.webContents?.id) return
 
       switch (action) {
         case 'minimize':
@@ -501,7 +513,7 @@ class DetachedWindowManager {
           win.webContents.send('pin-state-changed', windowInfo.isAlwaysOnTop)
           break
         case 'open-devtools':
-          if (!pluginView.webContents.isDestroyed()) {
+          if (!win.isDestroyed() && liveContents(pluginView)) {
             if (windowInfo.toggleDevTools) {
               const result = windowInfo.toggleDevTools(
                 pluginView.webContents,
@@ -522,8 +534,8 @@ class DetachedWindowManager {
 
     const handleSearchInput = (_event: Electron.IpcMainEvent, value: string): void => {
       // 验证事件来自这个窗口
-      if (_event.sender.id !== win.webContents.id) return
-      if (!pluginView.webContents.isDestroyed()) {
+      if (win.isDestroyed() || _event.sender.id !== win.webContents?.id) return
+      if (!win.isDestroyed() && liveContents(pluginView)) {
         // 发送对象格式，和主窗口保持一致
         pluginView.webContents.send('sub-input-change', { text: value })
       }
@@ -531,7 +543,7 @@ class DetachedWindowManager {
 
     const handleTitlebarDblClick = (_event: Electron.IpcMainEvent): void => {
       // 验证事件来自这个窗口
-      if (_event.sender.id !== win.webContents.id) return
+      if (win.isDestroyed() || _event.sender.id !== win.webContents?.id) return
       if (win.isMaximized()) {
         win.unmaximize()
       } else {
@@ -541,8 +553,8 @@ class DetachedWindowManager {
 
     const handleSendArrowKey = (_event: Electron.IpcMainEvent, keyEvent: any): void => {
       // 验证事件来自这个窗口
-      if (_event.sender.id !== win.webContents.id) return
-      if (!pluginView.webContents.isDestroyed()) {
+      if (win.isDestroyed() || _event.sender.id !== win.webContents?.id) return
+      if (!win.isDestroyed() && liveContents(pluginView)) {
         // 发送方向键到插件
         pluginView.webContents.sendInputEvent(keyEvent)
       }
@@ -550,7 +562,7 @@ class DetachedWindowManager {
 
     const handleShowPluginMenu = (_event: Electron.IpcMainEvent, menuItems: any[]): void => {
       // 验证事件来自这个窗口
-      if (_event.sender.id !== win.webContents.id) return
+      if (win.isDestroyed() || _event.sender.id !== win.webContents?.id) return
 
       // 构建菜单
       const menu = Menu.buildFromTemplate(
@@ -560,7 +572,7 @@ class DetachedWindowManager {
           checked: item.checked,
           click: () => {
             // 返回点击结果给标题栏
-            win.webContents.send('detached-menu-result', { id: item.id })
+            if (!win.isDestroyed()) win.webContents.send('detached-menu-result', { id: item.id })
           }
         }))
       )
@@ -604,7 +616,11 @@ class DetachedWindowManager {
    */
   public focusByPlugin(pluginPath: string): boolean {
     for (const windowInfo of this.detachedWindowMap.values()) {
-      if (windowInfo.pluginPath === pluginPath && !windowInfo.window.isDestroyed()) {
+      if (
+        windowInfo.pluginPath === pluginPath &&
+        !windowInfo.window.isDestroyed() &&
+        liveContents(windowInfo.view)
+      ) {
         if (windowInfo.window.isMinimized()) windowInfo.window.restore()
         // fix: macOS 上分离窗口即使已经是显示状态，也可能被其他 App/window 完全盖住，
         // 单独 focus() 不一定能提升窗口层级，所以先 show() 再 focus()，确保重入插件时窗口前置。
@@ -621,7 +637,11 @@ class DetachedWindowManager {
    */
   public getViewByPlugin(pluginPath: string): WebContentsView | null {
     for (const windowInfo of this.detachedWindowMap.values()) {
-      if (windowInfo.pluginPath === pluginPath && !windowInfo.window.isDestroyed()) {
+      if (
+        windowInfo.pluginPath === pluginPath &&
+        !windowInfo.window.isDestroyed() &&
+        liveContents(windowInfo.view)
+      ) {
         return windowInfo.view
       }
     }
@@ -765,7 +785,7 @@ class DetachedWindowManager {
    */
   public getWindowByPluginWebContents(webContentsId: number): BrowserWindow | null {
     for (const windowInfo of this.detachedWindowMap.values()) {
-      if (windowInfo.view.webContents.id === webContentsId) {
+      if (!windowInfo.window.isDestroyed() && liveContents(windowInfo.view)?.id === webContentsId) {
         return windowInfo.window
       }
     }
@@ -809,7 +829,7 @@ class DetachedWindowManager {
    */
   public setExpendHeight(webContentsId: number, height: number): void {
     for (const info of this.detachedWindowMap.values()) {
-      if (info.view.webContents.id === webContentsId) {
+      if (liveContents(info.view)?.id === webContentsId) {
         if (info.window.isDestroyed()) return
 
         const bounds = info.window.getContentBounds()
@@ -843,7 +863,7 @@ class DetachedWindowManager {
         return true
       }
       // 检查插件视图的 WebContents
-      if (!info.view.webContents.isDestroyed() && info.view.webContents.id === webContents.id) {
+      if (liveContents(info.view)?.id === webContents.id) {
         return true
       }
     }
@@ -860,10 +880,7 @@ class DetachedWindowManager {
           // 向标题栏页面发送
           info.window.webContents.send(channel, ...args)
         }
-        if (!info.view.webContents.isDestroyed()) {
-          // 向插件内容页面发送
-          info.view.webContents.send(channel, ...args)
-        }
+        liveContents(info.view)?.send(channel, ...args)
       } catch (error) {
         console.error(`[DetachedWindow] 广播消息到分离窗口 ${windowId} 失败:`, error)
       }
@@ -879,12 +896,10 @@ class DetachedWindowManager {
     const tasks: Promise<unknown>[] = []
     // 只操作插件内容视图，不修改分离窗口的宿主标题栏页面。
     for (const info of this.detachedWindowMap.values()) {
-      if (!info.view.webContents.isDestroyed()) {
-        // 捕获窗口销毁竞态导致的同步异常，避免主题广播被单个窗口中断。
-        tasks.push(
-          Promise.resolve().then(() => info.view.webContents.executeJavaScript(script, true))
-        )
-      }
+      // 在微任务实际运行时检查，避免期间页面已被释放。
+      tasks.push(
+        Promise.resolve().then(() => liveContents(info.view)?.executeJavaScript(script, true))
+      )
     }
     await Promise.allSettled(tasks)
   }

@@ -1233,7 +1233,7 @@ export class PluginManager {
       const isDetached = detachedWindows.some((w) => w.pluginPath === pluginPath)
       if (isDetached) {
         const detachedView = detachedWindowManager.getViewByPlugin(pluginPath)
-        if (detachedView && !detachedView.webContents.isDestroyed()) {
+        if (detachedView) {
           sendPluginLifecycle(detachedView, 'PluginOut', true)
         }
         // 关闭该插件创建的所有独立窗口
@@ -1303,9 +1303,8 @@ export class PluginManager {
 
     // 关闭所有分离窗口中的插件
     for (const detachedWindow of detachedWindowManager.getAllWindows()) {
-      if (!detachedWindow.view.webContents.isDestroyed()) {
-        sendPluginLifecycle(detachedWindow.view, 'PluginOut', true)
-      }
+      // 统一由生命周期派发器跳过已释放的页面，避免阻断后续窗口退出。
+      sendPluginLifecycle(detachedWindow.view, 'PluginOut', true)
     }
     setTimeout(() => {
       detachedWindowManager.closeAll()
@@ -1322,7 +1321,7 @@ export class PluginManager {
    */
   private dispatchPluginOutBeforeClose(view: WebContentsView, isKill: boolean): void {
     const webContents = view.webContents
-    if (webContents.isDestroyed()) return
+    if (!webContents || webContents.isDestroyed()) return
 
     sendPluginLifecycle(view, 'PluginOut', isKill)
     setTimeout(() => {
@@ -2255,7 +2254,7 @@ export class PluginManager {
       targets.add(windowInfo.view.webContents)
     }
     for (const webContents of targets) {
-      if (!webContents.isDestroyed()) webContents.send(channel, ...args)
+      if (webContents && !webContents.isDestroyed()) webContents.send(channel, ...args)
     }
   }
 

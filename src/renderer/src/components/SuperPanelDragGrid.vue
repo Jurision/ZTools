@@ -18,6 +18,8 @@ const emit = defineEmits<{
   dropItem: [source: string, target: string, action: Drop, originId?: string, inside?: boolean]
   dragging: [active: boolean]
   leaveFolder: []
+  wheelOpen: []
+  wheelDrop: [key: string, slot?: number]
 }>()
 const grid = ref<HTMLElement>()
 let pointer:
@@ -39,6 +41,7 @@ let frame = 0
 let x = 0
 let y = 0
 let suppressClick = false
+let overWheel = false
 
 /**
  * Clear the previous highlight before changing target or cancelling the gesture.
@@ -107,6 +110,20 @@ function destination(surface: HTMLElement, bounds: DOMRect): Intent | undefined 
  */
 function preview(now: number, scroll: boolean): void {
   if (!grid.value || !ghost || !pointer) return
+  if (
+    !pointer.source.hasAttribute('data-folder') &&
+    document.elementFromPoint(x, y)?.closest('.wheel-config')
+  ) {
+    if (!overWheel) {
+      overWheel = true
+      clearIntent()
+      emit('wheelOpen')
+    }
+  }
+  if (overWheel) {
+    ghost.style.transform = `translate(${x + 6}px,${y + 6}px) scale(0.8)`
+    return
+  }
   if (insideFolder) {
     const popup = pointer.sourceGrid.closest('.folder-popup-panel')?.getBoundingClientRect()
     const outside =
@@ -157,6 +174,7 @@ function cancel(): void {
   const old = pointer
   pointer = undefined
   insideFolder = false
+  overWheel = false
   outsideSince = undefined
   cancelAnimationFrame(frame)
   clearIntent()
@@ -237,6 +255,13 @@ function release(event: PointerEvent): void {
   const { originId } = pointer
   const inside = insideFolder
   const from = pointer.source.dataset.itemKey
+  if (overWheel && from) {
+    const id = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-wheel-slot]')
+      ?.dataset.wheelSlot
+    cancel()
+    emit('wheelDrop', from, id === undefined ? undefined : Number(id))
+    return
+  }
   const to = intent?.tile.dataset.itemKey
   const action = intent?.tile.dataset.drop
   cancel()

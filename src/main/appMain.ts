@@ -24,6 +24,8 @@ import { registerIconProtocolForSession, registerIconScheme } from './core/iconP
 import { getLogsPath } from './core/appData/appDataPaths'
 import { loadInternalPlugins } from './core/internalPluginLoader'
 import pluginManager from './managers/pluginManager'
+import detachedWindowManager from './core/detachedWindowManager'
+import { quitIdleHost, targetsHost } from './core/updateQuit'
 import windowManager from './managers/windowManager'
 import { isBackgroundTest } from './core/backgroundTestMode'
 import clipboardManager from './managers/clipboardManager'
@@ -68,6 +70,46 @@ if (platform.isMacOS) {
 }
 
 const pendingPanelPaths: string[] = []
+let updatePending = false
+
+/**
+ * Do not interrupt visible work, minimized plugin windows or active plugin editing.
+ * @returns Whether a background release can safely request normal exit.
+ */
+function idleForUpdate(): boolean {
+  return (
+    applicationInitialized &&
+    !runtimeShuttingDown &&
+    !windowManager.getQuitting() &&
+    !detachedWindowManager.hasDetachedWindows() &&
+    pluginManager.getCurrentPluginPath() === null &&
+    !BrowserWindow.getAllWindows().some(
+      (win) => !win.isDestroyed() && (win.isMinimized() || (win.isVisible() && win.isFocusable()))
+    )
+  )
+}
+
+/**
+ * Handle an update signal through the existing single-instance lock without showing the search UI.
+ * @param token Target PID and request time supplied by the release script.
+ * @returns Completion after idle checks and plugin notification.
+ */
+export async function requestUpdateQuit(token: string): Promise<void> {
+  if (updatePending || !targetsHost(token, process.pid, Date.now())) return
+  updatePending = true
+  try {
+    await quitIdleHost(
+      idleForUpdate,
+      () => pluginManager.broadcastToPluginWebContents('plugin-out', true),
+      () => {
+        windowManager.setQuitting(true)
+        app.quit()
+      }
+    )
+  } finally {
+    updatePending = false
+  }
+}
 
 /**
  * Queue Explorer selections until the profile is ready.
@@ -295,7 +337,7 @@ process.once('exit', (code) => {
 app.on('before-quit', (event) => {
   recordRuntimePhase('quit-requested')
   // 自动化关闭应用时不拦截退出流程，避免测试进程残留。
-  if (isE2ETest) {
+  if (isE2ETest && !windowManager.getQuitting()) {
     cleanupRuntime()
     recordRuntimePhase('listeners-stopped')
     return

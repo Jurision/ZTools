@@ -34,6 +34,13 @@ describe('plugin lifecycle dispatch', () => {
 
   afterEach(() => vi.restoreAllMocks())
 
+  it('skips a released native page without interrupting the next plugin exit', () => {
+    const { view, send } = createView()
+    sendPluginLifecycle({} as WebContentsView, 'PluginOut', true)
+    sendPluginLifecycle(view, 'PluginOut', true)
+    expect(send).toHaveBeenCalledExactlyOnceWith('plugin-out', true)
+  })
+
   it('sends exit before immediate view destruction and skips later notifications', () => {
     const { view, send, destroy } = createView()
     const operations: string[] = []

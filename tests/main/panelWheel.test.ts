@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest'
 import { direction, wheelBounds, wheelLayout, parseEdge } from '../../src/main/core/panelWheel'
+import { wheelSettings, defaults } from '../../src/shared/wheelSettings'
 const p = { x: -160, y: 720 }
 it('resolves all eight directions regardless of travel distance and cancels near the press', () => {
   for (let i = 0; i < 8; i++)
@@ -59,4 +60,58 @@ it('rejects obsolete and malformed input and never accepts a path from the helpe
     'launch 1 2 3 ' + n
   ])
     expect(parseEdge(bad, n)).toBeNull()
+})
+it('holds a highlight across six degrees of jitter at every boundary, including zero', () => {
+  for (let i = 0; i < 8; i++)
+    for (const sign of [-1, 1]) {
+      for (const offset of [22, 23, 28, 29, 33]) {
+        const a = ((45 * i + sign * offset) * Math.PI) / 180
+        expect(direction(p, { x: p.x + 120 * Math.sin(a), y: p.y - 120 * Math.cos(a) }, i)).toBe(
+          offset <= 28 ? i : (i + sign + 8) % 8
+        )
+      }
+      expect(direction(p, { x: p.x, y: p.y + 29 }, i, 30)).toBe(-1)
+    }
+})
+it('uses the displayed center at all four corners and never fires a stationary press', () => {
+  for (const diameter of [200, 304, 450]) {
+    const area = { x: -1600, y: -300, width: 1600, height: 1000 }
+    for (const x of [-1600, -1])
+      for (const y of [-300, 699]) {
+        const press = { x, y }
+        const bounds = wheelBounds(press, area, diameter)
+        const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+        expect(direction(center, press, -1, 38, press)).toBe(-1)
+        expect(direction(center, { x: x + 2, y: y + 2 }, -1, 38, press)).toBe(-1)
+        for (let i = 0; i < 8; i++) {
+          const a = (i * Math.PI) / 4,
+            r = (diameter - 24) * 0.34
+          expect(
+            direction(
+              center,
+              { x: center.x + r * Math.sin(a), y: center.y - r * Math.cos(a) },
+              -1,
+              38,
+              press
+            )
+          ).toBe(i)
+        }
+      }
+  }
+})
+it('preserves the v1 defaults and prevents oversized controls on small wheels', () => {
+  expect(wheelSettings()).toEqual(defaults)
+  expect(wheelSettings({ holdMs: 4, diameter: 198, deadZone: 80, iconSize: 90 })).toEqual({
+    holdMs: 150,
+    diameter: 200,
+    deadZone: 47,
+    iconSize: 36
+  })
+  expect(wheelSettings({ holdMs: 9999, diameter: 455, deadZone: 80, iconSize: 90 })).toEqual({
+    holdMs: 800,
+    diameter: 450,
+    deadZone: 80,
+    iconSize: 72
+  })
+  expect(wheelSettings({ holdMs: NaN, diameter: Infinity })).toEqual(defaults)
 })

@@ -836,7 +836,7 @@ async function waitForPopup(electronApp: ElectronApplication): Promise<ContentsH
 }
 
 /**
- * 等待指定插件页面的 WebContents 出现并加载完成。
+ * 等待本地插件页面加载，排除同样包含插件名称的 data: 授权弹窗。
  * @param electronApp 当前 Electron 测试应用。
  * @param nameFragment 插件 URL 中的路径片段。
  * @returns 插件页面的脚本执行句柄。
@@ -853,7 +853,12 @@ async function waitForPluginContents(
           ({ webContents }, fragment) =>
             webContents
               .getAllWebContents()
-              .some((contents) => contents.getURL().includes(fragment) && !contents.isLoading()),
+              .some(
+                (contents) =>
+                  contents.getURL().startsWith('file:') &&
+                  contents.getURL().includes(fragment) &&
+                  !contents.isLoading()
+              ),
           nameFragment
         ),
       { timeout: 15_000 }
@@ -865,7 +870,11 @@ async function waitForPluginContents(
         async ({ webContents }, payload) => {
           const plugin = webContents
             .getAllWebContents()
-            .find((contents) => contents.getURL().includes(payload.fragment))
+            .find(
+              (contents) =>
+                contents.getURL().startsWith('file:') &&
+                contents.getURL().includes(payload.fragment)
+            )
           if (!plugin) throw new Error('未找到插件 WebContents')
           return plugin.executeJavaScript(payload.source)
         },

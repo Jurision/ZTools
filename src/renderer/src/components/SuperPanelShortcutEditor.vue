@@ -1,7 +1,14 @@
 <template>
-  <dialog ref="dialog" class="shortcut-editor" aria-labelledby="editor-heading" @keydown.stop>
+  <dialog
+    ref="dialog"
+    class="shortcut-editor"
+    :aria-labelledby="submitWheel ? 'wheel-shortcut-heading' : 'editor-heading'"
+    @keydown.stop
+  >
     <form @submit.prevent="save" novalidate>
-      <strong id="editor-heading">{{ original ? '编辑快捷方式' : '添加快捷方式' }}</strong>
+      <strong :id="submitWheel ? 'wheel-shortcut-heading' : 'editor-heading'">{{
+        original ? '编辑快捷方式' : '添加快捷方式'
+      }}</strong>
       <template v-if="!original">
         <label
           >类型<select v-model="kind" @change="changeKind">
@@ -111,6 +118,9 @@ import {
   parsePanelHotkey
 } from '../../../shared/panelHotkey'
 
+const props = defineProps<{
+  submitWheel?: (draft: object) => Promise<{ success: boolean; error?: string }>
+}>()
 const isWindows = window.ztools.getPlatform() === 'win32'
 const mods = ref<string[]>(['Win', 'Ctrl'])
 const primary = ref('O')
@@ -189,13 +199,14 @@ let generation = 0
  * @param selection Preselected web address, when applicable.
  * @param destination Persisted folder identity.
  * @param entry Original command for display-only changes.
+ * @param initialKind Optional starting tab for a new wheel shortcut.
  * @returns No value.
  */
-function open(selection: string, destination?: string, entry?: Editable): void {
+function open(selection: string, destination?: string, entry?: Editable, initialKind?: Kind): void {
   generation++
   original.value = entry ?? null
   folderId.value = destination
-  kind.value = entry?.type === 'panel-hotkey' ? 'hotkey' : 'website'
+  kind.value = entry?.type === 'panel-hotkey' ? 'hotkey' : (initialKind ?? 'website')
   const keys = (kind.value === 'hotkey' ? entry?.path : 'Win+Ctrl+O')?.split('+') ?? []
   primary.value = keys.pop() || 'O'
   mods.value = keys
@@ -209,6 +220,7 @@ function open(selection: string, destination?: string, entry?: Editable): void {
   busy.value = false
   pickingIcon.value = false
   dialog.value?.showModal()
+  if (kind.value === 'app') void changeKind()
   void nextTick(() => addressInput.value?.focus())
 }
 /**
@@ -338,7 +350,8 @@ async function save(): Promise<void> {
   busy.value = true
   try {
     const prev = original.value
-    const result = await window.ztools.pinToSuperPanel({
+    const submit = props.submitWheel ?? window.ztools.pinToSuperPanel
+    const result = await submit({
       panelEditor: true,
       kind: kind.value,
       hotkeyMode: kind.value === 'hotkey' ? hotkeyMode.value : undefined,

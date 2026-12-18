@@ -1,6 +1,10 @@
 <template>
-  <div class="super-panel" @keydown="handleKeydown">
-    <PanelWheelEditor v-if="editingWheel" @close="editingWheel = false" />
+  <div
+    class="super-panel"
+    :class="{ 'wheel-open': editingWheel && !isDragging }"
+    @keydown="handleKeydown"
+  >
+    <PanelWheelEditor ref="wheelEditor" v-if="editingWheel" @close="editingWheel = false" />
     <!-- 宫格模式：无剪贴板数据，显示固定指令 -->
     <template v-if="mode === 'pinned'">
       <!-- 头部：头像 + 超级面板标题 -->
@@ -100,6 +104,8 @@
         class="pinned-grid"
         @dragging="isDragging = $event"
         @drop-item="dropPinnedItem"
+        @wheel-open="editingWheel = true"
+        @wheel-drop="importWheel"
         @leave-folder="closeFolderPopup"
       >
         <div
@@ -559,6 +565,17 @@ type FileLocationAddressBarTarget = Pick<
 
 const mode = ref<'pinned' | 'search' | 'loading'>('loading')
 const editingWheel = ref(false)
+const wheelEditor = ref<InstanceType<typeof PanelWheelEditor>>()
+/**
+ * Copy a panel shortcut into the wheel without moving the original pin.
+ * @param key Stable shortcut key.
+ * @param slot Optional direct drop position.
+ * @returns Resolves once the preview has loaded.
+ */
+async function importWheel(key: string, slot?: number) {
+  await nextTick()
+  await wheelEditor.value?.fromPanel(key, slot)
+}
 const wheelAvailable = window.ztools.getPlatform() === 'win32'
 const pinnedCommands = ref<GridItem[]>([])
 const disabledPaths = ref(new Set<string>())
@@ -1809,6 +1826,13 @@ onUnmounted(() => {
   overflow: hidden;
   outline: none;
   user-select: none;
+}
+
+/* Preserve panel scroll and drag capture, but do not leave underlying buttons or drag regions active. */
+.super-panel.wheel-open > :not(.wheel-editor) {
+  visibility: hidden;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
 }
 
 /* ========== 头部 ========== */

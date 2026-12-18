@@ -17,6 +17,7 @@ import {
   type Slot,
   type Point
 } from './panelWheel'
+import { wheelSettings, wheelSettingsKey } from '../../shared/wheelSettings'
 import { sendPanelHotkey } from './panelHotkey'
 import { resolvePanelIcons } from './superPanelIcons'
 import { app, BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
@@ -86,15 +87,18 @@ export class SuperPanelManager {
   private wheelReady = false
   private stopWheel?: () => void
   private wheelTimer?: NodeJS.Timeout
+  private updateWheelDelay?: (ms: number) => void
   private wheelSession?: {
     origin: Point
+    press: Point
+    radius: number
     owner: number
     slots: Slot[]
     selected: number
     started: number
     info: FileLocationWindowInfo
   }
-  private wheelOptions?: PanelEntry[]
+  private wheelOptions?: Slot[]
 
   /**
    * Read independent favorites, leaving the regular panel (including disabled entries) intact.
@@ -172,7 +176,7 @@ export class SuperPanelManager {
       this.cancelWheel()
       return
     }
-    const i = direction(s.origin, p)
+    const i = direction(s.origin, p, s.selected, s.radius, s.press)
     if (s.selected === i) return
     s.selected = i
     this.wheel?.webContents.send('super-panel-data', { type: 'highlight', selected: i })
@@ -214,18 +218,26 @@ export class SuperPanelManager {
         item?.type === 'plugin' && disabled.has(item.path || '') ? null : item
       )
       const display = this.resolveWheelIcons(available)
+      const prefs = wheelSettings(databaseAPI.dbGet(wheelSettingsKey))
+      this.wheel.setBounds(
+        wheelBounds(point, screen.getDisplayNearestPoint(point).workArea, prefs.diameter)
+      )
+      const bounds = this.wheel.getContentBounds()
       this.wheelSession = {
         owner: edge.owner,
-        origin: point,
+        press: point,
+        radius: prefs.deadZone,
+        origin: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
         started: Date.now(),
         selected: -1,
         slots: available,
         info: active
       }
-      this.wheel.setBounds(wheelBounds(point, screen.getDisplayNearestPoint(point).workArea))
+
       this.wheel.webContents.send('super-panel-data', {
         type: 'wheel',
         commands: display,
+        prefs,
         selected: -1
       })
       if (!test) {
@@ -238,7 +250,9 @@ export class SuperPanelManager {
     const s = this.wheelSession
     this.cancelWheel()
     if (!s || s.owner !== edge.owner || Date.now() - s.started > 30000) return
-    const item = s.slots[direction(s.origin, point)]
+    // Never launch a neighbor that was not highlighted. A last-moment return always cancels.
+    if (s.selected < 0 || direction(s.origin, point, s.selected, s.radius, s.press) < 0) return
+    const item = s.slots[s.selected]
     if (
       !item ||
       !item.path ||
@@ -316,7 +330,11 @@ export class SuperPanelManager {
     this.loadConfig()
     if (process.platform === 'win32' && process.versions.electron && !isBackgroundTest())
       this.stopWheel = listenWheel(
-        () => this.prepareWheel(),
+        (update) => {
+          this.updateWheelDelay = update
+          update(wheelSettings(databaseAPI.dbGet(wheelSettingsKey)).holdMs)
+          this.prepareWheel()
+        },
         (edge) => this.wheelInput(edge),
         () => this.cancelWheel()
       )
@@ -803,11 +821,13 @@ export class SuperPanelManager {
 
     // 失去焦点时关闭
     win.on('blur', () => {
-      if (!this.pickingPanelAsset) this.hideWindow()
+      if (this.superPanelWindow === win && !this.pickingPanelAsset) this.hideWindow()
     })
 
     // 窗口关闭时清理引用
     win.on('closed', () => {
+      if (this.superPanelWindow !== win) return
+      this.wheelOptions = undefined
       this.superPanelWindow = null
       this.windowReady = false
       this.pendingMessages = []
@@ -926,12 +946,22 @@ export class SuperPanelManager {
   }
 
   /**
-   * 隐藏超级面板窗口
+   * 隐藏普通面板。未保存的轮盘编辑页不复用，防止下一次显示旧合成帧。
+   * @returns 无返回值
    */
   hideWindow(): void {
-    if (this.superPanelWindow && !this.superPanelWindow.isDestroyed()) {
-      this.superPanelWindow.hide()
+    const win = this.superPanelWindow
+    if (!win || win.isDestroyed()) return
+    if (this.wheelOptions) {
+      // 先撤销草稿和窗口归属，避免销毁触发的 blur 递归关闭新窗口。
+      this.wheelOptions = undefined
+      this.superPanelWindow = null
+      this.windowReady = false
+      this.pendingMessages = []
+      win.destroy()
+      return
     }
+    win.hide()
   }
 
   /**
@@ -1065,26 +1095,85 @@ export class SuperPanelManager {
     )
 
     // Only the regular panel may assign entries. The overlay cannot request an arbitrary command.
-    this.handleIPC('super-panel:wheel', (event, selection?: number[]) => {
-      if (event.sender !== this.superPanelWindow?.webContents) return null
-      const { slots, choices } = this.wheelData()
-      if (selection === undefined) {
-        this.wheelOptions = choices
-        return { slots: this.resolveWheelIcons(slots), choices }
+    this.handleIPC(
+      'super-panel:wheel',
+      async (
+        event,
+        request?: {
+          selection?: number[]
+          prefs?: unknown
+          draft?: PanelDraft
+          index?: number
+          discard?: boolean
+        }
+      ) => {
+        if (event.sender !== this.superPanelWindow?.webContents) return null
+        if (!request) {
+          const { slots, choices } = this.wheelData()
+          // Store action objects in the main process. Swapping, clearing and importing only send indices.
+          this.wheelOptions = [...slots, ...choices]
+          // Resolve both lists together so choices and slots share refreshed artwork and fallbacks.
+          const display = this.resolveWheelIcons(this.wheelOptions)
+          return {
+            slots: display.slice(0, slots.length),
+            choices: display.slice(slots.length),
+            prefs: wheelSettings(databaseAPI.dbGet(wheelSettingsKey))
+          }
+        }
+        if (request.discard === true) {
+          this.wheelOptions = undefined
+          return true
+        }
+        const options = this.wheelOptions
+        if (!options) return null
+        if (request.draft) {
+          try {
+            const draft = request.draft
+            const original = options[request.index ?? -1]
+            if (draft.original && !original) return null
+            const created =
+              draft.original && draft.kind !== 'hotkey'
+                ? undefined
+                : await preparePanelShortcut(draft)
+            if (this.wheelOptions !== options || this.disposed) return null
+            const [item] = applyPanelShortcut(
+              draft.original && original ? [original] : [],
+              draft,
+              created
+            )
+            const index = options.push(item) - 1
+            return { success: true, index, item: this.resolveWheelIcons(options)[index] }
+          } catch (e) {
+            return { success: false, error: e instanceof Error ? e.message : '无法添加快捷方式' }
+          }
+        }
+        const ids = request.selection
+        if (
+          !Array.isArray(ids) ||
+          ids.length !== 8 ||
+          !ids.every((n) => Number.isInteger(n) && n >= -1 && n < options.length)
+        )
+          return null
+        const previous = databaseAPI.dbGet(wheelSettingsKey)
+        const prefs = wheelSettings(request.prefs as Parameters<typeof wheelSettings>[0])
+        if (!databaseAPI.dbPut(wheelSettingsKey, prefs)?.ok) return null
+        try {
+          if (
+            !databaseAPI.dbPut(
+              wheelKey,
+              ids.map((n) => options[n] ?? null)
+            )?.ok
+          )
+            throw new Error('轮盘保存失败')
+        } catch {
+          databaseAPI.dbPut(wheelSettingsKey, wheelSettings(previous))
+          return null
+        }
+        this.updateWheelDelay?.(prefs.holdMs)
+        this.wheelOptions = undefined
+        return true
       }
-      const options = this.wheelOptions
-      if (
-        !options ||
-        !Array.isArray(selection) ||
-        selection.length !== 8 ||
-        !selection.every((n) => Number.isInteger(n) && n >= -2 && n < options.length)
-      )
-        return null
-      const updated = selection.map((n, i) => (n === -2 ? slots[i] : n === -1 ? null : options[n]))
-      databaseAPI.dbPut(wheelKey, updated)
-      this.wheelOptions = undefined
-      return true
-    })
+    )
     // 超级面板启动指令 → 转发给主渲染进程处理
     this.handleIPC('super-panel:launch', async (_event, command: any) => {
       try {
@@ -1248,7 +1337,8 @@ export class SuperPanelManager {
    */
   private setupRemainingIPC(): void {
     // 超级面板窗口准备好接收数据
-    this.onIPC('super-panel:ready', () => {
+    this.onIPC('super-panel:ready', (event) => {
+      if (event.sender !== this.superPanelWindow?.webContents) return
       this.windowReady = true
       // 发送所有缓存的消息
       for (const msg of this.pendingMessages) {

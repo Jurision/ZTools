@@ -35,6 +35,8 @@ sealed class MiddleButtonInput : IDisposable {
      */
     internal sealed class Filter {
         bool down,native,wheel,cancelled;long pressedAt;IntPtr origin;
+        int heldThreshold=300;
+        public int HoldMs=300;
         public bool Pressed {get{return down;}}
         public bool Wheel {get{return wheel;}}
         /**
@@ -48,7 +50,7 @@ sealed class MiddleButtonInput : IDisposable {
         public bool StartWheel(long now,bool busy,IntPtr foreground,bool connected){
             if(!down||native||cancelled)return false;
             if(busy||foreground!=origin){cancelled=true;wheel=false;return false;}
-            if(!connected||wheel||now-pressedAt<300)return false;
+            if(!connected||wheel||now-pressedAt<heldThreshold)return false;
             wheel=true;return true;
         }
         /**
@@ -59,7 +61,7 @@ sealed class MiddleButtonInput : IDisposable {
          * @returns Whether the condition is satisfied.
          */
         public bool NativeDue(long now,bool busy,IntPtr foreground){
-            if(!down||wheel||cancelled||native||now-pressedAt<300||busy||foreground!=origin)return false;
+            if(!down||wheel||cancelled||native||now-pressedAt<heldThreshold||busy||foreground!=origin)return false;
             native=true;return true;
         }
         /**
@@ -77,6 +79,7 @@ sealed class MiddleButtonInput : IDisposable {
             if(message==Down){
                 if(down)return new Decision{Swallow=true};
                 if(busy||foreground==IntPtr.Zero)return new Decision();
+                heldThreshold=Math.Max(150,Math.Min(800,HoldMs));
                 down=true;wheel=cancelled=native=false;pressedAt=now;origin=foreground;
                 return new Decision{Swallow=true};
             }
@@ -85,7 +88,7 @@ sealed class MiddleButtonInput : IDisposable {
             if(native)return new Decision{Swallow=true,NativeRelease=true};
             bool valid=!cancelled&&!busy&&foreground==origin;
             if(wheel){wheel=false;return new Decision{Swallow=true,WheelRelease=valid};}
-            return new Decision{Swallow=true,Notify=valid&&now-pressedAt<300,NativeClick=valid&&now-pressedAt>=300};
+            return new Decision{Swallow=true,Notify=valid&&now-pressedAt<heldThreshold,NativeClick=valid&&now-pressedAt>=heldThreshold};
         }
     }
 
@@ -218,6 +221,7 @@ sealed class MiddleButtonInput : IDisposable {
             var native=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
             bool active=filter.Wheel,wasDown=filter.Pressed;
             var window=GetForegroundWindow();
+            if(kind==Down&&!wasDown&&pipe!=null)filter.HoldMs=pipe.HoldMs;
             var decision=filter.Route(code,kind,(native.flags&3)!=0,Busy()||Held(27),window,watch.ElapsedMilliseconds);
             if(!wasDown&&filter.Pressed){startX=native.x;startY=native.y;owner=window;}
             if(active&&!filter.Wheel)pipe.Send(decision.WheelRelease?"end":"cancel",native.x,native.y,owner);
@@ -325,6 +329,13 @@ sealed class MiddleButtonInput : IDisposable {
         f.Route(0,Down,false,false,a,7000);
         check(!f.StartWheel(7300,false,a,false)&&f.NativeDue(7300,false,a),"launcher absent native fallback");
         f.Route(0,Up,false,false,a,7350);
+        f.HoldMs=800;
+        f.Route(0,Down,false,false,a,8000);
+        f.HoldMs=150;
+        check(!f.StartWheel(8799,false,a,true)&&f.Route(0,Up,false,false,a,8799).Notify,"delay frozen during pending gesture");
+        f.Route(0,Down,false,false,a,9000);
+        check(!f.StartWheel(9149,false,a,true)&&f.StartWheel(9150,false,a,true),"new delay next press");
+        check(f.Route(0,Up,false,false,a,9200).WheelRelease,"custom hold releases once");
         var schedule=new RearmSchedule();
         check(!schedule.Observe(0,false),"no rearm without voice");
         check(schedule.Observe(100,true),"new voice session reclaims priority");

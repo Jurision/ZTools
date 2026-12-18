@@ -2,10 +2,14 @@ param(
     [ValidateSet('Preview','Activate','Rollback')] [string]$Action = 'Preview',
     [string]$ReleasePath,
     [switch]$SeedInstallHistory,
+    [switch]$ManagedUpdate,
+    [switch]$UseDevReleases,
     [string]$InstalledExe = "$env:LOCALAPPDATA\Programs\ZTools\ZTools.exe"
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+if ($UseDevReleases) { $root = (Resolve-Path (Join-Path $root '..\ZTools-dev')).Path }
+if ($ManagedUpdate -and ($Action -ne 'Activate' -or $SeedInstallHistory)) { throw 'Managed updates only support normal activation' }
 $releases = [IO.Path]::GetFullPath((Join-Path $root '.local-work\releases')) + [IO.Path]::DirectorySeparatorChar
 if (!$ReleasePath) { $ReleasePath = (Get-Content -LiteralPath (Join-Path $root '.local-work\latest-release.txt') -Raw).Trim() }
 $release = [IO.Path]::GetFullPath($ReleasePath)
@@ -24,7 +28,7 @@ if ($SeedInstallHistory) {
     Write-Output "Installation history prepared: $($seedInfo.records.Count) records (including existing applications)"
 }
 if ($Action -eq 'Preview') { Write-Output "Ready: $exe`nOriginal: $InstalledExe`nActivate requires ZTools to be closed. No automatic process termination."; return }
-if (Get-Process -Name ZTools -ErrorAction SilentlyContinue) { throw 'Close ZTools normally first, so pending plugin data can be saved. No process was stopped.' }
+if (!$ManagedUpdate -and (Get-Process -Name ZTools -ErrorAction SilentlyContinue)) { throw 'Close ZTools normally first, so pending plugin data can be saved. No process was stopped.' }
 if ($Action -eq 'Activate') {
     $manifest = Get-Content -LiteralPath (Join-Path $release 'manifest.json') -Raw | ConvertFrom-Json
     foreach ($entry in $manifest) {
@@ -32,11 +36,31 @@ if ($Action -eq 'Activate') {
         if (!$artifact.StartsWith($release + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid artifact path in release manifest' }
         if (!(Test-Path -LiteralPath $artifact) -or (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash -ne $entry.sha256) { throw "Release integrity check failed: $($entry.path)" }
     }
+    if ($ManagedUpdate) {
+        . (Join-Path $PSScriptRoot 'managed-update.ps1')
+        $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        $previous = Get-Content (Join-Path $root '.local-work\active-release.json') -Raw | ConvertFrom-Json
+        $previousExe = [IO.Path]::GetFullPath($previous.releaseExe)
+        $runTarget = Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools'
+        if (!$previousExe.StartsWith($releases,[StringComparison]::OrdinalIgnoreCase) -or
+            $runTarget.Trim('"') -ne $previousExe -or $previousExe -eq $exe -or
+            !($manifest.path -match '^win-unpacked[\\/]ZTools\.exe$') -or
+            !($manifest.path -match '^win-unpacked[\\/]resources[\\/]app\.asar$') -or
+            !($manifest.path -contains 'update-quit-v1.txt')) { throw 'Unexpected release or startup state' }
+        Request-ManagedZToolsQuit $previousExe
+        if (Get-Process ZTools -ErrorAction SilentlyContinue) { throw 'ZTools still running' }
+    }
     # Copy the closed profile once; keep the original app bytes untouched for rollback.
     $profile = Join-Path $env:USERPROFILE '.ztools'
     $backup = Join-Path $root ('.local-work\backups\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     if (Test-Path -LiteralPath $profile) { Copy-Item -LiteralPath $profile -Destination (Join-Path $backup 'profile') -Recurse }
+    if ($ManagedUpdate) {
+        Test-ClosedProfileBackup $profile (Join-Path $backup 'profile')
+        Copy-Item -LiteralPath (Join-Path $root '.local-work\active-release.json') -Destination $backup
+        Set-Content -LiteralPath (Join-Path $backup 'run-target.txt') -Value $runTarget
+        if (Get-Process ZTools -ErrorAction SilentlyContinue) { throw 'ZTools reopened during backup' }
+    }
     if ($SeedInstallHistory) {
         # The running host validates the ledger and consumes it only after a successful device write.
         $incoming = Join-Path $profile 'install-history-seed-v1.json'
@@ -56,7 +80,18 @@ if ($Action -eq 'Activate') {
     Set-ReleaseShortcuts -Links $links -ReleaseExe $exe -ReleasesRoot $releases -OriginalExe $InstalledExe -BackupDirectory $backup | Out-Null
     @{originalExe=$InstalledExe;releaseExe=$exe;backup=$backup;activatedAt=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Encoding utf8
     & (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $exe | Out-Null
-    Write-Output "Started local release. Profile backup: $backup. Windows startup settings were not changed."
+    if ($ManagedUpdate) {
+        Start-Sleep -Seconds 6
+        $live = @(Get-Process ZTools -ErrorAction SilentlyContinue)
+        if (!$live.Count -or @($live | Where-Object { $_.Path -ne $exe }).Count) { throw 'New release did not remain running' }
+        if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools').Trim('"') -notin @($previousExe,$exe)) { throw 'Startup target changed' }
+        Set-ItemProperty -LiteralPath $runKey -Name 'top.z-tools' -Value ('"'+$exe+'"')
+        if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools').Trim('"') -ne $exe) { throw 'Startup verification failed' }
+        Set-Content -LiteralPath (Join-Path $root '.local-work\latest-release.txt') -Value $release -Encoding utf8
+        Write-Output "Managed update active: $exe. Profile backup: $backup"
+    } else {
+        Write-Output "Started local release. Profile backup: $backup. Windows startup settings were not changed."
+    }
 } else {
     & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Remove -ReleaseExe $exe -ReleasesRoot $releases
     # Do not restore stale profile data automatically: newer user calculations must survive rollback.

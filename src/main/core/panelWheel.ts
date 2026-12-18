@@ -8,25 +8,43 @@ export const wheelKey = 'super-panel-wheel-v1'
 
 /**
  * Pick one of eight clockwise sectors starting at twelve o'clock.
- * @param origin Press point in DIP.
+ * @param origin Actual center of the visible disc in DIP.
+ * @param previous Highlighted sector, or -1.
+ * @param radius Cancel distance in DIP.
+ * @param press Initial press, which can be offset near a screen edge.
  * @param point Latest cursor or release position.
  * @returns Slot number or -1 inside the cancel circle.
  */
-export function direction(origin: Point, point: Point): number {
+export function direction(
+  origin: Point,
+  point: Point,
+  previous = -1,
+  radius = 38,
+  press = origin
+): number {
   const x = point.x - origin.x,
     y = point.y - origin.y
-  if (Math.hypot(x, y) < 38) return -1
-  return (Math.floor((Math.atan2(x, -y) * 4) / Math.PI + 0.5) + 8) % 8
+  // Moving the window inward must not turn a stationary release into a selection.
+  if (Math.hypot(x, y) < radius || Math.hypot(point.x - press.x, point.y - press.y) < 8) return -1
+  const angle = ((Math.atan2(x, -y) * 180) / Math.PI + 360) % 360
+  const delta = Math.abs(((angle - previous * 45 + 540) % 360) - 180)
+  if (previous >= 0 && delta <= 28.5) return previous
+  return Math.floor(angle / 45 + 0.5) % 8
 }
 
 /**
  * Keep the disc visible on small and negative-coordinate work areas.
  * @param p Original press point.
  * @param area Monitor work area.
+ * @param diameter User preference in DIP.
  * @returns Window bounds in logical pixels.
  */
-export function wheelBounds(p: Point, area: Point & { width: number; height: number }) {
-  const size = Math.min(304, area.width, area.height)
+export function wheelBounds(
+  p: Point,
+  area: Point & { width: number; height: number },
+  diameter = 304
+) {
+  const size = Math.min(diameter, area.width, area.height)
   return {
     x: Math.round(Math.max(area.x, Math.min(p.x - size / 2, area.x + area.width - size))),
     y: Math.round(Math.max(area.y, Math.min(p.y - size / 2, area.y + area.height - size))),
@@ -67,12 +85,16 @@ export function parseEdge(line: string, now: number): Edge | null {
 
 /**
  * Connect only to the helper on this machine. Disconnection invalidates a pending hold.
- * @param ready Prepare a hidden renderer once connected.
+ * @param ready Prepare the renderer and receive a function that updates the helper delay.
  * @param receive Consume validated gesture edges.
  * @param cancel Abort an incomplete session.
  * @returns Cleanup callback.
  */
-export function listenWheel(ready: () => void, receive: (edge: Edge) => void, cancel: () => void) {
+export function listenWheel(
+  ready: (update: (ms: number) => void) => void,
+  receive: (edge: Edge) => void,
+  cancel: () => void
+) {
   let stopped = false,
     socket: Socket | undefined,
     retry: NodeJS.Timeout | undefined
@@ -86,7 +108,11 @@ export function listenWheel(ready: () => void, receive: (edge: Edge) => void, ca
     socket = stream
     let buffer = ''
     stream.setEncoding('utf8')
-    stream.on('connect', ready)
+    stream.on('connect', () =>
+      ready((ms) => {
+        if (!stream.destroyed && stream.writable) stream.write(Buffer.from([Math.round(ms / 10)]))
+      })
+    )
     stream.on('error', () => stream.destroy())
     stream.on('data', (chunk) => {
       buffer += chunk

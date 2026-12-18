@@ -32,6 +32,10 @@ static class HelperSelfTest {
             using(var client=new System.IO.Pipes.NamedPipeClientStream(".",key,System.IO.Pipes.PipeDirection.InOut)){
                 client.Connect(2000);
                 if(!System.Threading.SpinWait.SpinUntil(()=>wheel.Connected,1000))throw new Exception("No wheel session");
+                client.WriteByte(72);client.Flush();
+                if(!System.Threading.SpinWait.SpinUntil(()=>wheel.HoldMs==720,1000))throw new Exception("Missing wheel delay");
+                client.WriteByte(1);client.WriteByte(81);client.WriteByte(15);client.Flush();
+                if(!System.Threading.SpinWait.SpinUntil(()=>wheel.HoldMs==150,1000))throw new Exception("Delay update failed");
                 wheel.Send("begin",-70,60,window);wheel.Send("end",30,60,window);
                 using(var reader=new System.IO.StreamReader(client))
                     if(!reader.ReadLine().StartsWith("begin -70 60 1 ")||!reader.ReadLine().StartsWith("end 30 60 1 "))throw new Exception("Invalid wheel events");

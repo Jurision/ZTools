@@ -1,5 +1,6 @@
 import { app, dialog, shell } from 'electron'
 import './core/appData/configureAppDataRoot'
+import { updateToken } from './core/updateQuit'
 import {
   checkRuntimeCompatibility,
   EXPECTED_ELECTRON_VERSION,
@@ -24,7 +25,9 @@ if (process.platform === 'win32') {
 const sendToFlag = '--ztools-send-to-panel'
 const marker = process.platform === 'win32' ? process.argv.indexOf(sendToFlag) : -1
 const panelPaths = marker < 0 ? null : process.argv.slice(marker + 1)
-const gotTheLock = app.requestSingleInstanceLock({ panelPaths })
+const update =
+  process.platform === 'win32' ? updateToken(process.argv.slice(app.isPackaged ? 1 : 2)) : null
+const gotTheLock = app.requestSingleInstanceLock({ panelPaths, update })
 const runtimeCompatibility = checkRuntimeCompatibility({
   platform: process.platform,
   isPackaged: app.isPackaged,
@@ -54,7 +57,8 @@ async function showBlockingRuntimePrompt(): Promise<void> {
   }
 }
 
-if (!gotTheLock) {
+// An update signal must never start a fresh launcher when the old host has already exited.
+if (!gotTheLock || update !== null) {
   app.exit(0)
 } else if (runtimeCompatibility.blocked) {
   console.error(
@@ -64,6 +68,13 @@ if (!gotTheLock) {
 } else {
   const startup = import('./appMain')
   app.on('second-instance', (_event, argv, _cwd, data) => {
+    const token = (data as { update?: unknown } | undefined)?.update
+    if (typeof token === 'string') {
+      void startup
+        .then(({ requestUpdateQuit }) => requestUpdateQuit(token))
+        .catch((error) => console.error('[Update] Quit request failed:', error))
+      return
+    }
     const paths = (data as { panelPaths?: unknown } | undefined)?.panelPaths
     void startup
       .then(({ handleSecondInstance }) =>

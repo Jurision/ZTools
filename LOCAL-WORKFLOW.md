@@ -12,7 +12,9 @@
 
 ## 切换与回退
 
-先正常退出 ZTools，让尚未保存的插件内容落盘。切换脚本检测到 ZTools 正在运行时会拒绝，不强杀用户应用。
+本机默认在完整验证、打包及预览后自动切换。将已校验的版本目录复制到同级 ZTools-dev 的 .local-work/releases 后，在 ZTools-unified 运行 `pwsh -File scripts/local/switch-release.ps1 -UseDevReleases -ReleasePath <复制后的绝对路径> -Action Activate -ManagedUpdate`。只有带 update-quit-v1.txt 的运行版本支持后台正常退出，旧版首次过渡需走托盘退出。正常更新无需等待用户回复，遇到编辑中、独立窗口、异常退出或备份校验失败时停止，不强杀。脚本在新版启动后核对进程和 Run，另核对快捷方式、发送到和运行日志。
+
+普通切换仍需先正常退出 ZTools；未传 -ManagedUpdate 不自动请求退出或改自启。
 
 - `pwsh -File scripts/local/switch-release.ps1 -Action Activate`：复制已关闭的 `.ztools` 到 `.local-work/backups` 后启动本地版。原安装文件保留不动。不会自动改 Windows 自启项。
 - `pwsh -File scripts/local/switch-release.ps1 -Action Rollback`：在正常退出本地版后启动原安装。保留最新数据，不自动用旧备份覆盖后来新增的计算。

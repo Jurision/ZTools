@@ -22,6 +22,8 @@ try {
         "owner: ZToolsCenter`nrepo: ZTools`nprovider: github`nupdaterCacheDirName: ztools-updater`n")
     & node scripts/local/package-plugin.cjs $release
     if ($LASTEXITCODE) { throw 'Plugin packaging failed' }
+    # Signal only releases that understand the single-instance update request.
+    Set-Content -LiteralPath (Join-Path $release 'update-quit-v1.txt') -Value '1' -Encoding ascii
     Get-ChildItem -LiteralPath $release -Recurse -File | ForEach-Object {
         @{ path = [IO.Path]::GetRelativePath($release, $_.FullName); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
     } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $release 'manifest.json') -Encoding utf8

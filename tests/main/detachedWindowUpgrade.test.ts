@@ -1,12 +1,39 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({
-  app: { dock: { hide: vi.fn(), show: vi.fn() } },
-  BrowserWindow: class {},
-  ipcMain: { off: vi.fn(), on: vi.fn() },
-  Menu: { buildFromTemplate: vi.fn() },
-  WebContentsView: class {}
-}))
+import { EventEmitter } from 'node:events'
+import { ipcMain } from 'electron'
+class MockContents extends EventEmitter {
+  id = 17
+  destroyed = false
+  isDestroyed = vi.fn(() => this.destroyed)
+  close = vi.fn()
+  focus = vi.fn()
+  send = vi.fn()
+  insertCSS = vi.fn()
+}
+
+vi.mock('electron', async () => {
+  const { EventEmitter: Emitter } = await import('node:events')
+  return {
+    app: { dock: { hide: vi.fn(), show: vi.fn() } },
+    BrowserWindow: class extends Emitter {
+      webContents = new MockContents()
+      contentView = { addChildView: vi.fn() }
+      getContentBounds = vi.fn(() => ({ width: 820, height: 420 }))
+      isDestroyed = vi.fn(() => this.webContents.destroyed)
+      loadURL = vi.fn()
+      setAppDetails = vi.fn()
+      show = vi.fn()
+      close = vi.fn(() => {
+        this.webContents.destroyed = true
+        this.emit('closed')
+      })
+    },
+    ipcMain: { off: vi.fn(), on: vi.fn() },
+    Menu: { buildFromTemplate: vi.fn() },
+    WebContentsView: class {}
+  }
+})
 
 vi.mock('../../src/main/api/shared/database', () => ({
   default: { dbGet: vi.fn(() => ({})), dbPut: vi.fn() }
@@ -51,6 +78,83 @@ describe('DetachedWindowManager plugin upgrade surface', () => {
     vi.clearAllMocks()
     ;(detachedWindowManager as any).detachedWindowMap = new Map()
     ;(detachedWindowManager as any).suppressedSizePersistenceWindows = new Set()
+  })
+
+  it.each([true, false])(
+    'survives detached plugin teardown before closed (title focus %s)',
+    (autoFocusSubInput) => {
+      vi.useFakeTimers()
+      vi.stubEnv('ZTOOLS_BACKGROUND_TEST', '0')
+      try {
+        const view = { webContents: new MockContents(), setBounds: vi.fn() }
+        const win = detachedWindowManager.createDetachedWindow('/plugin', 'fixture', view as any, {
+          width: 820,
+          height: 420,
+          title: 'fixture',
+          autoFocusSubInput
+        })!
+        expect(win).toBeTruthy()
+        win.webContents.emit('did-finish-load')
+        const plugin = view.webContents
+        const title = win.webContents
+        // Electron releases the native backing object before the outer window closes.
+        plugin.destroyed = true
+        ;(view as any).webContents = undefined
+        expect(() => win.emit('focus')).not.toThrow()
+        expect(() => detachedWindowManager.broadcastToAllWindows('theme')).not.toThrow()
+        expect(detachedWindowManager.getWindowByPluginWebContents(plugin.id)).toBeNull()
+        expect(() => detachedWindowManager.closeAll()).not.toThrow()
+        vi.advanceTimersByTime(150)
+        expect(title.focus).not.toHaveBeenCalled()
+        expect(plugin.focus).not.toHaveBeenCalled()
+        expect(plugin.close).not.toHaveBeenCalled()
+        expect(ipcMain.off).toHaveBeenCalledTimes(process.platform === 'darwin' ? 5 : 4)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  it('cleans up IPC when the native plugin contents disappear before the host closes', () => {
+    vi.stubEnv('ZTOOLS_BACKGROUND_TEST', '0')
+    try {
+      const view = { webContents: new MockContents() }
+      const host = detachedWindowManager.createDetachedWindow('/demo', 'demo', view as any, {
+        width: 820,
+        height: 420,
+        title: 'fixture'
+      })!
+      ;(view as any).webContents = undefined
+      host.close()
+      expect(detachedWindowManager.getAllWindows()).toHaveLength(0)
+      expect(ipcMain.off).toHaveBeenCalledTimes(process.platform === 'darwin' ? 5 : 4)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('closes live contents once and skips already destroyed views during batch shutdown', () => {
+    vi.stubEnv('ZTOOLS_BACKGROUND_TEST', '0')
+    try {
+      const views = [new MockContents(), new MockContents()]
+      for (const contents of views) {
+        detachedWindowManager.createDetachedWindow(
+          '/demo',
+          'demo',
+          { webContents: contents } as any,
+          { width: 820, height: 420, title: 'fixture' }
+        )
+      }
+      views[1].destroyed = true
+      detachedWindowManager.closeAll()
+      detachedWindowManager.closeAll()
+      expect(views[0].close).toHaveBeenCalledTimes(1)
+      expect(views[1].close).not.toHaveBeenCalled()
+      expect(detachedWindowManager.getAllWindows()).toHaveLength(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('collapses only the matching detached titlebar and restores its original size', () => {

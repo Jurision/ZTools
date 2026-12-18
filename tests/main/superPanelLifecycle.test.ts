@@ -180,6 +180,9 @@ it('dispatches wheel shortcuts once and rejects changed owners or a cancelled se
   const wheel = manager as any
   const s = {
     origin: { x: 32, y: 200 },
+    press: { x: 32, y: 200 },
+    radius: 38,
+    selected: 0,
     owner: 42,
     started: Date.now(),
     slots: [{ type: 'panel-hotkey', name: 'test', path: 'Win+V', hotkeyMode: 'global' }],

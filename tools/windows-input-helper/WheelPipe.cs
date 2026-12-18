@@ -12,6 +12,20 @@ sealed class WheelPipe : IDisposable {
     volatile BlockingCollection<string> output;
     NamedPipeServerStream server;
     volatile bool stopped;
+    public volatile int HoldMs=300;
+    /**
+     * Read only a bounded hold time in units of ten milliseconds. The hook never blocks on IPC.
+     * @param stream Current local connection.
+     * @returns Completes when the launcher disconnects.
+     */
+    async System.Threading.Tasks.Task ReadSettings(NamedPipeServerStream stream){
+        var data=new byte[1];
+        try{
+            while(await stream.ReadAsync(data,0,1).ConfigureAwait(false)==1){
+                if(data[0]>=15&&data[0]<=80)HoldMs=data[0]*10;
+            }
+        }catch(IOException){}catch(ObjectDisposedException){}
+    }
     public bool Connected { get {return output!=null;} }
     /**
      * Start the local writer outside the mouse loop.
@@ -48,10 +62,11 @@ sealed class WheelPipe : IDisposable {
                 using(var stream=new NamedPipeServerStream(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous,512,512,acl)){
                     lock(gate){if(stopped)return;server=stream;}
                     stream.WaitForConnection();
+                    var settings=ReadSettings(stream);
                     var queue=new BlockingCollection<string>(16);
                     using(var writer=new StreamWriter(stream,new System.Text.UTF8Encoding(false))){
                         writer.AutoFlush=true;writer.NewLine="\n";output=queue;
-                        while(!stopped){
+                        while(!stopped&&!settings.IsCompleted){
                             string line;
                             writer.WriteLine(queue.TryTake(out line,1000)?line:"ping");
                         }

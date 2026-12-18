@@ -1,9 +1,17 @@
 <template>
-  <main class="dial" aria-label="快捷轮盘">
+  <main
+    class="dial"
+    :class="{ preview: !!preview }"
+    aria-label="快捷轮盘"
+    :style="{
+      '--icon': (100 * settings.iconSize) / (settings.diameter - 24) + '%',
+      '--cancel': (200 * settings.deadZone) / (settings.diameter - 24) + '%'
+    }"
+  >
     <svg viewBox="0 0 280 280" aria-hidden="true">
       <g v-for="(_, i) in slots" :key="i" :transform="'rotate(' + i * 45 + ' 140 140)'">
         <path
-          :class="{ lit: current === i && slots[i] }"
+          :class="{ lit: current === i && (preview || slots[i]) }"
           d="M89 14 A136 136 0 0 1 191 14 L162 85 A59 59 0 0 0 118 85Z"
         />
         <circle
@@ -14,10 +22,17 @@
         />
       </g>
     </svg>
-    <div
+    <button
+      type="button"
       v-for="(item, i) in slots"
       :key="i"
       class="spoke"
+      :data-wheel-slot="i"
+      :aria-label="directions[i]"
+      :title="item?.panelName || item?.name || '添加快捷方式'"
+      :tabindex="preview ? 0 : -1"
+      @click="emit('choose', i)"
+      @contextmenu.prevent="emit('menu', i)"
       :class="{ chosen: current === i && item }"
       :style="{
         left: 50 + 34 * Math.sin((i * Math.PI) / 4) + '%',
@@ -25,25 +40,40 @@
       }"
     >
       <img
+        draggable="false"
         v-if="(item?.panelIcon || item?.icon) && !failed.has(i)"
         :src="item.panelIcon || item.icon"
         @error="failed.add(i)"
       />
       <span v-else-if="item">{{ (item.panelName || item.name || '·').slice(0, 2) }}</span>
-      <i v-else />
-    </div>
+      <span v-else-if="preview" class="plus">＋</span><i v-else />
+    </button>
+    <div v-if="current < 0 || preview" class="cancel-ring" />
     <div class="hub" aria-live="polite">
       <strong>{{ label }}</strong>
-      <small>{{ selected ? '松开执行' : current >= 0 ? '未设置' : '松开取消' }}</small>
+      <small>{{
+        preview ? directions[current] : selected ? '松开执行' : current >= 0 ? '未设置' : '松开取消'
+      }}</small>
     </div>
   </main>
 </template>
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { defaults, type WheelSettings } from '../../../shared/wheelSettings'
+import { ref, computed, watch } from 'vue'
 type Favorite = { name: string; panelName?: string; panelIcon?: string; icon?: string }
-const current = ref(-1)
+const props = defineProps<{
+  preview?: { slots: (Favorite | null)[]; selected: number; prefs: WheelSettings }
+}>()
+const emit = defineEmits<{ choose: [number]; menu: [number] }>()
+const directions = ['上', '右上', '右', '右下', '下', '左下', '左', '左上']
+const active = ref(-1)
+const prefs = ref(defaults)
+const settings = computed(() => props.preview?.prefs ?? prefs.value)
+const current = computed(() => props.preview?.selected ?? active.value)
 const failed = ref(new Set<number>())
-const slots = ref<(Favorite | null)[]>(Array(8).fill(null))
+const live = ref<(Favorite | null)[]>(Array(8).fill(null))
+const slots = computed(() => props.preview?.slots ?? live.value)
+watch(slots, () => failed.value.clear())
 const selected = computed(() => slots.value[current.value])
 const label = computed(
   () =>
@@ -51,13 +81,17 @@ const label = computed(
     selected.value?.name ||
     (current.value >= 0 ? '空位' : slots.value.some(Boolean) ? '快捷轮盘' : '请先配置')
 )
-window.ztools.onSuperPanelData((data: { type: string; commands?: any[]; selected?: number }) => {
-  if (data.type === 'wheel') {
-    failed.value.clear()
-    slots.value = data.commands ?? []
-  }
-  current.value = data.selected ?? -1
-})
+if (!props.preview)
+  window.ztools.onSuperPanelData(
+    (data: { prefs?: WheelSettings; type: string; commands?: any[]; selected?: number }) => {
+      if (data.type === 'wheel') {
+        failed.value.clear()
+        prefs.value = data.prefs ?? defaults
+        live.value = data.commands ?? []
+      }
+      active.value = data.selected ?? -1
+    }
+  )
 </script>
 <style scoped>
 :global(html),
@@ -99,11 +133,55 @@ path {
   transform: translate(-50%, -50%);
 }
 .spoke {
-  height: 14%;
-  width: 14%;
+  height: var(--icon);
+  width: var(--icon);
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   font-size: 13px;
   font-weight: 600;
   transition: transform 70ms;
+}
+.preview {
+  inset: 4%;
+  container-type: inline-size;
+}
+.preview .spoke {
+  cursor: pointer;
+  min-width: 12%;
+  min-height: 12%;
+}
+.preview .spoke:hover,
+.preview .spoke:focus-visible {
+  outline: 2px solid #90bcff;
+  outline-offset: 3px;
+  border-radius: 25%;
+}
+.preview .hub strong {
+  font-size: clamp(10px, 6cqw, 14px);
+  line-height: 1.2;
+}
+.preview .hub small {
+  font-size: 10px;
+}
+.plus {
+  font-size: 21px;
+  font-weight: 400;
+}
+.cancel-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--cancel);
+  height: var(--cancel);
+  border: 1px dashed #ffffff45;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  pointer-events: none;
 }
 .chosen {
   transform: translate(-50%, -50%) scale(1.12);
