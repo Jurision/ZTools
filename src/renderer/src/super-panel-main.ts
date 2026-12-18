@@ -1,5 +1,6 @@
 import './style.css'
 import { createApp } from 'vue'
+import PanelWheel from './components/PanelWheel.vue'
 import SuperPanel from './components/SuperPanel.vue'
 
 // 检测操作系统并添加类名到 html 元素
@@ -20,7 +21,7 @@ function detectOS(): void {
 detectOS()
 
 // 创建超级面板应用（不需要 Pinia store）
-const app = createApp(SuperPanel)
+const app = createApp(new URLSearchParams(location.search).has('wheel') ? PanelWheel : SuperPanel)
 app.mount('#super-panel-app')
 
 console.log('[超级面板] 独立入口已加载')

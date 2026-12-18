@@ -7,6 +7,7 @@
           >类型<select v-model="kind" @change="changeKind">
             <option value="website">网页</option>
             <option value="app">应用</option>
+            <option v-if="isWindows" value="hotkey">快捷键</option>
             <option value="folder">文件夹</option>
             <option value="file">文件</option>
           </select></label
@@ -19,7 +20,7 @@
             spellcheck="false"
             @input="error = ''"
         /></label>
-        <template v-else>
+        <template v-else-if="kind !== 'hotkey'">
           <template v-if="kind === 'app'">
             <label
               >查找应用<input v-model="query" placeholder="应用名称" @input="clearSelection"
@@ -49,6 +50,36 @@
           <button type="button" @click="browse(kind)">浏览…</button>
         </template>
       </template>
+      <template v-if="kind === 'hotkey'">
+        <div class="modifiers" role="group" aria-label="修饰键">
+          <button
+            v-for="mod in panelModifiers"
+            :key="mod"
+            type="button"
+            :aria-pressed="mods.includes(mod)"
+            @click="toggleMod(mod)"
+          >
+            {{ mod }}
+          </button>
+        </div>
+        <label
+          >主键<select v-model="primary" @change="error = ''">
+            <option v-for="key in panelKeys" :key="key">{{ key }}</option>
+          </select></label
+        >
+        <label
+          >执行方式<select v-model="hotkeyMode">
+            <option value="auto">自动（推荐）</option>
+            <option value="global">全局快捷键</option>
+            <option value="window">当前窗口快捷键</option>
+          </select></label
+        >
+        <small>点击图标发送 {{ combination }}</small>
+        <small v-if="hotkeyMode === 'global'">直接触发系统或常驻应用，不等待原窗口。</small>
+        <small v-else-if="hotkeyMode === 'window'"
+          >仅在焦点回到原窗口后发送，适合复制、粘贴。</small
+        >
+      </template>
       <label>名称（可选）<input v-model="name" maxlength="100" :placeholder="defaultName" /></label>
       <div class="icon-row">
         <img v-if="previewIcon" :src="previewIcon" alt="" />
@@ -72,7 +103,31 @@ import {
 import { annotateApplicationChoices } from '../../../shared/applicationPresentation'
 import { parsePanelWebsite, makePanelWebsite } from '../../../shared/superPanelWebsite'
 
-type Kind = 'website' | 'file' | 'folder' | 'app'
+import {
+  type HotkeyMode,
+  panelModifiers,
+  panelKeys,
+  keyboardIcon,
+  parsePanelHotkey
+} from '../../../shared/panelHotkey'
+
+const isWindows = window.ztools.getPlatform() === 'win32'
+const mods = ref<string[]>(['Win', 'Ctrl'])
+const primary = ref('O')
+const hotkeyMode = ref<HotkeyMode>('auto')
+const combination = computed(() =>
+  [...panelModifiers.filter((m) => mods.value.includes(m)), primary.value].join('+')
+)
+/**
+ * Select modifiers without registering or firing a real shortcut.
+ * @param mod Modifier button label.
+ * @returns No value.
+ */
+function toggleMod(mod: string): void {
+  mods.value = mods.value.includes(mod) ? mods.value.filter((v) => v !== mod) : [...mods.value, mod]
+  error.value = ''
+}
+type Kind = 'hotkey' | 'website' | 'file' | 'folder' | 'app'
 type AppChoice = ApplicationIdentity & { icon?: string }
 interface Editable {
   type?: string
@@ -81,6 +136,7 @@ interface Editable {
   featureCode?: string
   icon?: string
   panelIcon?: string
+  hotkeyMode?: HotkeyMode
   panelName?: string
 }
 const dialog = ref<HTMLDialogElement | null>(null)
@@ -110,6 +166,9 @@ const matches = computed(() =>
 const url = computed(() => (kind.value === 'website' ? parsePanelWebsite(target.value) : null))
 const defaultName = computed(
   () =>
+    (kind.value === 'hotkey'
+      ? parsePanelHotkey(combination.value)?.name || combination.value
+      : '') ||
     original.value?.name ||
     appChoice.value?.name ||
     url.value?.hostname ||
@@ -119,6 +178,7 @@ const defaultName = computed(
 const previewIcon = computed(
   () =>
     icon.value ||
+    (kind.value === 'hotkey' ? keyboardIcon : '') ||
     original.value?.icon ||
     appChoice.value?.icon ||
     (url.value ? makePanelWebsite(url.value).icon : '')
@@ -135,9 +195,13 @@ function open(selection: string, destination?: string, entry?: Editable): void {
   generation++
   original.value = entry ?? null
   folderId.value = destination
-  kind.value = 'website'
+  kind.value = entry?.type === 'panel-hotkey' ? 'hotkey' : 'website'
+  const keys = (kind.value === 'hotkey' ? entry?.path : 'Win+Ctrl+O')?.split('+') ?? []
+  primary.value = keys.pop() || 'O'
+  mods.value = keys
+  hotkeyMode.value = entry?.hotkeyMode ?? 'auto'
   target.value = selection && parsePanelWebsite(selection) ? selection.trim() : ''
-  name.value = entry?.panelName ?? entry?.name ?? ''
+  name.value = entry?.panelName ?? (kind.value === 'hotkey' ? '' : (entry?.name ?? ''))
   icon.value = entry?.panelIcon ?? ''
   appChoice.value = null
   query.value = ''
@@ -277,7 +341,8 @@ async function save(): Promise<void> {
     const result = await window.ztools.pinToSuperPanel({
       panelEditor: true,
       kind: kind.value,
-      path: target.value,
+      hotkeyMode: kind.value === 'hotkey' ? hotkeyMode.value : undefined,
+      path: kind.value === 'hotkey' ? combination.value : target.value,
       name: name.value,
       icon: icon.value,
       folderId: folderId.value,
@@ -360,6 +425,17 @@ button {
 }
 button:hover {
   background: var(--hover-bg);
+}
+.modifiers {
+  display: flex;
+  gap: 6px;
+}
+.modifiers button {
+  flex: 1;
+}
+.modifiers button[aria-pressed='true'] {
+  background: var(--primary-color);
+  color: white;
 }
 .actions,
 .icon-row {

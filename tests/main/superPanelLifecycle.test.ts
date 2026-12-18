@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   translate: vi.fn(),
   send: vi.fn(),
   simulate: vi.fn(),
+  active: vi.fn(),
   browserWindow: vi.fn()
 }))
 vi.mock('electron', () => ({
@@ -25,7 +26,7 @@ vi.mock('electron', () => ({
     removeHandler: mocks.removeHandler
   },
   BrowserWindow: mocks.browserWindow,
-  screen: { getCursorScreenPoint: mocks.cursor }
+  screen: { getCursorScreenPoint: mocks.cursor, screenToDipPoint: (p: unknown) => p }
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 vi.mock('../../src/main/utils/appBundlePath', () => ({
@@ -41,7 +42,7 @@ vi.mock('../../src/main/core/native/index.js', () => ({
       return mocks.monitoring
     }
   },
-  WindowManager: { simulateKeyboardTap: mocks.simulate }
+  WindowManager: { simulateKeyboardTap: mocks.simulate, getActiveWindow: mocks.active }
 }))
 vi.mock('../../src/main/core/commandLauncher/index.js', () => ({ launchApp: vi.fn() }))
 vi.mock('../../src/main/api/shared/database.js', () => ({
@@ -147,4 +148,56 @@ describe('super panel shutdown', () => {
     expect((manager as any).pendingMessages).toEqual([])
     expect(mocks.send).not.toHaveBeenCalled()
   })
+})
+it.runIf(process.platform === 'win32')(
+  'accepts a focused panel even when visibility lags, rejects foreign or unfocused clicks',
+  async () => {
+    const launch = mocks.handle.mock.calls.find(([channel]) => channel === 'super-panel:launch')![1]
+    const sender = {}
+    const command = { type: 'panel-hotkey', path: 'Win+Ctrl+O' }
+    const panel = {
+      webContents: sender,
+      isDestroyed: () => false,
+      getNativeWindowHandle: () => Buffer.alloc(8),
+      isVisible: () => false,
+      isFocused: vi.fn(() => true),
+      isMinimized: () => false,
+      hide: vi.fn()
+    }
+    ;(manager as any).superPanelWindow = panel
+    mocks.dbGet.mockReturnValue([command])
+    mocks.simulate.mockReturnValue(true)
+    expect((await launch({ sender: {} }, command)).success).toBe(false)
+    panel.isFocused.mockReturnValueOnce(false)
+    expect((await launch({ sender }, command)).success).toBe(false)
+    expect(mocks.simulate).not.toHaveBeenCalled()
+    expect((await launch({ sender }, command)).success).toBe(true)
+    expect(mocks.simulate.mock.calls).toEqual([['o', 'win', 'ctrl']])
+    expect(panel.hide).toHaveBeenCalledOnce()
+  }
+)
+it('dispatches wheel shortcuts once and rejects changed owners or a cancelled session', async () => {
+  const wheel = manager as any
+  const s = {
+    origin: { x: 32, y: 200 },
+    owner: 42,
+    started: Date.now(),
+    slots: [{ type: 'panel-hotkey', name: 'test', path: 'Win+V', hotkeyMode: 'global' }],
+    info: { hwnd: 42 }
+  }
+  const release = { kind: 'end', x: 32, y: 20, owner: 42 }
+  mocks.active.mockReturnValue({ hwnd: 42 })
+  mocks.simulate.mockReturnValue(true)
+  wheel.wheelSession = s
+  wheel.wheelInput({ kind: 'cancel' })
+  wheel.wheelInput(release)
+  wheel.wheelSession = s
+  wheel.wheelInput({ ...release, owner: 88 })
+  expect(mocks.simulate).not.toHaveBeenCalled()
+  wheel.wheelSession = s
+  wheel.wheelInput(release)
+  wheel.wheelInput(release)
+  await Promise.resolve()
+  expect(mocks.simulate.mock.calls).toEqual([['v', 'win']])
+  expect(mocks.copied).not.toHaveBeenCalled()
 })

@@ -143,6 +143,21 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
       )
     ).toBe(false)
     expect(await app.evaluate(() => (globalThis as any).openedWebsites)).toHaveLength(1)
+    if (process.platform === 'win32') {
+      await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+      await add.click()
+      await dialog.getByLabel('类型').selectOption('hotkey')
+      await expect(dialog.getByLabel('执行方式')).toHaveValue('auto')
+      await dialog.getByLabel('执行方式').selectOption('global')
+      await expect(dialog.getByText('点击图标发送 Win+Ctrl+O')).toBeAttached()
+      await dialog.getByRole('button', { name: '保存' }).click()
+      const keyboard = root.locator('.grid-item').filter({ hasText: '屏幕键盘' })
+      await expect(keyboard.locator('img')).toHaveJSProperty('naturalWidth', 48)
+      const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
+      expect(saved.find((item: any) => item.type === 'panel-hotkey')?.hotkeyMode).toBe('global')
+      await keyboard.click()
+      await expect(page.getByRole('alert')).toHaveText('当前无法发送快捷键')
+    }
   } finally {
     await app.close()
     await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 })
@@ -863,6 +878,106 @@ test('edits panel presentation and adds files, directories and installed apps', 
     await editor.getByRole('button', { name: '恢复默认' }).click()
     await save.click()
     await expect(tile.locator('img')).toHaveAttribute('src', /^ztools-icon:/)
+  } finally {
+    await app.close()
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 })
+  }
+})
+test('wheel saves independent directions and launches once on release without taking focus', async () => {
+  test.setTimeout(90000)
+  if (process.platform !== 'win32') return
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-wheel-'))
+  const legacyRoot = path.join(dataRoot, 'legacy')
+  await fs.mkdir(legacyRoot)
+  const app = await electron.launch({
+    args: [projectRoot],
+    cwd: projectRoot,
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter((entry): entry is [string, string] => Boolean(entry[1]))
+      ),
+      ZTOOLS_E2E: '1',
+      ZTOOLS_BACKGROUND_TEST: '1',
+      ZTOOLS_DATA_ROOT: dataRoot,
+      ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot
+    }
+  })
+  try {
+    const host = await app.firstWindow()
+    await expect(host.locator('.search-input')).toBeAttached()
+    await host.evaluate(() =>
+      (window as any).ztools.dbPut('super-panel-pinned', [
+        { name: 'Docs', type: 'panel-website', path: 'https://example.org/' },
+        { type: 'panel-hotkey', path: 'Win+V', name: 'Clipboard', hotkeyMode: 'global' }
+      ])
+    )
+    await app.evaluate(({ shell }) => {
+      const seen: string[] = []
+      ;(globalThis as any).wheelSeen = seen
+      shell.openExternal = async (url) => {
+        seen.push(url)
+      }
+    })
+    await preparePanel(app)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const panel = app.windows().find((w) => w !== host)!
+    await expect(panel.locator('.super-panel')).toBeAttached()
+    await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    await panel.getByRole('button', { name: '快捷轮盘' }).click()
+    const dialog = panel.getByRole('dialog', { name: '快捷轮盘' })
+    await expect(dialog.getByText('Docs（当前）')).toBeAttached()
+    await dialog.getByLabel('↑ 上', { exact: true }).selectOption('-1')
+    await dialog.getByLabel('→ 右', { exact: true }).selectOption('0')
+    await dialog.getByText('保存', { exact: true }).click()
+    await expect(dialog).not.toBeAttached()
+    const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-v1'))
+    expect(saved).toHaveLength(8)
+    expect(saved[0]).toBeNull()
+    expect(saved[1].hotkeyMode).toBe('global')
+    expect(saved[2].name).toBe('Docs')
+    await host.evaluate(() => (window as any).ztools.dbPut('super-panel-pinned', []))
+    /**
+     * Drive the actual isolated controller with fake positions and no input hook.
+     * @param kind Test edge.
+     * @param x Logical coordinate.
+     * @param y Logical coordinate.
+     * @returns Completion of the IPC event.
+     */
+    async function gesture(kind: string, x = 300, y = 300) {
+      await app.evaluate(
+        ({ ipcMain }, edge) => {
+          ipcMain.emit('super-panel:test-wheel', {}, edge)
+        },
+        { kind, x, y, owner: 33 }
+      )
+    }
+    await gesture('prepare')
+    await expect.poll(() => app.windows().length).toBe(3)
+    const wheel = app.windows().find((w) => w !== host && w !== panel)!
+    await expect(wheel.locator('.dial')).toBeAttached()
+    await wheel.waitForLoadState('load')
+    await gesture('begin')
+    await gesture('move', 780)
+    await expect(wheel.locator('.hub strong')).toHaveText('Docs')
+    await expect(wheel.locator('.spoke.chosen')).toHaveCount(1)
+    await gesture('end')
+    await gesture('begin')
+    await gesture('cancel')
+    await gesture('end', 500)
+    await gesture('begin')
+    await gesture('end', 300, 100)
+    expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([])
+    await gesture('begin')
+    await gesture('end', 500)
+    await gesture('end', 500)
+    expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([
+      'https://example.org/'
+    ])
+    expect(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().some((w) => w.isVisible())
+      )
+    ).toBe(false)
   } finally {
     await app.close()
     await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 })

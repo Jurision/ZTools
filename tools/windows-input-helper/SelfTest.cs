@@ -27,7 +27,16 @@ static class HelperSelfTest {
             }
             session.Open(100,window,(uint)pid);
             session.Close();
-            Console.WriteLine("PASS: local one-shot pipe and cancellation.");
+            var key="ZTools.TestWheel."+pid;
+            using(var wheel=new WheelPipe(key))
+            using(var client=new System.IO.Pipes.NamedPipeClientStream(".",key,System.IO.Pipes.PipeDirection.InOut)){
+                client.Connect(2000);
+                if(!System.Threading.SpinWait.SpinUntil(()=>wheel.Connected,1000))throw new Exception("No wheel session");
+                wheel.Send("begin",-70,60,window);wheel.Send("end",30,60,window);
+                using(var reader=new System.IO.StreamReader(client))
+                    if(!reader.ReadLine().StartsWith("begin -70 60 1 ")||!reader.ReadLine().StartsWith("end 30 60 1 "))throw new Exception("Invalid wheel events");
+            }
+            Console.WriteLine("PASS: local one-shot pipe and cancellation, wheel transport.");
             return 0;
         } catch (Exception error) {
             Console.Error.WriteLine(error.Message);

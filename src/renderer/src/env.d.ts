@@ -439,6 +439,7 @@ declare global {
       ) => void
       superPanelLaunch: (command: any) => Promise<{ success: boolean; error?: string }>
       superPanelReady: () => void
+      panelWheel: (selection?: number[]) => Promise<any>
       superPanelShowPinned: () => void
       superPanelShowMainWindow: () => void
       updateSuperPanelPinnedOrder: (

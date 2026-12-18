@@ -14,7 +14,7 @@ if (-not (Test-Path -LiteralPath $compiler)) {
 }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $output -Force | Out-Null
-$sources = @('HoldCopyPaste.cs', 'VoiceSearch.cs', 'MiddleButtonInput.cs', 'SearchClickSession.cs') |
+$sources = @('HoldCopyPaste.cs', 'VoiceSearch.cs', 'MiddleButtonInput.cs', 'SearchClickSession.cs', 'WheelPipe.cs') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $executable = Join-Path $output 'SmartCopyPaste.exe'
 & $compiler /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll "/out:$executable" @sources

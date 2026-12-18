@@ -3,7 +3,14 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { makePanelWebsite, parsePanelWebsite } from '../../shared/superPanelWebsite'
 
-type Kind = 'website' | 'file' | 'folder' | 'app'
+import {
+  keyboardIcon,
+  parsePanelHotkey,
+  parseHotkeyMode,
+  type HotkeyMode
+} from '../../shared/panelHotkey'
+
+type Kind = 'hotkey' | 'website' | 'file' | 'folder' | 'app'
 export interface PanelEntry {
   path?: string
   name: string
@@ -12,12 +19,14 @@ export interface PanelEntry {
   icon?: string
   panelName?: string
   panelIcon?: string
+  hotkeyMode?: HotkeyMode
   id?: string
   isFolder?: boolean
   items?: PanelEntry[]
 }
 export interface PanelDraft {
   kind: Kind
+  hotkeyMode?: HotkeyMode
   path: string
   name?: string
   icon?: string
@@ -72,6 +81,19 @@ export async function pickPanelAsset(owner: BrowserWindow, kind: string): Promis
 export async function preparePanelShortcut(
   draft: Omit<PanelDraft, 'kind'> & { kind: Kind | 'auto' }
 ): Promise<PanelEntry> {
+  if (draft.kind === 'hotkey') {
+    const hotkey = parsePanelHotkey(draft.path)
+    if (!hotkey) throw new Error('请选择修饰键和主键，F1 至 F12 可单独使用')
+    const hotkeyMode = parseHotkeyMode(draft.hotkeyMode)
+    if (!hotkeyMode) throw new Error('请选择有效的执行方式')
+    return {
+      type: 'panel-hotkey',
+      hotkeyMode,
+      path: hotkey.path,
+      name: hotkey.name,
+      icon: keyboardIcon
+    }
+  }
   if (draft.kind === 'website') {
     const url = parsePanelWebsite(draft.path)
     if (!url) throw new Error('请输入有效的网页地址')
@@ -137,11 +159,17 @@ export function applyPanelShortcut(
       )
     : created
   if (!item) throw new Error('快捷方式已变更，请重新打开面板')
-  const key = panelTargetKey(item)
+  const editingKey = original && item.type === 'panel-hotkey' && draft.kind === 'hotkey'
+  const updated = editingKey ? { ...item, ...created } : { ...item }
+  const key = panelTargetKey(updated)
   if (
-    !original &&
+    (!original || editingKey) &&
     key &&
-    layout.some((x) => (x.items ?? [x]).some((member) => panelTargetKey(member) === key))
+    layout.some((x) =>
+      (x.items ?? [x]).some(
+        (member) => (!editingKey || member !== item) && panelTargetKey(member) === key
+      )
+    )
   )
     throw new Error(
       draft.kind === 'website' ? '这个网页已在超级面板中' : '这个快捷方式已在超级面板中'
@@ -151,10 +179,9 @@ export function applyPanelShortcut(
     (draft.icon.length > 180000 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(draft.icon))
   )
     throw new Error('请选择有效的图标')
-  // Only change display fields. The original name can be a plugin instruction.
-  const updated = { ...item }
+  // Keep plugin identities intact. Only hotkeys may replace their action.
   const name = draft.name?.trim()
-  if (name && name !== item.name) updated.panelName = name
+  if (name && name !== updated.name) updated.panelName = name
   else delete updated.panelName
   if (draft.icon) updated.panelIcon = draft.icon
   else delete updated.panelIcon

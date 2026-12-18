@@ -7,6 +7,17 @@ import {
   type PanelDraft
 } from './superPanelShortcuts'
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
+import {
+  direction,
+  listenWheel,
+  wheelBounds,
+  wheelKey,
+  wheelLayout,
+  type Edge,
+  type Slot,
+  type Point
+} from './panelWheel'
+import { sendPanelHotkey } from './panelHotkey'
 import { resolvePanelIcons } from './superPanelIcons'
 import { app, BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -71,6 +82,209 @@ interface SuperPanelConfig {
  * 负责鼠标监听、模拟复制、创建超级面板窗口、与主窗口通信搜索
  */
 export class SuperPanelManager {
+  private wheel: BrowserWindow | null = null
+  private wheelReady = false
+  private stopWheel?: () => void
+  private wheelTimer?: NodeJS.Timeout
+  private wheelSession?: {
+    origin: Point
+    owner: number
+    slots: Slot[]
+    selected: number
+    started: number
+    info: FileLocationWindowInfo
+  }
+  private wheelOptions?: PanelEntry[]
+
+  /**
+   * Read independent favorites, leaving the regular panel (including disabled entries) intact.
+   * @returns Slots and import choices.
+   */
+  private wheelData() {
+    const data = databaseAPI.dbGet(wheelKey)
+    const result = wheelLayout(
+      databaseAPI.dbGet('super-panel-pinned'),
+      data,
+      pluginsAPI.getDisabledPluginSet()
+    )
+    if (!Array.isArray(data) && result.choices.length) databaseAPI.dbPut(wheelKey, result.slots)
+    return result
+  }
+
+  /**
+   * Prewarm a transparent click-through view. It cannot take focus or submit commands.
+   * @returns Nothing.
+   */
+  private prepareWheel() {
+    if (this.disposed || this.wheel) return
+    const win = new BrowserWindow({
+      width: 304,
+      height: 304,
+      show: false,
+      transparent: true,
+      alwaysOnTop: true,
+      frame: false,
+      hasShadow: false,
+      skipTaskbar: true,
+      focusable: false,
+      resizable: false,
+      webPreferences: {
+        preload: getPreloadPath(),
+        backgroundThrottling: false,
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    })
+    this.wheel = win
+    win.setIgnoreMouseEvents(true)
+    win.webContents.on('did-finish-load', () => {
+      if (this.wheel === win) this.wheelReady = true
+    })
+    win.on('closed', () => {
+      this.wheel = null
+      this.wheelReady = false
+      this.cancelWheel()
+    })
+    if (is.dev && process.env.ELECTRON_RENDERER_URL)
+      void win.loadURL(process.env.ELECTRON_RENDERER_URL + '/super-panel.html?wheel=1')
+    else void win.loadFile(getRendererPath('super-panel.html'), { query: { wheel: '1' } })
+  }
+
+  /**
+   * End a hold before dispatch, so duplicate releases cannot run twice.
+   * @returns Nothing.
+   */
+  private cancelWheel() {
+    clearInterval(this.wheelTimer)
+    this.wheelSession = undefined
+    if (this.wheel && !this.wheel.isDestroyed()) this.wheel.hide()
+  }
+
+  /**
+   * Sample only during a hold; send just the highlighted sector when it changes.
+   * @param p Current logical position.
+   * @returns Nothing.
+   */
+  private moveWheel(p: Point) {
+    const s = this.wheelSession
+    if (!s) return
+    if (Date.now() - s.started > 30000) {
+      this.cancelWheel()
+      return
+    }
+    const i = direction(s.origin, p)
+    if (s.selected === i) return
+    s.selected = i
+    this.wheel?.webContents.send('super-panel-data', { type: 'highlight', selected: i })
+  }
+
+  /**
+   * Use a fresh target and release coordinates. No simulated copy or clipboard reads.
+   * @param edge Validated physical gesture, or logical coordinates in isolated tests.
+   * @returns Nothing.
+   */
+  private wheelInput(edge: Edge) {
+    const test = isBackgroundTest()
+    if (this.disposed || edge.kind === 'cancel') {
+      this.cancelWheel()
+      return
+    }
+    const point = test ? edge : screen.screenToDipPoint({ x: edge.x, y: edge.y })
+    const active = test ? { hwnd: edge.owner, app: 'test' } : WindowManager.getActiveWindow()
+    if (!active || active.hwnd !== edge.owner) {
+      this.cancelWheel()
+      return
+    }
+    if (edge.kind === 'begin') {
+      this.cancelWheel()
+      this.hotkeyGeneration++
+      this.prepareWheel()
+      if (
+        !this.wheelReady ||
+        !this.wheel ||
+        (!test &&
+          (dndManager.shouldIgnoreHotkeys() ||
+            this.superPanelWindow?.isVisible() ||
+            this.isWindowBlocked({ app: active.app || '', bundleId: active.bundleId })))
+      )
+        return
+      const { slots } = this.wheelData()
+      const disabled = pluginsAPI.getDisabledPluginSet()
+      const available = slots.map((item) =>
+        item?.type === 'plugin' && disabled.has(item.path || '') ? null : item
+      )
+      const display = this.resolveWheelIcons(available)
+      this.wheelSession = {
+        owner: edge.owner,
+        origin: point,
+        started: Date.now(),
+        selected: -1,
+        slots: available,
+        info: active
+      }
+      this.wheel.setBounds(wheelBounds(point, screen.getDisplayNearestPoint(point).workArea))
+      this.wheel.webContents.send('super-panel-data', {
+        type: 'wheel',
+        commands: display,
+        selected: -1
+      })
+      if (!test) {
+        this.wheel.showInactive()
+        this.moveWheel(screen.getCursorScreenPoint())
+        this.wheelTimer = setInterval(() => this.moveWheel(screen.getCursorScreenPoint()), 16)
+      }
+      return
+    }
+    const s = this.wheelSession
+    this.cancelWheel()
+    if (!s || s.owner !== edge.owner || Date.now() - s.started > 30000) return
+    const item = s.slots[direction(s.origin, point)]
+    if (
+      !item ||
+      !item.path ||
+      (item.type === 'plugin' && pluginsAPI.getDisabledPluginSet().has(item.path))
+    )
+      return
+    if (item.type === 'panel-hotkey') {
+      if (test) return
+      const generation = ++this.hotkeyGeneration
+      void sendPanelHotkey(item.path, [item], s.info, {
+        hide: () => {},
+        active: () => WindowManager.getActiveWindow(),
+        cancelled: () => this.disposed || generation !== this.hotkeyGeneration,
+        tap: (key, ...mods) =>
+          WindowManager.getActiveWindow()?.hwnd === s.owner &&
+          WindowManager.simulateKeyboardTap(key, ...mods)
+      }).then((ok) => {
+        if (!ok && !this.disposed && Notification.isSupported())
+          new Notification({ title: '快捷轮盘', body: '窗口已切换或快捷键无法发送' }).show()
+      })
+      return
+    }
+    void this.launchPanelCommand(item, s.info, null).then((result) => {
+      if (!result.success && !test && Notification.isSupported())
+        new Notification({ title: '快捷轮盘', body: result.error || '无法打开快捷方式' }).show()
+    })
+  }
+
+  /**
+   * Resolve display icons without dropping the panel's fallback registrations.
+   * @param slots Wheel positions.
+   * @returns Artwork for each slot, never persisted as a replacement.
+   */
+  private resolveWheelIcons(slots: Slot[]) {
+    const cached = databaseAPI.dbGet('cached-commands')
+    const pins = databaseAPI.dbGet('super-panel-pinned')
+    const entries = slots.map((item) => item ?? { name: '' })
+    const all = resolvePanelIcons(
+      [...entries, ...(Array.isArray(pins) ? pins : [])],
+      Array.isArray(cached) ? cached : [],
+      app.getPath('userData')
+    )
+    return slots.map((item, i) => (item ? all[i] : null))
+  }
+  private hotkeyGeneration = 0
+  private hotkeyTarget: { hwnd?: number; pid?: number } | null = null
   private disposed = false
   private readonly ipcCleanups: Array<() => void> = []
   private pickingPanelAsset = false
@@ -100,6 +314,12 @@ export class SuperPanelManager {
     this.pluginManager = pluginManager
     this.setupIPC()
     this.loadConfig()
+    if (process.platform === 'win32' && process.versions.electron && !isBackgroundTest())
+      this.stopWheel = listenWheel(
+        () => this.prepareWheel(),
+        (edge) => this.wheelInput(edge),
+        () => this.cancelWheel()
+      )
   }
 
   /**
@@ -157,6 +377,9 @@ export class SuperPanelManager {
     if (this.disposed) return
     // Invalidate pending mouse/translation callbacks before stopping their producers.
     this.disposed = true
+    this.stopWheel?.()
+    this.cancelWheel()
+    this.wheel?.destroy()
     this.activeWindowCommandRequestId = null
     this.windowReady = false
     this.pendingMessages = []
@@ -415,7 +638,12 @@ export class SuperPanelManager {
       const cachedWindow = clipboardManager.getCurrentWindow()
       const activeWindow = WindowManager.getActiveWindow()
       const windowInfo = activeWindow ? { ...cachedWindow, ...activeWindow } : cachedWindow
+      this.hotkeyGeneration++
       this.currentWindowInfo = this.enrichFileLocationWindowInfo(windowInfo ?? null)
+      // Only a live foreground snapshot can authorize sending to another window.
+      this.hotkeyTarget = activeWindow
+        ? { hwnd: activeWindow.hwnd, pid: activeWindow.pid ?? activeWindow.processId }
+        : null
 
       // 1.6. 检查当前窗口是否被屏蔽
       const windowToCheck = activeWindow || cachedWindow
@@ -812,6 +1040,11 @@ export class SuperPanelManager {
   private setupIPC(): void {
     // Test-only main-process entry: no preload API, mouse hooks, focus or visible window.
     if (isBackgroundTest() && process.env.ZTOOLS_E2E === '1') {
+      this.onIPC('super-panel:test-wheel', (_event, edge) => {
+        if (edge.kind === 'prepare') this.prepareWheel()
+        else if (edge.kind === 'move') this.moveWheel(edge)
+        else this.wheelInput(edge)
+      })
       this.onIPC('super-panel:test-prepare', (_event, point: { x: number; y: number }) => {
         if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return
         this.prepareWindow(Math.round(point.x), Math.round(point.y))
@@ -831,78 +1064,189 @@ export class SuperPanelManager {
       }
     )
 
+    // Only the regular panel may assign entries. The overlay cannot request an arbitrary command.
+    this.handleIPC('super-panel:wheel', (event, selection?: number[]) => {
+      if (event.sender !== this.superPanelWindow?.webContents) return null
+      const { slots, choices } = this.wheelData()
+      if (selection === undefined) {
+        this.wheelOptions = choices
+        return { slots: this.resolveWheelIcons(slots), choices }
+      }
+      const options = this.wheelOptions
+      if (
+        !options ||
+        !Array.isArray(selection) ||
+        selection.length !== 8 ||
+        !selection.every((n) => Number.isInteger(n) && n >= -2 && n < options.length)
+      )
+        return null
+      const updated = selection.map((n, i) => (n === -2 ? slots[i] : n === -1 ? null : options[n]))
+      databaseAPI.dbPut(wheelKey, updated)
+      this.wheelOptions = undefined
+      return true
+    })
     // 超级面板启动指令 → 转发给主渲染进程处理
     this.handleIPC('super-panel:launch', async (_event, command: any) => {
       try {
-        if (command.type === 'panel-file' || command.type === 'panel-folder') {
-          const error = await shell.openPath(command.path)
-          if (error) return { success: false, error: '无法打开，请检查目标是否存在' }
-          this.hideWindow()
-          return { success: true }
-        }
-        // Only hand validated web addresses to the default browser.
-        if (command.type === 'panel-website') {
-          const url = parsePanelWebsite(command.path)
-          if (!url) return { success: false, error: '网页地址无效' }
-          try {
-            await shell.openExternal(url.href)
-          } catch {
-            return { success: false, error: '无法打开默认浏览器' }
-          }
-          this.hideWindow()
-          return { success: true }
-        }
-        // 隐藏超级面板
-        this.hideWindow()
-
-        // direct 类型（系统应用/系统设置）直接在主进程启动，不唤出主窗口
-        if (command.type === 'direct') {
-          await launchApp(command.path)
-          return { success: true }
-        }
-
-        if (!this.mainWindow || this.mainWindow.isDestroyed()) {
-          return { success: false, error: '主窗口不可用' }
-        }
-
-        // 在主窗口显示前读取 mainHide，避免匹配到隐藏型 feature 时出现搜索窗口闪烁。
-        const shouldKeepMainWindowHidden =
-          command.type === 'plugin' &&
-          typeof command.path === 'string' &&
-          typeof command.featureCode === 'string' &&
-          shouldKeepMainWindowHiddenForLaunch(
-            'super-panel',
-            this.pluginManager?.shouldKeepMainWindowHidden(command.path, command.featureCode) ===
-              true
+        if (command.type === 'panel-hotkey') {
+          // Occlusion tracking can mark a focused Windows panel invisible during a click.
+          // Check the sender, active panel and saved action instead. Never inject in E2E.
+          const panel = this.superPanelWindow
+          if (
+            process.platform !== 'win32' ||
+            isBackgroundTest() ||
+            !panel ||
+            panel.isDestroyed() ||
+            panel.webContents !== _event.sender ||
+            !panel.isFocused() ||
+            panel.isMinimized()
           )
-
-        // 先显示主窗口，确保普通插件命令的渲染进程能正常处理启动指令。
-        if (this.currentWindowInfo) {
-          windowManager.setPreviousActiveWindow(this.currentWindowInfo)
+            return { success: false, error: '当前无法发送快捷键' }
+          // Reject a delayed send if the panel has already been reopened.
+          const generation = ++this.hotkeyGeneration
+          let hiddenForDispatch = false
+          const success = await sendPanelHotkey(
+            command.path,
+            databaseAPI.dbGet('super-panel-pinned'),
+            this.hotkeyTarget,
+            {
+              hide: () => {
+                hiddenForDispatch = true
+                this.hideWindow()
+              },
+              panelHandle: panel.getNativeWindowHandle().readUInt32LE(0),
+              cancelled: () =>
+                this.disposed || panel.isDestroyed() || generation !== this.hotkeyGeneration,
+              restoreLocal: (hwnd) => {
+                const owner = BrowserWindow.getAllWindows().find(
+                  (win) =>
+                    win !== panel &&
+                    !win.isDestroyed() &&
+                    win.getNativeWindowHandle().readUInt32LE(0) === hwnd
+                )
+                if (owner && !owner.isMinimized()) owner.focus()
+              },
+              active: () => WindowManager.getActiveWindow(),
+              tap: (key, ...mods) =>
+                !this.disposed &&
+                !panel.isDestroyed() &&
+                generation === this.hotkeyGeneration &&
+                (hiddenForDispatch || panel.isFocused()) &&
+                WindowManager.simulateKeyboardTap(key, ...mods)
+            }
+          )
+          if (
+            !success &&
+            !this.disposed &&
+            !panel.isDestroyed() &&
+            generation === this.hotkeyGeneration &&
+            hiddenForDispatch &&
+            Notification.isSupported()
+          )
+            new Notification({
+              title: '超级面板',
+              body: '未能发送快捷键，请回到目标窗口重试'
+            }).show()
+          return { success, error: success ? undefined : '未能发送快捷键' }
         }
-        if (!isBackgroundTest() && !shouldKeepMainWindowHidden) {
-          this.mainWindow.show()
-        }
-
-        // 转发给主渲染进程，由 handleSelectApp 统一处理
-        // 携带剪贴板内容作为 payload 来源
-        this.mainWindow.webContents.send('super-panel-launch', {
+        return await this.launchPanelCommand(
           command,
-          launchSource: 'super-panel',
-          clipboardContent: this.currentClipboardContent,
-          windowInfo: command.windowInfo || this.currentWindowInfo
-        })
-
-        return { success: true }
+          this.currentWindowInfo,
+          this.currentClipboardContent
+        )
       } catch (error) {
-        console.error('[SuperPanel] 超级面板启动指令失败:', error)
-        return {
-          success: false,
-          error: error instanceof Error ? error.message : '未知错误'
-        }
+        return { success: false, error: error instanceof Error ? error.message : '快捷键执行失败' }
       }
     })
+    this.setupRemainingIPC()
+  }
 
+  /**
+   * Launch an existing panel command from either interface with the original target.
+   * @param command Selected action.
+   * @param target Previous window.
+   * @param content Explicit panel payload, always null for wheel gestures.
+   * @returns Result for the calling interface.
+   */
+  private async launchPanelCommand(
+    command: any,
+    target: FileLocationWindowInfo | null,
+    content: ClipboardContent | null
+  ) {
+    try {
+      if (command.type === 'panel-file' || command.type === 'panel-folder') {
+        const error = await shell.openPath(command.path)
+        if (error) return { success: false, error: '无法打开，请检查目标是否存在' }
+        this.hideWindow()
+        return { success: true }
+      }
+      // Only hand validated web addresses to the default browser.
+      if (command.type === 'panel-website') {
+        const url = parsePanelWebsite(command.path)
+        if (!url) return { success: false, error: '网页地址无效' }
+        try {
+          await shell.openExternal(url.href)
+        } catch {
+          return { success: false, error: '无法打开默认浏览器' }
+        }
+        this.hideWindow()
+        return { success: true }
+      }
+      // 隐藏超级面板
+      this.hideWindow()
+
+      // direct 类型（系统应用/系统设置）直接在主进程启动，不唤出主窗口
+      if (command.type === 'direct') {
+        await launchApp(command.path)
+        return { success: true }
+      }
+
+      if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+        return { success: false, error: '主窗口不可用' }
+      }
+
+      // 在主窗口显示前读取 mainHide，避免匹配到隐藏型 feature 时出现搜索窗口闪烁。
+      const shouldKeepMainWindowHidden =
+        command.type === 'plugin' &&
+        typeof command.path === 'string' &&
+        typeof command.featureCode === 'string' &&
+        shouldKeepMainWindowHiddenForLaunch(
+          'super-panel',
+          this.pluginManager?.shouldKeepMainWindowHidden(command.path, command.featureCode) === true
+        )
+
+      // 先显示主窗口，确保普通插件命令的渲染进程能正常处理启动指令。
+      if (target) {
+        windowManager.setPreviousActiveWindow(target)
+      }
+      if (!isBackgroundTest() && !shouldKeepMainWindowHidden) {
+        this.mainWindow.show()
+      }
+
+      // 转发给主渲染进程，由 handleSelectApp 统一处理
+      // 携带剪贴板内容作为 payload 来源
+      this.mainWindow.webContents.send('super-panel-launch', {
+        command,
+        launchSource: 'super-panel',
+        clipboardContent: content,
+        windowInfo: command.windowInfo || target
+      })
+
+      return { success: true }
+    } catch (error) {
+      console.error('[SuperPanel] 超级面板启动指令失败:', error)
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : '未知错误'
+      }
+    }
+  }
+
+  /**
+   * Register the layout and search handlers with the same lifecycle guard.
+   * @returns Nothing.
+   */
+  private setupRemainingIPC(): void {
     // 超级面板窗口准备好接收数据
     this.onIPC('super-panel:ready', () => {
       this.windowReady = true
@@ -1005,7 +1349,10 @@ export class SuperPanelManager {
       try {
         if (command.panelEditor || command.type === 'panel-website') {
           const draft: PanelDraft = command.panelEditor ? command : { ...command, kind: 'website' }
-          const created = draft.original ? undefined : await preparePanelShortcut(draft)
+          const created =
+            draft.original && draft.kind !== 'hotkey'
+              ? undefined
+              : await preparePanelShortcut(draft)
           // Read after async filesystem access so simultaneous updates see the latest layout.
           const layout = databaseAPI.dbGet('super-panel-pinned') ?? []
           const next = applyPanelShortcut(layout, draft, created)

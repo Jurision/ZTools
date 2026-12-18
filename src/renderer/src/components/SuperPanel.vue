@@ -1,5 +1,6 @@
 <template>
   <div class="super-panel" @keydown="handleKeydown">
+    <PanelWheelEditor v-if="editingWheel" @close="editingWheel = false" />
     <!-- 宫格模式：无剪贴板数据，显示固定指令 -->
     <template v-if="mode === 'pinned'">
       <!-- 头部：头像 + 超级面板标题 -->
@@ -14,6 +15,30 @@
         <span class="header-text">超级面板</span>
         <div class="header-spacer" />
         <div class="header-actions">
+          <button
+            v-if="wheelAvailable"
+            type="button"
+            class="header-menu-btn wheel-config"
+            title="快捷轮盘"
+            aria-label="快捷轮盘"
+            @keydown.enter.stop
+            @click="editingWheel = true"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <circle cx="12" cy="12" r="3.5" />
+              <path
+                d="M12 3v5.5M12 15.5V21M3 12h5.5M15.5 12H21M5.6 5.6l3.9 3.9M14.5 14.5l3.9 3.9M5.6 18.4l3.9-3.9M14.5 9.5l3.9-3.9"
+              />
+            </svg>
+          </button>
           <button
             type="button"
             class="header-menu-btn add-website-btn"
@@ -444,6 +469,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import PanelWheelEditor from './PanelWheelEditor.vue'
 import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
 import { normalizePanelFolders } from '../../../shared/superPanelFolders'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
@@ -532,6 +558,8 @@ type FileLocationAddressBarTarget = Pick<
 >
 
 const mode = ref<'pinned' | 'search' | 'loading'>('loading')
+const editingWheel = ref(false)
+const wheelAvailable = window.ztools.getPlatform() === 'win32'
 const pinnedCommands = ref<GridItem[]>([])
 const disabledPaths = ref(new Set<string>())
 const visiblePinned = computed(() => pinnedCommands.value.filter(isVisible))
@@ -1328,7 +1356,7 @@ function getCurrentList(): (GridItem | CommandItem)[] {
  */
 async function launch(cmd: CommandItem): Promise<void> {
   try {
-    if (['panel-website', 'panel-file', 'panel-folder'].includes(cmd.type || '')) {
+    if (['panel-website', 'panel-file', 'panel-folder', 'panel-hotkey'].includes(cmd.type || '')) {
       websiteLaunchError.value = ''
       const result = await window.ztools.superPanelLaunch({ type: cmd.type, path: cmd.path })
       if (!result.success) websiteLaunchError.value = result.error || '无法打开快捷方式'
@@ -1355,6 +1383,10 @@ async function launch(cmd: CommandItem): Promise<void> {
  * @returns No value.
  */
 function handleKeydown(event: KeyboardEvent): void {
+  if (editingWheel.value) {
+    if (event.key === 'Escape') editingWheel.value = false
+    return
+  }
   if (showWindowMatch.value) {
     const itemCount = getWindowMatchItemCount()
     switch (event.key) {
@@ -1535,6 +1567,7 @@ onMounted(() => {
       window.ztools.superPanelSearchWindowCommands(JSON.parse(JSON.stringify(data.windowInfo)))
     }
 
+    editingWheel.value = false
     if (data.type === 'pinned') {
       mode.value = 'pinned'
       disabledPaths.value = new Set(data.disabledPluginPaths ?? [])
@@ -1747,7 +1780,7 @@ onMounted(() => {
  */
 function handleFocusOut(): void {
   // 重命名文件夹时不抢焦点，否则 input 无法输入
-  if (isRenamingFolder.value || shortcutEditor.value?.isOpen()) return
+  if (editingWheel.value || isRenamingFolder.value || shortcutEditor.value?.isOpen()) return
   const panel = document.querySelector('.super-panel') as HTMLElement
   if (panel) {
     panel.focus()
@@ -1801,6 +1834,11 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
+.wheel-config {
+  background: none;
+  border: none;
+  padding: 0;
+}
 .header-menu-btn:hover {
   background: var(--hover-bg);
   color: var(--text-color);

@@ -29,13 +29,28 @@ sealed class MiddleButtonInput : IDisposable {
         [FieldOffset(0)] public MouseData mouse;
     }
 
-    internal struct Decision { public bool Swallow,Notify,NativeClick,NativeRelease; }
+    internal struct Decision { public bool Swallow,Notify,NativeClick,NativeRelease,WheelRelease; }
     /**
      * Pure middle-button routing: never consumes left/right/scroll/side-button events.
      */
     internal sealed class Filter {
-        bool down,native;long pressedAt;IntPtr origin;
+        bool down,native,wheel,cancelled;long pressedAt;IntPtr origin;
         public bool Pressed {get{return down;}}
+        public bool Wheel {get{return wheel;}}
+        /**
+         * Enter a wheel session only for a continuous, unmodified hold.
+         * @param now Monotonic clock.
+         * @param busy Modifier, other button or Escape pressed.
+         * @param foreground Current window handle.
+         * @param connected Whether the launcher is listening.
+         * @returns True once on entering the wheel.
+         */
+        public bool StartWheel(long now,bool busy,IntPtr foreground,bool connected){
+            if(!down||native||cancelled)return false;
+            if(busy||foreground!=origin){cancelled=true;wheel=false;return false;}
+            if(!connected||wheel||now-pressedAt<300)return false;
+            wheel=true;return true;
+        }
         /**
          * Determines whether a held physical middle button has reached the native threshold.
          * @param now Monotonic time in milliseconds.
@@ -44,7 +59,7 @@ sealed class MiddleButtonInput : IDisposable {
          * @returns Whether the condition is satisfied.
          */
         public bool NativeDue(long now,bool busy,IntPtr foreground){
-            if(!down||native||now-pressedAt<350||busy||foreground!=origin)return false;
+            if(!down||wheel||cancelled||native||now-pressedAt<300||busy||foreground!=origin)return false;
             native=true;return true;
         }
         /**
@@ -62,14 +77,15 @@ sealed class MiddleButtonInput : IDisposable {
             if(message==Down){
                 if(down)return new Decision{Swallow=true};
                 if(busy||foreground==IntPtr.Zero)return new Decision();
-                down=true;native=false;pressedAt=now;origin=foreground;
+                down=true;wheel=cancelled=native=false;pressedAt=now;origin=foreground;
                 return new Decision{Swallow=true};
             }
             if(!down)return new Decision();
             down=false;
             if(native)return new Decision{Swallow=true,NativeRelease=true};
-            bool valid=!busy&&foreground==origin;
-            return new Decision{Swallow=true,Notify=valid&&now-pressedAt<350,NativeClick=valid&&now-pressedAt>=350};
+            bool valid=!cancelled&&!busy&&foreground==origin;
+            if(wheel){wheel=false;return new Decision{Swallow=true,WheelRelease=valid};}
+            return new Decision{Swallow=true,Notify=valid&&now-pressedAt<300,NativeClick=valid&&now-pressedAt>=300};
         }
     }
 
@@ -94,6 +110,9 @@ sealed class MiddleButtonInput : IDisposable {
     }
 
     readonly IntPtr receiver;
+    WheelPipe pipe;
+    int startX,startY;
+    IntPtr owner;
     readonly Filter filter=new Filter();
     readonly RearmSchedule rearm=new RearmSchedule();
     readonly Stopwatch watch=Stopwatch.StartNew();
@@ -115,7 +134,15 @@ sealed class MiddleButtonInput : IDisposable {
      * @returns No value.
      */
     void NativeTick(){
-        if(filter.NativeDue(watch.ElapsedMilliseconds,Busy(),GetForegroundWindow()))NativeMouse(0x20);
+        if(filter.Pressed){
+            bool active=filter.Wheel;
+            bool busy=Busy()||Held(27);
+            var now=watch.ElapsedMilliseconds;var window=GetForegroundWindow();
+            if(filter.StartWheel(now,busy,window,pipe.Connected))pipe.Send("begin",startX,startY,owner);
+            if(active&&!filter.Wheel)pipe.Send("cancel",0,0,owner);
+            // Restore the previous long-press behavior if ZTools is not running.
+            if(!pipe.Connected&&filter.NativeDue(now,busy,window))NativeMouse(0x20);
+        }
         // Retry a failed release; never leave our synthetic middle press held after physical release.
         if(nativeDown&&!filter.Pressed)NativeMouse(0x40);
     }
@@ -189,9 +216,13 @@ sealed class MiddleButtonInput : IDisposable {
         if(code<0||(kind!=Down&&kind!=Up))return CallNextHookEx(hook,code,message,data);
         try{
             var native=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
-            var decision=filter.Route(code,kind,(native.flags&3)!=0,Busy(),GetForegroundWindow(),watch.ElapsedMilliseconds);
+            bool active=filter.Wheel,wasDown=filter.Pressed;
+            var window=GetForegroundWindow();
+            var decision=filter.Route(code,kind,(native.flags&3)!=0,Busy()||Held(27),window,watch.ElapsedMilliseconds);
+            if(!wasDown&&filter.Pressed){startX=native.x;startY=native.y;owner=window;}
+            if(active&&!filter.Wheel)pipe.Send(decision.WheelRelease?"end":"cancel",native.x,native.y,owner);
             if(decision.Notify)PostMessage(receiver,Message,IntPtr.Zero,IntPtr.Zero);
-            if(decision.NativeClick)PostMessage(queueWindow,RefreshedMessage,new IntPtr(1),IntPtr.Zero);
+            if(decision.NativeClick&&!pipe.Connected)PostMessage(queueWindow,RefreshedMessage,new IntPtr(1),IntPtr.Zero);
             if(decision.NativeRelease)PostMessage(queueWindow,RefreshedMessage,new IntPtr(2),IntPtr.Zero);
             if(kind==Up&&deferredRearm)PostMessage(queueWindow,Message,IntPtr.Zero,IntPtr.Zero);
             if(decision.Swallow)return new IntPtr(1);
@@ -207,6 +238,7 @@ sealed class MiddleButtonInput : IDisposable {
      */
     void Run(){
         try{
+            pipe=new WheelPipe("ZTools.Wheel."+Environment.UserName);
             threadId=GetCurrentThreadId();callback=Handle;
             hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
             if(hook==IntPtr.Zero)throw new Exception("SetWindowsHookEx error "+Marshal.GetLastWin32Error());
@@ -218,7 +250,7 @@ sealed class MiddleButtonInput : IDisposable {
                 }
             }
         }catch(Exception ex){error=ex;ready.Set();}
-        finally{if(nativeDown)NativeMouse(0x40);if(hook!=IntPtr.Zero){UnhookWindowsHookEx(hook);hook=IntPtr.Zero;}}
+        finally{if(pipe!=null)pipe.Dispose();if(nativeDown)NativeMouse(0x40);if(hook!=IntPtr.Zero){UnhookWindowsHookEx(hook);hook=IntPtr.Zero;}}
     }
     sealed class NativeWindowQueue:NativeWindow,IDisposable{
         readonly Action refresh;readonly Action<int> replay;
@@ -270,18 +302,29 @@ sealed class MiddleButtonInput : IDisposable {
         f.Route(0,Down,false,false,a,100);check(!f.Route(0,Up,false,false,b,150).Notify,"focus changed during press");
         f.Route(0,Down,false,false,a,200);check(!f.Route(0,Up,false,true,a,220).Notify,"modifier pressed mid gesture");
         f.Route(0,Down,false,false,a,300);var longClick=f.Route(0,Up,false,false,a,2000);check(!longClick.Notify&&longClick.NativeClick,"long release uses native click if timer delayed");
-        f.Route(0,Down,false,false,a,2100);check(!f.NativeDue(2449,false,a),"before 350ms no native down");
-        check(f.NativeDue(2450,false,a),"at 350ms native down");
+        f.Route(0,Down,false,false,a,2100);check(!f.NativeDue(2399,false,a),"before 300ms no native down");
+        check(f.NativeDue(2400,false,a),"at 300ms native down");
         check(!f.NativeDue(2500,false,a),"native down once while holding");
         var release=f.Route(0,Up,false,false,b,2700);check(release.Swallow&&release.NativeRelease&&!release.Notify,"release native hold even after focus changes");
         check(!f.Route(0,Up,false,false,b,2800).NativeRelease,"native up once");
         f.Route(0,Down,false,false,a,3000);check(!f.NativeDue(3400,true,a),"modifier blocks native start");
         check(!f.NativeDue(3400,false,b),"focus change blocks native start");
         check(!f.Route(0,Up,false,false,b,3500).NativeClick,"cancelled long gesture cannot click elsewhere");
-        f.Route(0,Down,false,false,a,4000);var boundary=f.Route(0,Up,false,false,a,4350);check(boundary.NativeClick&&!boundary.Notify,"release at threshold is native not voice");
+        f.Route(0,Down,false,false,a,4000);var boundary=f.Route(0,Up,false,false,a,4300);check(boundary.NativeClick&&!boundary.Notify,"release at threshold is native not voice");
         check(Marshal.SizeOf(typeof(INPUT))==40,"native mouse INPUT size");
         var clock=Stopwatch.StartNew();for(int i=0;i<100000;i++)f.Route(0,0x200,false,false,a,i);
         check(clock.ElapsedMilliseconds<100,"100000 mouse move routing calls under 100ms");
+        f.Route(0,Down,false,false,a,5000);
+        check(!f.StartWheel(5299,false,a,true)&&f.StartWheel(5300,false,a,true),"300 ms wheel");
+        check(!f.NativeDue(5350,false,a)&&!f.StartWheel(5350,false,a,true),"no duplicate wheel or native press");
+        var end=f.Route(0,Up,false,false,a,5400);
+        check(end.WheelRelease&&!end.Notify&&!end.NativeClick,"release only wheel");
+        f.Route(0,Down,false,false,a,6000);f.StartWheel(6300,false,a,true);
+        check(!f.StartWheel(6350,true,a,true)&&!f.Wheel&&!f.Route(0,Up,false,false,a,6500).WheelRelease,"Escape cancels");
+        check(!f.Route(0,Down,false,true,a,6600).Swallow&&!f.Route(0,Up,false,false,a,6700).Swallow,"Shift native pair");
+        f.Route(0,Down,false,false,a,7000);
+        check(!f.StartWheel(7300,false,a,false)&&f.NativeDue(7300,false,a),"launcher absent native fallback");
+        f.Route(0,Up,false,false,a,7350);
         var schedule=new RearmSchedule();
         check(!schedule.Observe(0,false),"no rearm without voice");
         check(schedule.Observe(100,true),"new voice session reclaims priority");
