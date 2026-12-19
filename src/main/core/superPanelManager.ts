@@ -9,6 +9,8 @@ import {
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import {
   wheelHit,
+  validPageSize,
+  wheelPages,
   dwellReady,
   dwellMs,
   type WheelPointer,
@@ -23,6 +25,7 @@ import {
   type Slot,
   type Point
 } from './panelWheel'
+import { mousePrefs, mouseKey, type MousePrefs } from '../../shared/mouseControls'
 import { wheelSettings, wheelSettingsKey } from '../../shared/wheelSettings'
 import { readPanelSelection } from './panelSelection'
 import { sendPanelHotkey } from './panelHotkey'
@@ -94,24 +97,32 @@ export class SuperPanelManager {
   private wheelReady = false
   private stopWheel?: () => void
   private wheelTimer?: NodeJS.Timeout
-  private updateWheelDelay?: (ms: number, names?: string[]) => void
+  private updateWheelDelay?: (ms: number, names?: string[], prefs?: MousePrefs) => void
   private editingProfile = ''
   /** Send a snapshot outside the input hook.
    * @returns Nothing.
    */
-  private syncMouse() {
+  public syncMouse() {
     this.updateWheelDelay?.(
       wheelSettings(databaseAPI.dbGet(wheelSettingsKey)).holdMs,
-      this.config.blockedApps.map((b) => b.app)
+      this.config.blockedApps.map((b) => b.app),
+      mousePrefs(databaseAPI.dbGet(mouseKey))
     )
   }
   private setHelperRetained?: (active: boolean) => void
+  private setHelperVisible?: (active: boolean) => void
   private wheelId = 0
   private wheelSession?: WheelPointer & {
     id: number
     lastPoint: Point
     owner: number
     slots: Slot[]
+    pages: Slot[][]
+    controls: MousePrefs
+    page: number
+    parent?: { pages: Slot[][]; page: number }
+    group?: string
+    blocked?: number
     started: number
     info: FileLocationWindowInfo
   }
@@ -119,6 +130,7 @@ export class SuperPanelManager {
 
   /**
    * Read independent favorites, leaving the regular panel (including disabled entries) intact.
+   * @param app Optional foreground application name.
    * @returns Slots and import choices.
    */
   private wheelData(app = '') {
@@ -179,6 +191,7 @@ export class SuperPanelManager {
   private cancelWheel() {
     clearInterval(this.wheelTimer)
     if (this.wheelSession?.retained) this.setHelperRetained?.(false)
+    if (this.wheelSession) this.setHelperVisible?.(false)
     this.wheelSession = undefined
     if (this.wheel && !this.wheel.isDestroyed()) {
       this.wheel.setIgnoreMouseEvents(true)
@@ -204,11 +217,15 @@ export class SuperPanelManager {
       this.cancelWheel()
       return
     }
+    if (s.blocked === i) return
+    s.blocked = undefined
     const old = s.selected
-    const ready = dwellReady(s, i, performance.now())
+    const ready = dwellReady(s, i, performance.now(), s.controls.dwellMs)
     if (old !== i)
       this.wheel?.webContents.send('super-panel-data', { type: 'highlight', selected: i })
-    if (ready && s.slots[i]) this.finishWheel(i)
+    if (s.slots[i]?.isFolder && performance.now() - s.since >= (s.controls.dwellMs || dwellMs))
+      this.enterGroup(i)
+    else if (ready && s.slots[i]) this.finishWheel(i)
   }
 
   /**
@@ -266,7 +283,9 @@ export class SuperPanelManager {
       const available = slots.map((item) =>
         item?.type === 'plugin' && disabled.has(item.path || '') ? null : item
       )
-      const display = this.resolveWheelIcons(available)
+      const controls = mousePrefs(databaseAPI.dbGet(mouseKey))
+      const pages = wheelPages(available)
+      const display = this.resolveWheelIcons(pages[0])
       const prefs = wheelSettings(databaseAPI.dbGet(wheelSettingsKey))
       this.wheel.setBounds(
         wheelBounds(point, screen.getDisplayNearestPoint(point).workArea, prefs.diameter)
@@ -285,33 +304,67 @@ export class SuperPanelManager {
         origin: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
         started: Date.now(),
         selected: -1,
-        slots: available,
+        slots: pages[0],
+        pages,
+        page: 0,
+        controls,
         info: active
       }
 
       this.wheel.webContents.send('super-panel-data', {
         type: 'wheel',
         id: this.wheelId,
-        dwellMs,
+        dwellMs: controls.dwellMs,
+        keep: controls.retain,
         commands: display,
+        total: pages.length,
+        page: 0,
         prefs,
         selected: -1
       })
       if (!test) {
         this.wheel.showInactive()
+        this.setHelperVisible?.(true)
         this.wheelTimer = setInterval(() => this.moveWheel(screen.getCursorScreenPoint()), 16)
         this.moveWheel(screen.getCursorScreenPoint())
       }
       return
     }
     const s = this.wheelSession
-    if (!s || s.retained) return
+    if (!s) return
+    if (edge.kind === 'next' || edge.kind === 'prev') {
+      if (s.owner !== edge.owner) {
+        this.cancelWheel()
+        return
+      }
+      if (s.pages.length > 1) {
+        s.lastPoint = point
+        s.page = (s.page + (edge.kind === 'next' ? 1 : -1) + s.pages.length) % s.pages.length
+        this.paintPage()
+      }
+      return
+    }
+    if (s.retained) return
     if (s.owner !== edge.owner || Date.now() - s.started > 30000) {
       this.cancelWheel()
       return
     }
     const hit = wheelHit(s, point)
+    if (hit !== null && hit >= 0 && s.blocked === hit) {
+      this.retainWheel(point)
+      return
+    }
+    s.lastPoint = point
+    if (hit !== null && s.slots[hit]?.isFolder) {
+      this.enterGroup(hit)
+      this.retainWheel(point)
+      return
+    }
     if (hit === -1) {
+      if (!s.controls.retain) {
+        this.cancelWheel()
+        return
+      }
       this.retainWheel(point)
       return
     }
@@ -323,6 +376,40 @@ export class SuperPanelManager {
     this.finishWheel(s.selected >= 0 ? s.selected : hit)
   }
 
+  /** Refresh an existing gesture. A stationary pointer cannot execute a newly exposed child.
+   * @returns Nothing.
+   */
+  private paintPage() {
+    const s = this.wheelSession
+    if (!s) return
+    s.slots = s.pages[s.page]
+    s.selected = -1
+    s.blocked = wheelHit(s, s.lastPoint) ?? undefined
+    s.id = ++this.wheelId
+    this.wheel?.webContents.send('super-panel-data', {
+      type: 'page',
+      id: s.id,
+      commands: this.resolveWheelIcons(s.slots),
+      selected: -1,
+      page: s.page,
+      total: s.pages.length,
+      group: s.group
+    })
+  }
+  /** Open one live panel group in the same window.
+   * @param sector Folder direction.
+   * @returns Nothing.
+   */
+  private enterGroup(sector: number) {
+    const s = this.wheelSession,
+      folder = s?.slots[sector]
+    if (!s || s.parent || !folder?.isFolder) return
+    s.parent = { pages: s.pages, page: s.page }
+    s.pages = wheelPages(folder.items ?? [])
+    s.page = 0
+    s.group = folder.name
+    this.paintPage()
+  }
   /**
    * Consume the session before any asynchronous launch, and verify the original target again.
    * @param sector Highlighted sector or directly clicked slot.
@@ -331,6 +418,10 @@ export class SuperPanelManager {
   private finishWheel(sector: number) {
     const s = this.wheelSession
     if (!s) return
+    if (s.slots[sector]?.isFolder) {
+      this.enterGroup(sector)
+      return
+    }
     this.cancelWheel()
     const test = isBackgroundTest()
     if (
@@ -420,7 +511,8 @@ export class SuperPanelManager {
     this.loadConfig()
     if (process.platform === 'win32' && process.versions.electron && !isBackgroundTest())
       this.stopWheel = listenWheel(
-        (update, retain) => {
+        (update, retain, visible) => {
+          this.setHelperVisible = visible
           this.setHelperRetained = retain
           this.updateWheelDelay = update
           this.syncMouse()
@@ -1178,6 +1270,15 @@ export class SuperPanelManager {
         this.cancelWheel()
         return
       }
+      s.lastPoint = { x: s.origin.x + x, y: s.origin.y + y }
+      if (hit === -1 && s.parent) {
+        s.pages = s.parent.pages
+        s.page = s.parent.page
+        s.parent = undefined
+        s.group = undefined
+        this.paintPage()
+        return
+      }
       if (hit >= 0 && s.slots[hit]) this.finishWheel(hit)
     })
     // Test-only main-process entry: no preload API, mouse hooks, focus or visible window.
@@ -1276,7 +1377,7 @@ export class SuperPanelManager {
         const ids = request.selection
         if (
           !Array.isArray(ids) ||
-          ids.length !== 8 ||
+          !validPageSize(ids.length) ||
           !ids.every((n) => Number.isInteger(n) && n >= -1 && n < options.length)
         )
           return null
@@ -1284,7 +1385,12 @@ export class SuperPanelManager {
         const prefs = wheelSettings(request.prefs as Parameters<typeof wheelSettings>[0])
         if (!databaseAPI.dbPut(wheelSettingsKey, prefs)?.ok) return null
         try {
-          const slots = ids.map((n) => options[n] ?? null)
+          const slots = ids.map((n) => {
+            const item = options[n]
+            return item?.isFolder
+              ? { name: item.name, path: item.path, id: item.id, isFolder: true }
+              : (item ?? null)
+          })
           const profile = this.editingProfile
           const saved = profile
             ? databaseAPI.dbPut(profileKey, {

@@ -55,7 +55,14 @@
       ><button class="save" :disabled="!ready || creating" @click="save">保存</button>
     </header>
     <div class="workspace">
-      <div class="stage">
+      <div class="stage" @wheel.prevent="flip($event.deltaY > 0 ? 1 : -1)">
+        <div class="pager">
+          <button v-if="pages.length > 1" aria-label="上一页" @click="flip(-1)">‹</button>
+          <span>{{ page + 1 }} / {{ pages.length }}</span>
+          <button v-if="pages.length > 1" aria-label="下一页" @click="flip(1)">›</button>
+          <button v-if="pages.length < 8" @click="addPage">加页</button>
+          <button v-if="pages.length > 1" @click="dropPage">删页</button>
+        </div>
         <div class="preview-wrap" :style="{ maxWidth: prefs.diameter + 'px' }">
           <PanelWheel
             :preview="{ slots, selected: hover ?? selected, prefs }"
@@ -64,7 +71,9 @@
           />
         </div>
         <div v-if="menu" class="actions" role="menu">
-          <button role="menuitem" @click="edit(true)">编辑名称和图标</button>
+          <button v-if="!slots[selected]?.isFolder" role="menuitem" @click="edit(true)">
+            编辑名称和图标
+          </button>
           <button role="menuitem" @click="clear">移出轮盘</button>
         </div>
       </div>
@@ -94,7 +103,9 @@
           <p v-else>{{ directions[selected] }} · {{ title(slots[selected]) || '空位' }}</p>
           <div class="tools">
             <button @click="edit(false)">＋ 添加应用或快捷方式</button>
-            <button v-if="slots[selected]" @click="edit(true)">编辑</button>
+            <button v-if="slots[selected] && !slots[selected]?.isFolder" @click="edit(true)">
+              编辑
+            </button>
             <button v-if="slots[selected]" @click="clear">移出</button>
           </div>
           <input
@@ -153,6 +164,7 @@ import { defaults, limits, wheelSettings, type WheelSettings } from '../../../sh
 import PanelWheel from './PanelWheel.vue'
 import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
 type Pin = {
+  isFolder?: boolean
   name: string
   path: string
   featureCode?: string
@@ -164,7 +176,35 @@ type Pin = {
 const emit = defineEmits<{ close: [] }>()
 const directions = ['上', '右上', '右', '右下', '下', '左下', '左', '左上']
 const options = ref<(Pin | null)[]>([])
-const indexes = ref(Array.from({ length: 8 }, (_, i) => i))
+const page = ref(0),
+  pages = ref([Array.from({ length: 8 }, (_, i) => i)])
+const indexes = computed(() => pages.value[page.value])
+/** Navigate within the unsaved profile without persisting other changes.
+ * @param step Requested navigation.
+ * @returns Nothing.
+ */
+function flip(step: number) {
+  menu.value = false
+  pending.value = null
+  page.value = (page.value + step + pages.value.length) % pages.value.length
+}
+/** Append an empty page to the current profile draft.
+ * @returns Nothing.
+ */
+function addPage() {
+  pages.value.push(Array(8).fill(-1))
+  page.value = pages.value.length - 1
+  flip(0)
+}
+/** Drop a staged page, keeping the last remaining page.
+ * @returns Nothing.
+ */
+function dropPage() {
+  if (pages.value.length > 1) {
+    pages.value.splice(page.value, 1)
+    flip(0)
+  }
+}
 const slots = computed(() => indexes.value.map((i) => options.value[i] ?? null))
 const selected = ref(0),
   hover = ref<number | null>(null),
@@ -198,6 +238,7 @@ const controls = computed(() => {
  * @returns Label, or empty for an unassigned slot.
  */
 function title(p?: Pin | null) {
+  if (p?.isFolder) return '分组 · ' + p.name
   return p?.panelName || p?.name || ''
 }
 /**
@@ -270,7 +311,10 @@ async function openProfile(name: string, remove = false) {
     profile.value = data.profile || ''
     profiles.value = data.profiles || []
     active.value = data.active || ''
-    indexes.value = Array.from({ length: 8 }, (_, i) => i)
+    page.value = 0
+    pages.value = Array.from({ length: data.slots.length / 8 }, (_, n) =>
+      Array.from({ length: 8 }, (_, i) => n * 8 + i)
+    )
     error.value =
       profile.value && !profiles.value.includes(profile.value)
         ? '保存后，在此应用中自动使用这套轮盘'
@@ -280,7 +324,10 @@ async function openProfile(name: string, remove = false) {
     selected.value = 0
     query.value = ''
     options.value = [...data.slots, ...data.choices]
-    choices.value = data.choices.map((item: Pin, i: number) => ({ id: 8 + i, item }))
+    choices.value = data.choices.map((item: Pin, i: number) => ({
+      id: data.slots.length + i,
+      item
+    }))
     prefs.value = wheelSettings(data.prefs)
     snapshot = fingerprint()
     ready.value = true
@@ -507,7 +554,7 @@ async function save() {
   ready.value = false
   try {
     if (
-      await window.ztools.panelWheel({ selection: [...indexes.value], prefs: { ...prefs.value } })
+      await window.ztools.panelWheel({ selection: pages.value.flat(), prefs: { ...prefs.value } })
     ) {
       emit('close')
       return
@@ -637,8 +684,18 @@ button.save:hover {
   grid-template-columns: 46% 54%;
   overflow: auto;
 }
+.pager {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+}
+.pager button {
+  padding: 2px 6px;
+}
 .stage {
   display: grid;
+  grid-template-rows: 32px 1fr;
   place-items: center;
   position: relative;
   min-height: 164px;
@@ -646,7 +703,7 @@ button.save:hover {
 }
 .preview-wrap {
   position: relative;
-  width: min(98cqw, 98cqh);
+  width: min(98cqw, calc(98cqh - 32px));
   aspect-ratio: 1;
 }
 .actions {

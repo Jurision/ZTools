@@ -60,6 +60,7 @@ export class FileSearchEngine {
   private recentEndpoint?: EverythingEndpoint
   private recentView = ''
   private removedPaths = new Set<string>()
+  private lastVisibleCheck = 0
   private nameIndexBuiltAt = 0
   private nameIndexBuilding: Promise<void> | null = null
   private readonly channels = new Map<string, AbortController>()
@@ -238,15 +239,55 @@ export class FileSearchEngine {
           ?.total ?? 0) - hiddenLiteralMatches.size,
         items.filter((item) => !isFuzzyScore(item.score)).length
       )
+      /** Reapply the same ordering after removing stale entries.
+       * @returns Current visible results.
+       */
+      const rank = () =>
+        sortFileResults(items, request.sort, request.history, request.direction, request.limit)
+      let visible = rank()
+      // A whole directory may have disappeared without an indexed change to any child.
+      // Reconcile just the first visible pinyin hits, once per minute at most, never by stat.
+      const now = Date.now()
+      if (fuzzy && now - this.nameIndexBuiltAt >= 60000 && now - this.lastVisibleCheck >= 60000) {
+        const paths = visible
+          .filter(
+            (item) =>
+              isFuzzyScore(item.score) && item.path.length <= 180 && !/["|\r\n]/.test(item.path)
+          )
+          .slice(0, 12)
+          .map((item) => item.path)
+        if (paths.length) {
+          this.lastVisibleCheck = now
+          const checked = await queryEverything(
+            endpoint,
+            {
+              search: 'filelist:"' + paths.join('|') + '"',
+              count: paths.length,
+              recentFirst: false,
+              namesOnly: true
+            },
+            controller.signal,
+            750
+          ).catch(() => null)
+          if (controller.signal.aborted) return { status: 'cancelled', items: [], total: 0 }
+          if (checked && checked.total === checked.items.length) {
+            const alive = new Set(
+              checked.items.map((item) => joinPath(item.dir, item.name).toLowerCase())
+            )
+            for (const path of paths) {
+              const id = path.toLowerCase()
+              if (alive.has(id)) continue
+              this.nameIndex.delete(id)
+              const index = items.findIndex((item) => item.path === path)
+              if (index >= 0) items.splice(index, 1)
+            }
+            visible = rank()
+          }
+        }
+      }
       return {
         status: 'ok',
-        items: sortFileResults(
-          items,
-          request.sort,
-          request.history,
-          request.direction,
-          request.limit
-        ),
+        items: visible,
         total: literalTotal + items.filter((item) => isFuzzyScore(item.score)).length
       }
     } catch {
@@ -479,6 +520,48 @@ export class FileSearchEngine {
       result = await fetch(delta + ' ' + chinese, NAME_INDEX_LIMIT)
     }
     if (result.total > result.items.length) throw new Error('Chinese index response truncated')
+    // Directory mtime changes even for a moved file that kept both of its original dates.
+    // Batch immediate children only; a truncated or failed response never authorizes pruning.
+    if (!full) {
+      const dirs = new Set<string>()
+      let budget = 3000
+      for (const item of result.items) {
+        if (!item.isFolder) continue
+        const dir = joinPath(item.dir, item.name).toLowerCase()
+        if (
+          !/^[a-z]:\\/.test(dir) ||
+          /["|<>\r\n]/.test(dir) ||
+          /\\(?:windows|node_modules|appdata|\.git|programdata|\$recycle\.bin)(?:\\|$)/i.test(
+            dir
+          ) ||
+          dirs.has(dir)
+        )
+          continue
+        if (dir.length * 3 + 12 > budget) continue
+        dirs.add(dir)
+        budget -= dir.length * 3 + 12
+        if (dirs.size === 32) break
+      }
+      if (dirs.size) {
+        const children = await fetch(
+          '<' + [...dirs].map((dir) => 'parent:"' + dir + '"').join('|') + '> ' + chinese,
+          4096
+        )
+        if (
+          children.total === children.items.length &&
+          children.items.every((child) => dirs.has(child.dir.toLowerCase()))
+        ) {
+          result.items = result.items
+            .filter((item) => !dirs.has(item.dir.toLowerCase()))
+            .concat(children.items)
+          for (const [key, value] of this.nameIndex)
+            if (dirs.has(value.dir.toLowerCase())) this.nameIndex.delete(key)
+          for (const child of children.items)
+            this.removedPaths.delete(joinPath(child.dir, child.name).toLowerCase())
+          this.recent.clear()
+        }
+      }
+    }
     await this.mergeNames(result.items, full, now)
     if (full && this.cache && result.items.length && !this.removedPaths.size) {
       await saveSnapshot(this.cache, { port: endpoint.port, built: now, items: result.items })

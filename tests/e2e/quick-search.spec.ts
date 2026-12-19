@@ -345,6 +345,12 @@ test('quick search calculations and translations work in a hidden isolated sourc
         (_event, text: string, options?: { providerId?: string }) => {
           state.requests.push(text)
           state.providers.push(options?.providerId || '')
+          if (
+            text === 'retry example' &&
+            options?.providerId === 'builtin-youdao' &&
+            state.requests.filter((s: string) => s === text).length <= 2
+          )
+            return { text: '', error: '请求超时' }
           if (text === 'missing keys')
             return { text: '', error: '请配置翻译服务', needsConfiguration: true }
           if (options?.providerId === 'builtin-openai-translation')
@@ -683,6 +689,27 @@ test('quick search calculations and translations work in a hidden isolated sourc
     expect(await app.evaluate(() => (globalThis as any).__quickSearchTest.requests.length)).toBe(
       beforeBlocked
     )
+
+    await input(host, 'retry example')
+    await key(host, 'T', { ctrlKey: true, shiftKey: true })
+    await expect(youdao).toContainText('回车重试')
+    await expect(openai).toContainText('世界你好')
+    await expect(youdao.locator('.switch-provider')).toContainText('复制OpenAI译文')
+    await youdao.locator('.switch-provider').evaluate((el: HTMLElement) => el.click())
+    await expect
+      .poll(() => app.evaluate(() => (globalThis as any).__quickSearchTest.copies.at(-1)))
+      .toBe('世界你好')
+    await youdao.evaluate((el: HTMLElement) => el.click())
+    await expect(youdao).toContainText('你好，世界')
+    await expect(host.locator('.search-input')).toHaveValue('retry example')
+    expect(
+      await app.evaluate(
+        () =>
+          (globalThis as any).__quickSearchTest.requests.filter(
+            (s: string) => s === 'retry example'
+          ).length
+      )
+    ).toBe(3)
 
     await input(host, 'missing keys ')
     await key(host, ' ')

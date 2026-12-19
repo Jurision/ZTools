@@ -132,7 +132,7 @@ export function startEverythingInBackground(): boolean {
  */
 export function queryEverything(
   endpoint: EverythingEndpoint,
-  query: Pick<EverythingQuery, 'search' | 'count' | 'recentFirst'>,
+  query: Pick<EverythingQuery, 'search' | 'count' | 'recentFirst'> & { namesOnly?: boolean },
   signal?: AbortSignal,
   timeoutMs = 8000
 ): Promise<EverythingQueryResult> {
@@ -140,8 +140,8 @@ export function queryEverything(
     search: query.search,
     json: '1',
     path_column: '1',
-    size_column: '1',
-    date_modified_column: '1',
+    size_column: query.namesOnly ? '0' : '1',
+    date_modified_column: query.namesOnly ? '0' : '1',
     count: String(query.count)
   })
   if (query.recentFirst) {

@@ -136,7 +136,18 @@ sealed class MiddleButtonInput : IDisposable {
     }
     readonly IntPtr receiver;
     WheelPipe pipe;
-    int startX,startY;
+    int startX,startY,scroll;
+    bool useWheel=true,tapVoice=true;
+    /** Accumulate high resolution wheel notches only during a visible gesture.
+     * @param delta Signed vertical wheel displacement.
+     * @param sum Remainder for this gesture.
+     * @returns One direction or no page change.
+     */
+    internal static string ScrollPage(int delta,ref int sum){
+        sum+=delta;
+        if(Math.Abs(sum)<120)return null;
+        string page=sum>0?"prev":"next";sum%=120;return page;
+    }
     IntPtr owner;
     readonly Filter filter=new Filter();
     readonly RearmSchedule rearm=new RearmSchedule();
@@ -169,10 +180,10 @@ sealed class MiddleButtonInput : IDisposable {
             bool active=filter.Wheel;
             bool busy=Busy()||Held(27);
             var now=watch.ElapsedMilliseconds;var window=GetForegroundWindow();
-            if(filter.StartWheel(now,busy,window,pipe.Connected))pipe.Send("begin",startX,startY,owner);
+            if(filter.StartWheel(now,busy,window,pipe.Connected&&useWheel))pipe.Send("begin",startX,startY,owner);
             if(active&&!filter.Wheel)pipe.Send("cancel",0,0,owner);
             // Restore the previous long-press behavior if ZTools is not running.
-            if(!pipe.Connected&&filter.NativeDue(now,busy,window))NativeMouse(0x20);
+            if((!pipe.Connected||!useWheel)&&filter.NativeDue(now,busy,window))NativeMouse(0x20);
         }
         // Retry a failed release; never leave our synthetic middle press held after physical release.
         if(nativeDown&&!filter.Pressed)NativeMouse(0x40);
@@ -242,8 +253,18 @@ sealed class MiddleButtonInput : IDisposable {
      * @returns Native handle or callback result.
      */
     IntPtr Handle(int code,IntPtr message,IntPtr data){
-        // This early exit is the safety boundary for primary buttons, wheel and side buttons.
+        // Always pass primary and side buttons; consume physical scrolling only on a visible wheel.
         int kind=message.ToInt32();
+        if(code>=0&&kind==0x20a&&pipe!=null&&pipe.Visible&&pipe.Connected&&(filter.Wheel||pipe.Retained)&&GetForegroundWindow()==owner){
+            try{
+                var packet=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
+                if((packet.flags&3)==0){
+                    var direction=ScrollPage(unchecked((short)(packet.mouseData>>16)),ref scroll);
+                    if(direction!=null)pipe.Send(direction,packet.x,packet.y,owner);
+                    return new IntPtr(1);
+                }
+            }catch{}
+        }
         if(code<0||(kind!=Down&&kind!=Up))return CallNextHookEx(hook,code,message,data);
         try{
             var native=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
@@ -253,13 +274,15 @@ sealed class MiddleButtonInput : IDisposable {
                 // Pass through the entire physical pair if focus changed since the last tick.
                 var names=pipe.Excluded;
                 if(names.Length!=0&&(names!=cachedList||lastWindow!=window||passthrough))return CallNextHookEx(hook,code,message,data);
+                useWheel=pipe.HoldWheel;tapVoice=pipe.TapVoice;scroll=0;
+                if(!useWheel&&!tapVoice)return CallNextHookEx(hook,code,message,data);
                 filter.HoldMs=pipe.HoldMs;
             }
             var decision=filter.Route(code,kind,(native.flags&3)!=0,Busy()||Held(27),window,watch.ElapsedMilliseconds);
             if(!wasDown&&filter.Pressed){startX=native.x;startY=native.y;owner=window;}
             if(active&&!filter.Wheel)pipe.Send(decision.WheelRelease?"end":"cancel",native.x,native.y,owner);
-            if(decision.Notify)PostMessage(receiver,Message,IntPtr.Zero,IntPtr.Zero);
-            if(decision.NativeClick&&!pipe.Connected)PostMessage(queueWindow,RefreshedMessage,new IntPtr(1),IntPtr.Zero);
+            if(decision.Notify&&tapVoice)PostMessage(receiver,Message,IntPtr.Zero,IntPtr.Zero);
+            if((decision.NativeClick&&(!pipe.Connected||!useWheel))||(decision.Notify&&!tapVoice))PostMessage(queueWindow,RefreshedMessage,new IntPtr(1),IntPtr.Zero);
             if(decision.NativeRelease)PostMessage(queueWindow,RefreshedMessage,new IntPtr(2),IntPtr.Zero);
             if(kind==Up&&deferredRearm)PostMessage(queueWindow,Message,IntPtr.Zero,IntPtr.Zero);
             if(decision.Swallow)return new IntPtr(1);
@@ -349,6 +372,9 @@ sealed class MiddleButtonInput : IDisposable {
         check(!f.Route(0,Up,false,false,b,3500).NativeClick,"cancelled long gesture cannot click elsewhere");
         f.Route(0,Down,false,false,a,4000);var boundary=f.Route(0,Up,false,false,a,4300);check(boundary.NativeClick&&!boundary.Notify,"release at threshold is native not voice");
         check(Marshal.SizeOf(typeof(INPUT))==40,"native mouse INPUT size");
+        int ticks=0;
+        check(ScrollPage(-60,ref ticks)==null&&ScrollPage(-60,ref ticks)=="next"&&ScrollPage(120,ref ticks)=="prev","wheel notches");
+        check(WheelPipe.ParseVoice("Ctrl+Ctrl+X")==null&&WheelPipe.ParseVoice("Ctrl+Alt+B")[2]==66,"voice grammar");
         var exclusion=WheelPipe.Decode(System.Text.Encoding.UTF8.GetBytes("游戏.exe|blender.exe"));
         check(IsNative(exclusion,"Blender")&&IsNative(exclusion,"游戏")&&!IsNative(exclusion,"blend")&&IsNative(exclusion,null),"native app exclusions");
         check(WheelPipe.Decode(new byte[0]).Length==0,"remove all exclusions");

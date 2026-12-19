@@ -971,6 +971,13 @@ test('wheel saves independent directions and launches once on release without ta
     await panel.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 4 })
     await panel.mouse.up()
     await expect(slot(4)).toHaveAttribute('title', 'Docs')
+    await dialog.getByText('加页', { exact: true }).click()
+    await expect(slot(4)).toHaveAttribute('title', '添加快捷方式')
+    await dialog.getByRole('button', { name: '上一页' }).click()
+    await expect(slot(4)).toHaveAttribute('title', 'Docs')
+    await dialog.getByRole('button', { name: '下一页' }).click()
+    await dialog.getByText('删页', { exact: true }).click()
+    await expect(slot(4)).toHaveAttribute('title', 'Docs')
     // Opaque editor even when Windows injects transparent acrylic or mica underneath.
     await expect(panel.locator('.pinned-header')).toBeHidden()
     await expect(panel.locator('.pinned-grid')).toBeHidden()
@@ -1127,6 +1134,44 @@ test('wheel saves independent directions and launches once on release without ta
     const wheel = app.windows().find((w) => w !== host && w !== panel)!
     await expect(wheel.locator('.dial')).toBeAttached()
     await wheel.waitForLoadState('load')
+    await host.evaluate(async (saved) => {
+      const api = (window as any).ztools
+      const group = { id: 'demo', name: 'Group', isFolder: true, path: 'wheel-group:demo' }
+      await api.dbPut('super-panel-pinned', [
+        {
+          ...group,
+          items: Array.from({ length: 9 }, (_, i) => ({
+            ...saved[2],
+            name: 'Child' + i,
+            panelName: 'Child' + i
+          }))
+        }
+      ])
+      await api.dbPut('super-panel-wheel-v1', [
+        ...saved,
+        ...saved.map((s: any, i: number) => (i === 2 ? group : s))
+      ])
+    }, saved)
+    await gesture('begin')
+    await gesture('next')
+    await gesture('move', 414)
+    await expect(wheel.locator('.hub strong')).toHaveText('Group')
+    await gesture('end', 414)
+    await expect(wheel.locator('.hub strong')).toHaveText('Group')
+    await gesture('move', 300, 190)
+    await expect(wheel.locator('.hub strong')).toHaveText('Child0')
+    await gesture('next', 300, 190)
+    await wheel.waitForTimeout(400)
+    expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([])
+    await gesture('move')
+    await gesture('move', 300, 190)
+    await expect(wheel.locator('.hub strong')).toHaveText('Child8')
+    await gesture('cancel')
+    await host.evaluate(async (saved) => {
+      const api = (window as any).ztools
+      await api.dbPut('super-panel-pinned', [])
+      await api.dbPut('super-panel-wheel-v1', saved)
+    }, saved)
     await gesture('begin')
     await gesture('move', 414)
     await expect(wheel.locator('.hub strong')).toHaveText('Wheel Docs')

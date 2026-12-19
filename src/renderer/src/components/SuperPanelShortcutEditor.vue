@@ -82,6 +82,7 @@
           </select></label
         >
         <small>点击图标发送 {{ combination }}</small>
+        <small v-if="collision" role="status" style="color: #ce7300">{{ collision }}</small>
         <small v-if="hotkeyMode === 'global'">直接触发系统或常驻应用，不等待原窗口。</small>
         <small v-else-if="hotkeyMode === 'window'"
           >仅在焦点回到原窗口后发送，适合复制、粘贴。</small
@@ -102,6 +103,7 @@
   </dialog>
 </template>
 <script setup lang="ts">
+import { shortcutWarnings, mouseKey } from '../../../shared/mouseControls'
 import { computed, nextTick, ref } from 'vue'
 import {
   deduplicateApplications,
@@ -121,6 +123,22 @@ import {
 const props = defineProps<{
   submitWheel?: (draft: object) => Promise<{ success: boolean; error?: string }>
 }>()
+const bindings = ref<Record<string, unknown>>({})
+const collision = computed(() =>
+  shortcutWarnings({
+    ...bindings.value,
+    'super-panel-pinned': [{ name: '当前快捷键', type: 'panel-hotkey', path: combination.value }]
+  }).find((line) => line.includes('当前快捷键'))
+)
+/** Read only local shortcut assignments when opening this editor.
+ * @returns Completion of the advisory check.
+ */
+async function checkBindings() {
+  const keys = ['settings-general', 'global-shortcuts', 'app-shortcuts', mouseKey]
+  bindings.value = Object.fromEntries(
+    await Promise.all(keys.map(async (key) => [key, await window.ztools.dbGet(key)]))
+  )
+}
 const isWindows = window.ztools.getPlatform() === 'win32'
 const mods = ref<string[]>(['Win', 'Ctrl'])
 const primary = ref('O')
@@ -206,6 +224,7 @@ function open(selection: string, destination?: string, entry?: Editable, initial
   generation++
   original.value = entry ?? null
   folderId.value = destination
+  if (isWindows) void checkBindings().catch(() => {})
   kind.value = entry?.type === 'panel-hotkey' ? 'hotkey' : (initialKind ?? 'website')
   const keys = (kind.value === 'hotkey' ? entry?.path : 'Win+Ctrl+O')?.split('+') ?? []
   primary.value = keys.pop() || 'O'

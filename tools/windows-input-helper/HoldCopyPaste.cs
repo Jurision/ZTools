@@ -41,13 +41,13 @@ class HoldCopyPaste : NativeWindow, IDisposable {
      */
     static bool ModifiersHeld(){return Held(0x10)||Held(0x11)||Held(0x12)||Held(0x5b)||Held(0x5c);}
     public sealed class Gesture {
-        public bool Active; public long DurationMs; long down; long released=-1; bool cancelled; string pending;
+        public bool Active; public long DurationMs;int threshold;bool swap; long down; long released=-1; bool cancelled; string pending;
         /**
          * Begins a copy/paste gesture without resetting a gesture already in progress.
          * @param now Monotonic time in milliseconds.
          * @returns No value.
          */
-        public void Down(long now){if(Active)return;Active=true;down=now;released=-1;cancelled=false;pending=null;}
+        public void Down(long now){if(Active)return;Active=true;threshold=WheelPipe.CopyMs;swap=WheelPipe.Swap;down=now;released=-1;cancelled=false;pending=null;}
         /**
          * Advances pending input actions while rechecking focus and key-release boundaries.
          * @param now Monotonic time in milliseconds.
@@ -59,7 +59,7 @@ class HoldCopyPaste : NativeWindow, IDisposable {
         public string Tick(long now,bool f10,bool modifiers,bool sameWindow){
             if(!Active)return null;
             if(!sameWindow||now-down>=30000)cancelled=true;
-            if(released<0&&!f10){released=now;DurationMs=now-down;pending=DurationMs>=300?"paste":"copy";}
+            if(released<0&&!f10){released=now;DurationMs=now-down;pending=((DurationMs>=threshold)!=swap)?"paste":"copy";}
             if(released<0)return null;
             if(f10||now-released>1000)cancelled=true;
             if(modifiers&&now-released<=1000)return null;
@@ -83,7 +83,7 @@ class HoldCopyPaste : NativeWindow, IDisposable {
         if(!RegisterHotKey(Handle,1,0x4006,0x79))throw new Exception("Hotkey unavailable: "+Marshal.GetLastWin32Error());
         registered=true;timer.Interval=15;timer.Tick+=(s,e)=>Tick();timer.Start();
         if(!RegisterHotKey(Handle,2,0x4006,0x7a)){UnregisterHotKey(Handle,1);throw new Exception("Voice search hotkey Ctrl+Shift+F11 unavailable: "+Marshal.GetLastWin32Error());}
-        Log("ready: hold mode; Ctrl+Shift+F10; short=copy long>=300ms=paste; execute on release");
+        Log("ready: hold mode; Ctrl+Shift+F10; live copy/paste settings; execute on release");
         Log("ready: voice search Ctrl+Shift+F11 -> Ctrl+Space -> LeftCtrl+LeftWin+A");
         try{middle=new MiddleButtonInput(Handle);Log("ready: physical middle -> internal voice request; other mouse input passes through");}
         catch(Exception ex){Log("error: physical middle unavailable; copy/paste remains active; "+ex.Message);}
@@ -160,6 +160,8 @@ class HoldCopyPaste : NativeWindow, IDisposable {
         g.Down(9000);Assert(g.Tick(9300,false,false,true)=="paste","threshold");
         g.Down(10000);Assert(g.Tick(40001,false,false,true)=="cancel","maximum duration");
         Assert(Marshal.SizeOf(typeof(INPUT))==40,"x64 INPUT layout");
+        WheelPipe.CopyMs=550;g.Down(50000);WheelPipe.CopyMs=300;Assert(g.Tick(50400,false,false,true)=="copy","threshold frozen");
+        WheelPipe.Swap=true;g.Down(51000);Assert(g.Tick(51100,false,false,true)=="paste","swap short");WheelPipe.Swap=false;
         int voiceTests=VoiceSearch.Tests();
         int middleTests=MiddleButtonInput.Tests();
         return "PASS: 14 copy/paste + "+voiceTests+" voice + "+middleTests+" middle-button assertions; no input sent.";

@@ -5,7 +5,7 @@ $ErrorActionPreference='Stop'
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass='BelowNormal'
 $request=[Console]::In.ReadToEnd()|ConvertFrom-Json
 # Probe the volume handle before enumerating non-system disks. Do not read file contents to test power.
-if(@($request.roots|Where-Object {$_.path.Substring(0,2) -ne $env:SystemDrive}).Count){
+if($request.indexed -or @($request.roots|Where-Object {$_.path.Substring(0,2) -ne $env:SystemDrive}).Count){
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -32,7 +32,7 @@ $ignore='^(?:unins(?:[0-9].*|t|tall|taller|tall[ ._-].*)|setup.*|install(?:er)?|
 function Read-EntryFolder([IO.DirectoryInfo]$dir,[int]$depth,[string]$group){
  if($depth -gt 3 -or ($dir.Attributes -band 1024) -or $dir.Name -match $skip){return}
  if(++$script:visited -gt 3500){throw 'limit'}
- try{$entries=$dir.GetFileSystemInfos()}catch [UnauthorizedAccessException]{if($depth -eq 0){throw};return}
+ try{if($single){$entries=@($single)}else{$entries=$dir.GetFileSystemInfos()}}catch [UnauthorizedAccessException]{if($depth -eq 0){throw};return}
  foreach($e in $entries){
   if($e.Attributes -band 1024){continue}
   if($e -is [IO.DirectoryInfo]){
@@ -76,7 +76,8 @@ function Read-EntryFolder([IO.DirectoryInfo]$dir,[int]$depth,[string]$group){
     if(!$target.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -or $target -notmatch '\.exe$' -or ![IO.File]::Exists($target)){continue}
    }catch{continue}
   }elseif($system){continue}
-  $rows.Add(@{root=$root;group=$group;path=$f;gui=$gui;machine=$machine;target=$target;product=$product;description=$description;version=$version;company=$company;born=$e.CreationTimeUtc.ToString('o')})
+  if($single -and (!$gui -or !$product)){continue}
+  $rows.Add(@{external=[bool]$outside;root=$root;group=$group;path=$f;gui=$gui;machine=$machine;target=$target;product=$product;description=$description;version=$version;company=$company;born=$e.CreationTimeUtc.ToString('o')})
  }
 }
 foreach($r in $request.roots){
@@ -92,6 +93,27 @@ foreach($r in $request.roots){
   Read-EntryFolder $base 0 ''
   $done+=$root
  }catch{$issues+=$root}
+}
+$root='@indexed'
+$selection=$null
+$system=$false
+$script:visited=0
+$seen=@{}
+foreach($row in $rows){$seen[$row.path]=$true}
+foreach($candidate in $request.indexed){
+ try{
+  $f=$candidate.path
+  if(!$f -or $seen[$f] -or $f -notmatch '^[a-z]:\\[^:]+\.exe$' -or [IO.Path]::GetFullPath($f) -ne $f){continue}
+  $drive=$f.Substring(0,2)
+  if([IO.DriveInfo]::new($drive).DriveType -ne 'Fixed' -or ($drive -ne $env:SystemDrive -and ![VolumePower]::Ready($drive))){continue}
+  $single=[IO.FileInfo]::new($f)
+  $stack=[Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+  for($d=$single.Directory;$d.Parent;$d=$d.Parent){$stack.Push($d)}
+  foreach($dir in $stack){if($dir.Name -match $skip -or !$dir.Exists -or ($dir.Attributes -band 0x1400)){throw 'unsafe'}}
+  if(!$single.Exists -or ($single.Attributes -band 0x1400)){continue}
+  $outside=$candidate.external
+  Read-EntryFolder $single.Directory 1 $single.Directory.Name
+ }catch{continue}
 }
 $store=@()
 if($request.store){

@@ -4,6 +4,7 @@ import { normalizeQuickSearchSettings } from '@shared/quickSearchSettings'
 import { normalizeSearchSources } from '@shared/searchSources'
 import { normalizeFileSearchSettings } from '@shared/fileSearch'
 import { wheelSettings } from '@shared/wheelSettings'
+import { mouseKey, mousePrefs } from '@shared/mouseControls'
 import { wheelProfiles } from './panelWheel'
 
 interface Store {
@@ -42,6 +43,7 @@ const lists = [
   'disable-commands'
 ]
 const fields = [
+  mouseKey,
   'settings-general',
   'portable-discovery-v1',
   'super-panel-wheel-profiles-v1',
@@ -73,7 +75,11 @@ export function selectSettings(raw: Dict): Dict {
     if (value == null) continue
     if (lists.includes(key)) {
       if (!Array.isArray(value)) return invalid()
-      if (key === 'super-panel-wheel-v1' && value.length !== 8) return invalid()
+      if (
+        key === 'super-panel-wheel-v1' &&
+        (value.length < 8 || value.length > 64 || value.length % 8 !== 0)
+      )
+        return invalid()
       if (key === 'super-panel-pinned' || key === 'super-panel-wheel-v1') {
         const entry = (x: unknown) =>
           object(x) && typeof x.path === 'string' && typeof x.name === 'string'
@@ -113,6 +119,7 @@ export function selectSettings(raw: Dict): Dict {
       for (const slots of Object.values(profiles)) selectSettings({ 'super-panel-wheel-v1': slots })
       out[key] = profiles
     } else if (key === 'super-panel-wheel-settings') out[key] = wheelSettings(value)
+    else if (key === mouseKey) out[key] = mousePrefs(value)
     else out[key] = value
   }
   return out

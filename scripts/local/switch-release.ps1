@@ -4,6 +4,7 @@ param(
     [switch]$SeedInstallHistory,
     [switch]$ManagedUpdate,
     [switch]$UseDevReleases,
+    [string]$ArchiveRoot,
     [string]$InstalledExe = "$env:LOCALAPPDATA\Programs\ZTools\ZTools.exe"
 )
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,8 @@ if ($UseDevReleases) { $root = (Resolve-Path (Join-Path $root '..\ZTools-dev')).
 . (Join-Path $PSScriptRoot 'recovery.ps1')
 $recover = $false
 $changed = $false
-if ($Action -eq 'Rollback') {
+$rollingBack = $Action -eq 'Rollback'
+if ($rollingBack) {
     $active = Get-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Raw | ConvertFrom-Json
     if (!$active.previousExe -or $SeedInstallHistory -or $ReleasePath) { throw 'No verified previous target or incompatible rollback arguments' }
     $ReleasePath = Get-ManagedRelease (Join-Path $root '.local-work\releases') $active.previousExe
@@ -118,6 +120,12 @@ if ($Action -eq 'Activate') {
         if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools').Trim('"') -ne $exe) { throw 'Startup verification failed' }
         Set-Content -LiteralPath (Join-Path $root '.local-work\latest-release.txt') -Value $release -Encoding utf8
         Write-Output "Managed update active: $exe. Profile backup: $backup"
+        if(!$rollingBack){
+            try{
+                . "$PSScriptRoot/storage-maintain.ps1"
+                Invoke-ReleaseRetention (Join-Path $root '.local-work') $ArchiveRoot
+            }catch{Write-Warning "Storage audit stopped: $($_.Exception.Message)"}
+        }
     } else {
         Write-Output "Started local release. Profile backup: $backup. Windows startup settings were not changed."
     }

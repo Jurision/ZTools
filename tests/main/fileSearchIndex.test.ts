@@ -65,6 +65,37 @@ describe('worker engine index refresh lifecycle', () => {
     expect((await engine.search({ query: 'zyx', mode: 'fuzzy' })).items).toHaveLength(2)
   })
 
+  it('reconciles moved and deleted children with old timestamps via a single changed-parent batch', async () => {
+    const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
+    const now = Date.now() - 60000
+    await engine.refreshIndex(endpoint, true, now)
+    items.splice(
+      0,
+      1,
+      { path: 'E:\\资料', folder: true, modified: now + 20000 },
+      { path: 'E:\\资料\\朱元欣新名字.txt', modified: 1 }
+    )
+    await engine.refreshIndex(endpoint, false, now + 60000)
+    expect(fake.searches.filter((s) => s.includes('parent:'))).toHaveLength(1)
+    expect((await engine.search({ query: 'zyx', mode: 'fuzzy' })).items.map((i) => i.name)).toEqual(
+      ['朱元欣新名字.txt']
+    )
+  })
+
+  it('rechecks visible pinyin matches after deletion without folder metadata and throttles verification', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    try {
+      const query = { query: 'zyx', mode: 'fuzzy' }
+      expect((await engine.search(query)).items).toHaveLength(1)
+      items.length = 0
+      clock.mockReturnValue(Date.now() + 61000)
+      expect((await engine.search(query)).items).toHaveLength(0)
+      await engine.search(query)
+      expect(fake.searches.filter((q) => q.startsWith('filelist:'))).toHaveLength(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
   it('does not erase a successful index when refresh loses authentication', async () => {
     const endpoint = (await loadEverythingEndpoint())!
     const now = Date.now() - 60_000

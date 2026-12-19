@@ -1,4 +1,15 @@
 <script setup lang="ts">
+/** Warn after registering with the OS, without blocking intentional outbound shortcuts.
+ * @returns Completion of this local-only diagnostic.
+ */
+async function checkBindings() {
+  try {
+    const result = await window.ztools.internal.mouseControls()
+    if (result.warnings.length) warning(result.warnings.join('。'))
+  } catch {
+    /* Advisory checks must not revert successful registration. */
+  }
+}
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useToast, ShortcutEditor, AdaptiveIcon } from '@/components'
 import { weightedSearch } from '@/utils'
@@ -778,6 +789,7 @@ async function handleSaveGlobalShortcut(
 
         await saveGlobalShortcuts()
         success('快捷键更新成功!')
+        void checkBindings()
         closeEditor()
       } else {
         if (shouldRestorePreviousRegistration) {
@@ -832,6 +844,7 @@ async function handleSaveGlobalShortcut(
     )
     if (result.success) {
       success('快捷键添加成功!')
+      void checkBindings()
       closeEditor()
     } else {
       globalShortcuts.value = globalShortcuts.value.filter((s) => s.id !== newShortcut.id)
@@ -880,6 +893,7 @@ async function handleSaveAppShortcut(
 
         await saveAppShortcuts()
         success('应用快捷键更新成功!')
+        void checkBindings()
         closeEditor()
       } else {
         if (oldShortcut !== recordedShortcut) {
@@ -920,6 +934,7 @@ async function handleSaveAppShortcut(
     const result = await window.ztools.internal.registerAppShortcut(recordedShortcut, targetCommand)
     if (result.success) {
       success('应用快捷键添加成功!')
+      void checkBindings()
       closeEditor()
     } else {
       appShortcuts.value = appShortcuts.value.filter((s) => s.id !== newShortcut.id)

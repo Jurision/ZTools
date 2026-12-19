@@ -46,13 +46,16 @@
         :src="item.panelIcon || item.icon"
         @error="failed.add(i)"
       />
+      <svg v-else-if="item?.isFolder" width="70%" viewBox="0 0 24 24">
+        <path fill="#ffca55" d="M2 4h8l2 3h10v13H2z" />
+      </svg>
       <span v-else-if="item">{{ (item.panelName || item.name || '·').slice(0, 2) }}</span>
       <span v-else-if="preview" class="plus">＋</span><i v-else />
     </button>
     <div v-if="current < 0 || preview" class="cancel-ring" />
     <div class="hub" aria-live="polite">
       <svg
-        v-if="retained && selected"
+        v-if="retained && selected && delay > 0"
         :key="current"
         class="dwell"
         viewBox="0 0 100 100"
@@ -67,18 +70,26 @@
         />
       </svg>
       <strong>{{ label }}</strong>
-      <small>{{
+      <small v-if="!preview && selected?.isFolder">展开分组</small>
+      <small v-else-if="!preview && current < 0 && (group || pageLabel)"
+        >{{ pageLabel }} {{ group ? '点中心返回' : '滚轮翻页' }}</small
+      >
+      <small v-else>{{
         preview
           ? directions[current]
           : current >= 0 && !selected
             ? '未设置'
             : retained
               ? selected
-                ? '悬停或点击'
+                ? delay
+                  ? '悬停或点击'
+                  : '点击执行'
                 : '移出关闭'
               : selected
                 ? '松开执行'
-                : '松开保留'
+                : keep
+                  ? '松开保留'
+                  : '松开取消'
       }}</small>
     </div>
   </main>
@@ -86,14 +97,23 @@
 <script setup lang="ts">
 import { defaults, type WheelSettings } from '../../../shared/wheelSettings'
 import { ref, computed, watch } from 'vue'
-type Favorite = { name: string; panelName?: string; panelIcon?: string; icon?: string }
+const pageLabel = ref(''),
+  group = ref('')
+type Favorite = {
+  isFolder?: boolean
+  name: string
+  panelName?: string
+  panelIcon?: string
+  icon?: string
+}
 const props = defineProps<{
   preview?: { slots: (Favorite | null)[]; selected: number; prefs: WheelSettings }
 }>()
 const emit = defineEmits<{ choose: [number]; menu: [number] }>()
 const directions = ['上', '右上', '右', '右下', '下', '左下', '左', '左上']
 const active = ref(-1)
-const retained = ref(false)
+const retained = ref(false),
+  keep = ref(true)
 const delay = ref(350)
 let session = 0
 /**
@@ -122,6 +142,7 @@ const label = computed(
   () =>
     selected.value?.panelName ||
     selected.value?.name ||
+    (current.value < 0 && group.value) ||
     (current.value >= 0 ? '空位' : slots.value.some(Boolean) ? '快捷轮盘' : '请先配置')
 )
 if (!props.preview)
@@ -129,14 +150,26 @@ if (!props.preview)
     (data: {
       prefs?: WheelSettings
       type: string
+      page?: number
+      total?: number
+      group?: string
       commands?: any[]
       selected?: number
       id?: number
+      keep?: boolean
       dwellMs?: number
     }) => {
       if (data.type === 'retain') retained.value = true
+      if (data.type === 'wheel' || data.type === 'page') {
+        pageLabel.value =
+          (data.total ?? 1) > 1 ? String((data.page ?? 0) + 1) + '/' + data.total : ''
+        group.value = data.group || ''
+        session = data.id ?? 0
+        live.value = data.commands ?? []
+      }
       if (data.type === 'wheel') {
         session = data.id ?? 0
+        keep.value = data.keep !== false
         delay.value = data.dwellMs ?? 350
         retained.value = false
         failed.value.clear()

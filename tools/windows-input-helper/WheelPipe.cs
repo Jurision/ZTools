@@ -13,7 +13,48 @@ sealed class WheelPipe : IDisposable {
     NamedPipeServerStream server;
     volatile bool stopped;
     public volatile int HoldMs=300;
-    public volatile bool Retained;
+    public volatile bool Retained,Visible;
+    public volatile bool HoldWheel=true,TapVoice=true;
+    internal static volatile int CopyMs=300;
+    internal static volatile bool Swap;
+    internal static volatile ushort[] VoiceKeys=new ushort[]{0xa2,0x5b,0x41};
+    /** Read only bounded options and a modifier chord. Older hosts send just names.
+     * @param input Bounded names frame.
+     * @returns Nothing.
+     */
+    void Apply(byte[] input){
+        var names=Decode(input);
+        if(names.Length>0&&names[0].StartsWith("?")){
+            var parts=names[0].Substring(1).Split(',');
+            int delay;
+            if(parts.Length==5&&int.TryParse(parts[0],out delay)&&delay>=150&&delay<=1000){
+                var voice=ParseVoice(parts[4]);
+                if(voice!=null){
+                    CopyMs=delay; TapVoice=parts[1]=="1";HoldWheel=parts[2]=="1";Swap=parts[3]=="1";
+                    VoiceKeys=voice;
+                }
+            }
+            names=Array.FindAll(names,n=>!n.StartsWith("?"));
+        }
+        Excluded=names;
+    }
+    /** Accept at least two distinct modifiers followed by A-Z.
+     * @param value Canonical shortcut.
+     * @returns Validated press sequence, or null.
+     */
+    internal static ushort[] ParseVoice(string value){
+        string[] parts=value.Split('+');
+        if(parts.Length<3||parts.Length>5)return null;
+        string key=parts[parts.Length-1];
+        if(key.Length!=1||key[0]<'A'||key[0]>'Z')return null;
+        var keys=new System.Collections.Generic.List<ushort>();
+        foreach(string name in new[]{"Ctrl","Win","Alt","Shift"}){
+            if(Array.IndexOf(parts,name)>=0)keys.Add((ushort)(name=="Ctrl"?0xa2:name=="Win"?0x5b:name=="Alt"?0xa4:0xa0));
+        }
+        if(keys.Count!=parts.Length-1)return null;
+        keys.Add((ushort)key[0]);
+        return keys.ToArray();
+    }
     public volatile string[] Excluded=new string[0];
     internal static string[] Decode(byte[] input) {
         return System.Text.Encoding.UTF8.GetString(input).Split(new[]{'|'},StringSplitOptions.RemoveEmptyEntries);
@@ -34,10 +75,11 @@ sealed class WheelPipe : IDisposable {
                     byte b=data[i];
                     if(b==0){list.SetLength(0);reading=true;}
                     else if(reading){
-                        if(b==10){Excluded=Decode(list.ToArray());reading=false;}
+                        if(b==10){Apply(list.ToArray());reading=false;}
                         else if(list.Length<65535)list.WriteByte(b);
                         else return;
-                    }else if(b==254||b==255)Retained=b==254;
+                    }else if(b==252||b==253)Visible=b==252;
+                    else if(b==254||b==255)Retained=b==254;
                     else if(b>=15&&b<=80)HoldMs=b*10;
                 }
             }
@@ -90,7 +132,7 @@ sealed class WheelPipe : IDisposable {
                     }
                 }
             }catch(Exception){if(!stopped)Thread.Sleep(250);}
-            finally{output=null;Retained=false;lock(gate){server=null;}}
+            finally{output=null;Retained=Visible=false;lock(gate){server=null;}}
         }
     }
     /**

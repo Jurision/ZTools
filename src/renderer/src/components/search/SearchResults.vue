@@ -113,12 +113,30 @@
             : translation.needsConfiguration
               ? '回车打开翻译设置'
               : translation.error
-                ? '请检查翻译设置后重试'
+                ? translation.reason
+                  ? '请缩短原文'
+                  : '点击或回车重试'
                 : translation.loading
                   ? ''
                   : '回车复制译文'
         }}</small>
       </span>
+      <template v-if="translation.error && !translation.reason && !translation.needsConfiguration">
+        <span
+          v-for="other in windowStore.translations.filter(
+            (t) =>
+              t.providerId !== translation.providerId &&
+              t.source === translation.source &&
+              !t.loading &&
+              !t.needsConfiguration
+          )"
+          :key="other.providerId"
+          class="switch-provider"
+          @click.stop="activateQuickResult('quickTranslation:' + other.providerId)"
+          >{{ other.error ? '重试' : '复制' }}{{ other.providerLabel
+          }}{{ other.error ? '' : '译文' }}</span
+        >
+      </template>
     </button>
     <section v-if="mainFileQuery" class="main-file-preview">
       <button
@@ -639,6 +657,10 @@ async function activateQuickResult(kind: string): Promise<void> {
   const translation = kind.startsWith('quickTranslation:')
     ? windowStore.translations.find((row) => 'quickTranslation:' + row.providerId === kind)
     : undefined
+  if (translation?.error && !translation.needsConfiguration) {
+    windowStore.retryTranslation(translation.providerId)
+    return
+  }
   if (translation?.needsConfiguration) {
     window.ztools.openTranslationSettings()
     return
@@ -1719,6 +1741,13 @@ defineExpose({
   border: 1px solid var(--border-color, #aaa5);
   border-radius: 10px;
   user-select: text;
+}
+.switch-provider {
+  margin-left: auto;
+  flex: none;
+  color: var(--primary-color, #3874d2);
+  font-size: 12px;
+  padding: 6px;
 }
 .search-translation p {
   white-space: pre-wrap;

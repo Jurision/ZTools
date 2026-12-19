@@ -163,7 +163,8 @@ async function save(): Promise<void> {
     preferences.value = value
     hiddenAppPaths.value = loadedAppPaths = (value.hiddenApplicationPaths || []).join('\n')
     hiddenFilePaths.value = loadedFilePaths = (files.hiddenPaths || []).join('\n')
-    status.value = '已保存，搜索范围立即生效。'
+    const conflicts = await window.ztools.internal.mouseControls?.()
+    status.value = '已保存，搜索范围立即生效。' + (conflicts?.warnings?.join('。') || '')
   } catch {
     status.value = '保存失败，请重试。'
   } finally {

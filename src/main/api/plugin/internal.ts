@@ -21,6 +21,8 @@ import detachedWindowManager from '../../core/detachedWindowManager.js'
 import floatingBallManager from '../../core/floatingBallManager.js'
 import httpServer from '../../core/httpServer.js'
 import mcpServer from '../../core/mcpServer.js'
+import { mousePrefs, mouseKey, voiceKey, shortcutWarnings } from '@shared/mouseControls'
+import { wheelSettings, wheelSettingsKey } from '@shared/wheelSettings'
 import superPanelManager from '../../core/superPanelManager.js'
 import translationManager from '../../core/translationManager.js'
 import providerManager from '../../core/provider/providerManager.js'
@@ -1010,6 +1012,58 @@ export class InternalPluginAPI {
     )
 
     // Only the internal settings view may persist the independent quick-result switches.
+    ipcMain.handle(
+      'internal:mouse-controls',
+      /** Load or commit mouse preferences from the internal settings plugin.
+       * @param event Calling plugin identity.
+       * @param draft Optional proposed preferences.
+       * @returns Normalized settings with locally detected conflicts.
+       * @throws When unauthorized, malformed or unable to persist.
+       */
+      async (event, draft) => {
+        if (!requireInternalPlugin(this.pluginManager, event))
+          throw new PermissionDeniedError('internal:mouse-controls')
+        const current = databaseAPI.dbGet('settings-general') || {}
+        const mouse = mousePrefs(draft?.mouse ?? databaseAPI.dbGet(mouseKey))
+        const prior = wheelSettings(databaseAPI.dbGet(wheelSettingsKey))
+        const holdMs = wheelSettings({ ...prior, holdMs: draft?.holdMs ?? prior.holdMs }).holdMs
+        const keys = [
+          'global-shortcuts',
+          'app-shortcuts',
+          'super-panel-pinned',
+          'super-panel-wheel-v1',
+          'super-panel-wheel-profiles-v1'
+        ]
+        const warnings = shortcutWarnings({
+          ...Object.fromEntries(keys.map((k) => [k, databaseAPI.dbGet(k)])),
+          [mouseKey]: mouse,
+          'settings-general': { ...current, quickSearch: draft?.quick ?? current.quickSearch }
+        })
+        if (draft?.save) {
+          if (!voiceKey(draft.mouse?.voice)) throw new Error('Invalid voice shortcut')
+          const blocked = Array.isArray(draft.blocked)
+            ? draft.blocked
+            : current.superPanelBlockedApps || []
+          if (
+            !blocked.every(
+              (e: any) =>
+                typeof e?.app === 'string' && e.app.length <= 250 && !/[|\\/\r\n]/.test(e.app)
+            )
+          )
+            throw new Error('Invalid app')
+          if (
+            !databaseAPI.dbPut(wheelSettingsKey, { ...prior, holdMs })?.ok ||
+            !databaseAPI.dbPut(mouseKey, mouse)?.ok ||
+            !databaseAPI.dbPut('settings-general', { ...current, superPanelBlockedApps: blocked })
+              ?.ok
+          )
+            throw new Error('Save failed')
+          superPanelManager.updateBlockedApps(blocked)
+          return { mouse, holdMs, warnings, blocked }
+        }
+        return { mouse, holdMs, warnings, blocked: current.superPanelBlockedApps || [] }
+      }
+    )
     ipcMain.handle('internal:update-quick-search-settings', async (event, value: unknown) => {
       if (!requireInternalPlugin(this.pluginManager, event)) {
         throw new PermissionDeniedError('internal:update-quick-search-settings')
