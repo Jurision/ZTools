@@ -1,4 +1,5 @@
 import { allowPluginSearch, isSearchCommandVisible, parseSearchScope } from '@shared/searchSources'
+import { rankApplications } from './homeApplications'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useCommandDataStore } from '../stores/commandDataStore'
 import { useWindowStore } from '../stores/windowStore'
@@ -279,9 +280,18 @@ export function useSearchResults(props: {
     }
 
     // Grid and list layouts must share the same launch identity rules, including local shortcuts.
-    return deduplicateResults(
+    const results = deduplicateResults(
       filterUnavailableWindowCommands(unifiedSearchResult.value.bestMatches)
     )
+    const scope = parseSearchScope(props.searchQuery)
+    return scope.explicit
+      ? results
+      : rankApplications(
+          results,
+          scope.query,
+          commandDataStore.applicationUsage,
+          commandDataStore.searchPreference?.[scope.query.trim().toLowerCase()]
+        )
   })
 
   // 最佳匹配（匹配指令：regex/img/files 类型）
@@ -397,7 +407,14 @@ export function useSearchResults(props: {
     const deduped = deduplicateResults(allResults)
 
     // 无搜索词（如仅粘贴文本）时，返回去重后的原始顺序结果
-    if (!query) return deduped
+    if (
+      !query ||
+      (!props.pastedFiles &&
+        !props.pastedImage &&
+        !props.pastedText &&
+        !allowPluginSearch(props.searchQuery, windowStore.searchSources))
+    )
+      return deduped
 
     // 排序：完全匹配 > 前缀匹配 > 系统应用 > 其他
     return deduped.sort((a, b) => {

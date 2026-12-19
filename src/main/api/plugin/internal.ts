@@ -1,6 +1,13 @@
 import { normalizeQuickSearchSettings } from '@shared/quickSearchSettings'
 import { MAX_EXPLICIT_TRANSLATION_LENGTH } from '@shared/quickTranslationPolicy'
 import { normalizeFileSearchSettings } from '@shared/fileSearch'
+import { inventory } from '../../core/applicationInventory'
+import { snapshot, restoreSettings, seal, unseal, maxSize } from '../../core/settingsArchive'
+import {
+  stat as archiveStat,
+  readFile as readArchive,
+  writeFile as writeArchive
+} from 'node:fs/promises'
 import { portableDiscovery } from '../../core/commandScanner/portableDiscovery'
 import { fileUsageStore } from '../renderer/fileSearch'
 import { app, dialog, IpcMainInvokeEvent, ipcMain, net } from 'electron'
@@ -92,6 +99,7 @@ export function requireInternalPlugin(
  * 采用转发策略：将内置插件的 API 调用转发到已有的 renderer API
  */
 export class InternalPluginAPI {
+  private archiveBusy = false
   /** In-flight search translations keyed by provider, so each service runs independently. */
   private searchTranslations = new Map<string, { requestId: string; controller: AbortController }>()
   /** Abort every in-flight search translation, e.g. after credentials or selection change. */
@@ -1016,6 +1024,61 @@ export class InternalPluginAPI {
     ipcMain.handle('internal:portable-discovery', async (event, draft) => {
       if (!requireInternalPlugin(this.pluginManager, event))
         throw new PermissionDeniedError('internal:portable-discovery')
+      if (draft === 'inventory') {
+        return inventory(
+          databaseAPI.dbGet('cached-commands') || [],
+          databaseAPI.dbGet('settings-general')?.searchSources
+        )
+      }
+      if (draft?.action === 'export-settings' || draft?.action === 'restore-settings') {
+        if (this.archiveBusy) return '已有备份操作正在进行'
+        this.archiveBusy = true
+        const filters = [{ name: 'ZTools 加密配置', extensions: ['ztcfg'] }]
+        try {
+          if (draft.action === 'export-settings') {
+            const result = await dialog.showSaveDialog({
+              title: '导出配置',
+              defaultPath: 'ZTools-' + Date.now() + '.ztcfg',
+              filters
+            })
+            if (result.canceled || !result.filePath) return '已取消'
+            const file = await seal(snapshot(databaseAPI), draft.password)
+            await writeArchive(result.filePath, file, { flag: 'wx' })
+            return '已导出加密配置'
+          }
+          const result = await dialog.showOpenDialog({
+            title: '选择自己导出的可信配置',
+            properties: ['openFile'],
+            filters
+          })
+          if (result.canceled || !result.filePaths.length) return '已取消'
+          const file = result.filePaths[0]
+          const meta = await archiveStat(file)
+          if (!meta.isFile() || meta.size > maxSize) return '无法读取此配置文件'
+          const data = await unseal(await readArchive(file), draft.password)
+          const answer = await dialog.showMessageBox({
+            type: 'warning',
+            title: '恢复 ZTools 配置',
+            message: '将覆盖文件内包含的布局、快捷键或搜索设置。仅恢复自己导出的可信文件。',
+            detail: '恢复前会在所选文件旁用同一密码保存当前配置。恢复后请重启 ZTools。',
+            buttons: ['取消', '恢复配置'],
+            defaultId: 0,
+            cancelId: 0
+          })
+          if (answer.response !== 1) return '已取消'
+          const current = snapshot(databaseAPI)
+          const backup = await seal(current, draft.password)
+          await writeArchive(file + '.before-' + Date.now() + '.ztcfg', backup, { flag: 'wx' })
+          if (JSON.stringify(snapshot(databaseAPI)) !== JSON.stringify(current))
+            return '设置已变动，请重试'
+          restoreSettings(databaseAPI, data)
+          return '配置已恢复，请重启 ZTools。原配置已备份到同一目录。'
+        } catch {
+          return '操作失败，请检查密码、文件格式和写入权限。导出请使用新文件名。'
+        } finally {
+          this.archiveBusy = false
+        }
+      }
       if (draft === 'choose') {
         const result = await dialog.showOpenDialog({
           properties: ['openDirectory'],

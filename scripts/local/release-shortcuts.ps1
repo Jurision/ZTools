@@ -9,7 +9,7 @@ Update existing managed shortcuts before the new process scans them, preserving 
 @throws File or COM failures; restored shortcuts retain their previous targets.
 #>
 function Set-ReleaseShortcuts {
-    param([string[]]$Links, [string]$ReleaseExe, [string]$ReleasesRoot, [string]$OriginalExe, [string]$BackupDirectory)
+    param([string[]]$Links, [string]$ReleaseExe, [string]$ReleasesRoot, [string]$OriginalExe, [string]$BackupDirectory,[string]$PreviousExe)
     if (!('ZToolsLink' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot '../../resources/WindowsLink.cs') }
     $OriginalExe = [ZToolsLink]::Canonical($OriginalExe)
     $ReleaseExe = [ZToolsLink]::Canonical($ReleaseExe)
@@ -20,7 +20,7 @@ function Set-ReleaseShortcuts {
             if (!(Test-Path -LiteralPath $link)) { continue }
             try { $target = [ZToolsLink]::Read($link).TargetPath } catch { continue }
             if (!$target) { continue }
-            if ($target -ine $OriginalExe -and !($target.StartsWith($managedRoot, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($target) -ieq 'ZTools.exe')) { continue }
+            if ($target -ine $OriginalExe -and (!$PreviousExe -or $target -ine $PreviousExe) -and !($target.StartsWith($managedRoot, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($target) -ieq 'ZTools.exe')) { continue }
             $copy = Join-Path $BackupDirectory ('managed-shortcut-' + $saved.Count + '.lnk')
             Copy-Item -LiteralPath $link -Destination $copy -ErrorAction Stop
             $saved.Add(@{path=$link;backup=$copy;target=$target})

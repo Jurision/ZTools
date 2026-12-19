@@ -31,3 +31,21 @@ export function normalizePanelFolders<T>(items: T[], remove?: (item: T) => boole
   }
   return changed ? next : items
 }
+
+/**
+ * Restore removals newest first, without overwriting intervening layout changes.
+ * @param items Live layout including hidden entries.
+ * @param removed Folder snapshots in removal order.
+ * @returns Reconstructed layout with no duplicate folder IDs.
+ */
+export function undoPanelGroups<T>(
+  items: T[],
+  removed: { index: number; folder: T & { id: string } }[]
+): T[] {
+  const restored = [...items]
+  for (const { index, folder } of [...removed].reverse()) {
+    if (!restored.some((item) => (item as { id?: string }).id === folder.id))
+      restored.splice(index, 0, folder)
+  }
+  return restored
+}

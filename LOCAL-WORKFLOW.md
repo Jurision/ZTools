@@ -12,12 +12,12 @@
 
 ## 切换与回退
 
-本机默认在完整验证、打包及预览后自动切换。将已校验的版本目录复制到同级 ZTools-dev 的 .local-work/releases 后，在 ZTools-unified 运行 `pwsh -File scripts/local/switch-release.ps1 -UseDevReleases -ReleasePath <复制后的绝对路径> -Action Activate -ManagedUpdate`。只有带 update-quit-v1.txt 的运行版本支持后台正常退出，旧版首次过渡需走托盘退出。正常更新无需等待用户回复，遇到编辑中、独立窗口、异常退出或备份校验失败时停止，不强杀。脚本在新版启动后核对进程和 Run，另核对快捷方式、发送到和运行日志。
+本机默认在完整验证、打包及预览后自动切换。统一在 ZTools-unified 运行 `pwsh -File scripts/local/switch-release.ps1 -Action Activate -ManagedUpdate`。版本、状态和备份均使用本仓库的 `.local-work`。首次迁移仅从同级 ZTools-dev 读取活动状态，核实本仓库有完整同版副本才允许退出和切换。保留旧仓库供历史恢复，勿再向两处发布。。只有带 update-quit-v1.txt 的运行版本支持后台正常退出，旧版首次过渡需走托盘退出。正常更新无需等待用户回复，遇到编辑中、独立窗口、异常退出或备份校验失败时停止，不强杀。脚本在新版启动后核对进程和 Run，另核对快捷方式、发送到和运行日志。
 
 普通切换仍需先正常退出 ZTools；未传 -ManagedUpdate 不自动请求退出或改自启。
 
 - `pwsh -File scripts/local/switch-release.ps1 -Action Activate`：复制已关闭的 `.ztools` 到 `.local-work/backups` 后启动本地版。原安装文件保留不动。不会自动改 Windows 自启项。
-- `pwsh -File scripts/local/switch-release.ps1 -UseDevReleases -Action Rollback` 会校验并切换到上一份定制版，先正常退出并备份当前资料。当前数据继续使用。只有明确要求启动官方版时才使用 -Action Official。
+- `pwsh -File scripts/local/switch-release.ps1 -Action Rollback` 会校验并切换到上一份定制版，先正常退出并备份当前资料。当前数据继续使用。只有明确要求启动官方版时才使用 -Action Official。
 - 新版启动后至少观察 6 秒，核对进程、初始化完成记录和自启项。启动失败时恢复受管入口并重启上一版。检测到其他安装正在运行、拒绝正常退出或自启被第三方修改时停止，禁止强杀。
 - `pwsh -File scripts/local/storage-preview.ps1` 只读统计两个工作区。各自保留最近三个版本、五个备份，额外保护当前版本、上一版和最近打包目标。review 表示仍需核对其他引用，不能直接当作可删除清单。目录大小按文件逻辑长度统计，不跨重解析点。
 - Windows 超级面板只通过辅助功能接口和资源管理器选区读取上下文。密码框、超时、无障碍接口不可用时仅显示收藏。不会通过复制图片或文本探测选区。

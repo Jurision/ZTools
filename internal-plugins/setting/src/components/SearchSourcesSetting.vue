@@ -19,6 +19,10 @@ const hiddenNames = ref(preferences.value.hiddenApplicationNames.join('\n'))
 const hiddenAppPaths = ref('')
 const hiddenFilePaths = ref('')
 let loadedAppPaths = ''
+function syncPaths(paths: string[]) {
+  hiddenAppPaths.value = loadedAppPaths = paths.join('\n')
+  preferences.value.hiddenApplicationPaths = paths
+}
 let loadedFilePaths = ''
 const status = ref('')
 const saving = ref(false)
@@ -302,7 +306,7 @@ onMounted(load)
     </button>
     <span role="status">{{ status }}</span>
   </section>
-  <PortableDiscovery />
+  <PortableDiscovery @paths="syncPaths" />
 </template>
 
 <style scoped>

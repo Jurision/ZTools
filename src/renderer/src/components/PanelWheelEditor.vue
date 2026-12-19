@@ -22,8 +22,37 @@
       <span v-else>{{ ghost.name.slice(0, 2) }}</span>
     </div>
     <header>
-      <b>快捷轮盘</b><button @click="emit('close')">取消</button
-      ><button class="save" :disabled="!ready" @click="save">保存</button>
+      <b>快捷轮盘</b>
+      <select
+        v-if="!creating"
+        :value="profile"
+        aria-label="按应用切换轮盘"
+        :disabled="!ready"
+        @change="chooseProfile"
+      >
+        <option value="">默认轮盘</option>
+        <option v-for="item in available" :key="item" :value="item">
+          {{ item }}{{ item === active ? ' · 当前' : '' }}
+        </option>
+        <option value="+">添加应用…</option>
+      </select>
+      <template v-else>
+        <input
+          v-model.trim="processName"
+          aria-label="程序文件名"
+          placeholder="例如 chrome.exe"
+          @keydown.enter="openProfile(processName)"
+        />
+        <button @click="openProfile(processName)">载入</button>
+      </template>
+      <button
+        v-if="profiles.includes(profile) && !creating"
+        :disabled="!ready"
+        @click="openProfile(profile, true)"
+      >
+        {{ confirmReset ? '确认移除' : '恢复默认' }}</button
+      ><button @click="emit('close')">取消</button
+      ><button class="save" :disabled="!ready || creating" @click="save">保存</button>
     </header>
     <div class="workspace">
       <div class="stage">
@@ -119,7 +148,7 @@
   </section>
 </template>
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onBeforeUnmount } from 'vue'
 import { defaults, limits, wheelSettings, type WheelSettings } from '../../../shared/wheelSettings'
 import PanelWheel from './PanelWheel.vue'
 import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
@@ -187,18 +216,79 @@ function adjust(key: keyof WheelSettings, event: Event) {
 onBeforeUnmount(() => {
   void window.ztools.panelWheel({ discard: true }).catch(() => {})
 })
-const loaded = window.ztools.panelWheel()
-onMounted(async () => {
+const profile = ref(''),
+  profiles = ref<string[]>([]),
+  active = ref(''),
+  creating = ref(false),
+  confirmReset = ref(false),
+  processName = ref('')
+const available = computed(() => [
+  ...new Set([...profiles.value, active.value, profile.value].filter(Boolean))
+])
+let snapshot = ''
+const fingerprint = () => JSON.stringify([indexes.value, prefs.value])
+/**
+ * Prevent silent loss of pending edits on switching applications.
+ * @param event Application picker change.
+ * @returns Nothing.
+ */
+function chooseProfile(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const key = select.value
+  select.value = profile.value
+  confirmReset.value = false
+  if (snapshot !== fingerprint()) {
+    error.value = '请先保存当前轮盘，或取消后重新打开'
+    return
+  }
+  if (key === '+') {
+    creating.value = true
+    return
+  }
+  void openProfile(key)
+}
+/**
+ * Refresh all option indices in one operation. New profiles start as a copy of the default.
+ * @param name Application executable.
+ * @param remove Delete the override after confirmation.
+ * @returns Resolves after the main process supplies display-only slots.
+ */
+async function openProfile(name: string, remove = false) {
+  if (creating.value && !/^[^\\/:*?"<>|]{1,246}\.exe$/i.test(name)) {
+    error.value = '请输入程序文件名，例如 chrome.exe'
+    return
+  }
+  if (remove && !confirmReset.value) {
+    confirmReset.value = true
+    error.value = '再次点击确认移除该应用的专用轮盘'
+    return
+  }
+  ready.value = false
   try {
-    const data = await loaded
+    const data = await window.ztools.panelWheel(name ? { profile: name, reset: remove } : undefined)
+    if (!data) throw new Error()
+    profile.value = data.profile || ''
+    profiles.value = data.profiles || []
+    active.value = data.active || ''
+    indexes.value = Array.from({ length: 8 }, (_, i) => i)
+    error.value =
+      profile.value && !profiles.value.includes(profile.value)
+        ? '保存后，在此应用中自动使用这套轮盘'
+        : ''
+    creating.value = confirmReset.value = menu.value = false
+    failedIcons.value.clear()
+    selected.value = 0
+    query.value = ''
     options.value = [...data.slots, ...data.choices]
     choices.value = data.choices.map((item: Pin, i: number) => ({ id: 8 + i, item }))
     prefs.value = wheelSettings(data.prefs)
+    snapshot = fingerprint()
     ready.value = true
   } catch {
     error.value = '读取失败，请重新打开轮盘设置'
   }
-})
+}
+const loaded = openProfile('')
 /**
  * Receive a tile dragged over the panel header, optionally straight to a slot.
  * @param key Stable panel key.
@@ -476,6 +566,17 @@ header {
   cursor: move;
   padding: 8px 12px;
   border-bottom: 1px solid var(--wheel-border);
+}
+header select,
+header input {
+  -webkit-app-region: no-drag;
+  max-width: 35%;
+  min-width: 0;
+  border: 1px solid var(--wheel-border);
+  background: var(--wheel-surface);
+  color: inherit;
+  border-radius: 6px;
+  padding: 4px;
 }
 header button,
 .workspace,

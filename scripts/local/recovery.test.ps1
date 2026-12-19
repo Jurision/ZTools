@@ -14,6 +14,16 @@ try {
     }
     $old=Join-Path $releases '20260101-010101\win-unpacked\ZTools.exe'
     $new=Join-Path $bin 'ZTools.exe'
+    $twin = Join-Path $testRoot 'legacy\20260101-010101'
+    New-Item -ItemType Directory -Path $twin | Out-Null
+    @{path='win-unpacked\ZTools.exe';sha256=(Get-FileHash $old).Hash}|ConvertTo-Json|Set-Content (Join-Path $twin 'manifest.json')
+    Copy-Item (Join-Path $twin 'manifest.json') (Split-Path (Split-Path $old))
+    if ((Get-LocalFallback $twin $releases) -ne $old) {throw 'Invalid migration target'}
+    Set-Content $old corrupt
+    $caught=$false
+    try { Get-LocalFallback $twin $releases } catch { $caught=$true }
+    if (!$caught) { throw 'Corrupt migration accepted' }
+    Set-Content $old stub
     $previous=@{releaseExe=$old;backup=$backup}
     $previous|ConvertTo-Json|Set-Content (Join-Path $backup 'active-release.json')
     $link=Join-Path $testRoot 'link.txt'

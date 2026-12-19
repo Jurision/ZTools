@@ -112,6 +112,28 @@ sealed class MiddleButtonInput : IDisposable {
         }
     }
 
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint id);
+    IntPtr lastWindow;
+    string[] cachedList;
+    bool passthrough;
+    internal static bool IsNative(string[] names,string name){
+        return String.IsNullOrEmpty(name)||Array.Exists(names,s=>String.Equals(name+".exe",s,StringComparison.OrdinalIgnoreCase));
+    }
+    /**
+     * Resolve the foreground process on transitions, outside the native callback.
+     * @returns Nothing. Protected processes keep native input.
+     */
+    void RefreshExclusions(){
+        var names=pipe.Excluded;
+        if(names.Length==0){cachedList=null;return;}
+        var window=GetForegroundWindow();
+        if(names==cachedList&&window==lastWindow)return;
+        lastWindow=window;cachedList=names;passthrough=true;
+        try{
+            uint id;GetWindowThreadProcessId(window,out id);
+            if(id!=0)using(var process=Process.GetProcessById((int)id))passthrough=IsNative(names,process.ProcessName);
+        }catch(Exception){passthrough=true;}
+    }
     readonly IntPtr receiver;
     WheelPipe pipe;
     int startX,startY;
@@ -137,6 +159,7 @@ sealed class MiddleButtonInput : IDisposable {
      * @returns No value.
      */
     void NativeTick(){
+        RefreshExclusions();
         if(filter.Pressed){
             bool active=filter.Wheel;
             bool busy=Busy()||Held(27);
@@ -221,7 +244,12 @@ sealed class MiddleButtonInput : IDisposable {
             var native=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
             bool active=filter.Wheel,wasDown=filter.Pressed;
             var window=GetForegroundWindow();
-            if(kind==Down&&!wasDown&&pipe!=null)filter.HoldMs=pipe.HoldMs;
+            if(kind==Down&&!wasDown&&pipe!=null){
+                // Pass through the entire physical pair if focus changed since the last tick.
+                var names=pipe.Excluded;
+                if(names.Length!=0&&(names!=cachedList||lastWindow!=window||passthrough))return CallNextHookEx(hook,code,message,data);
+                filter.HoldMs=pipe.HoldMs;
+            }
             var decision=filter.Route(code,kind,(native.flags&3)!=0,Busy()||Held(27),window,watch.ElapsedMilliseconds);
             if(!wasDown&&filter.Pressed){startX=native.x;startY=native.y;owner=window;}
             if(active&&!filter.Wheel)pipe.Send(decision.WheelRelease?"end":"cancel",native.x,native.y,owner);
@@ -316,6 +344,9 @@ sealed class MiddleButtonInput : IDisposable {
         check(!f.Route(0,Up,false,false,b,3500).NativeClick,"cancelled long gesture cannot click elsewhere");
         f.Route(0,Down,false,false,a,4000);var boundary=f.Route(0,Up,false,false,a,4300);check(boundary.NativeClick&&!boundary.Notify,"release at threshold is native not voice");
         check(Marshal.SizeOf(typeof(INPUT))==40,"native mouse INPUT size");
+        var exclusion=WheelPipe.Decode(System.Text.Encoding.UTF8.GetBytes("游戏.exe|blender.exe"));
+        check(IsNative(exclusion,"Blender")&&IsNative(exclusion,"游戏")&&!IsNative(exclusion,"blend")&&IsNative(exclusion,null),"native app exclusions");
+        check(WheelPipe.Decode(new byte[0]).Length==0,"remove all exclusions");
         var clock=Stopwatch.StartNew();for(int i=0;i<100000;i++)f.Route(0,0x200,false,false,a,i);
         check(clock.ElapsedMilliseconds<100,"100000 mouse move routing calls under 100ms");
         f.Route(0,Down,false,false,a,5000);

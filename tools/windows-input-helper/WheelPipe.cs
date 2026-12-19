@@ -13,16 +13,31 @@ sealed class WheelPipe : IDisposable {
     NamedPipeServerStream server;
     volatile bool stopped;
     public volatile int HoldMs=300;
+    public volatile string[] Excluded=new string[0];
+    internal static string[] Decode(byte[] input) {
+        return System.Text.Encoding.UTF8.GetString(input).Split(new[]{'|'},StringSplitOptions.RemoveEmptyEntries);
+    }
     /**
-     * Read only a bounded hold time in units of ten milliseconds. The hook never blocks on IPC.
+     * Read a bounded UTF-8 exclusion list or a hold time in units of ten milliseconds. The hook never blocks on IPC.
      * @param stream Current local connection.
      * @returns Completes when the launcher disconnects.
      */
     async System.Threading.Tasks.Task ReadSettings(NamedPipeServerStream stream){
-        var data=new byte[1];
+        var data=new byte[1024];
+        var list=new MemoryStream();
+        bool reading=false;
         try{
-            while(await stream.ReadAsync(data,0,1).ConfigureAwait(false)==1){
-                if(data[0]>=15&&data[0]<=80)HoldMs=data[0]*10;
+            int count;
+            while((count=await stream.ReadAsync(data,0,data.Length).ConfigureAwait(false))>0){
+                for(int i=0;i<count;i++){
+                    byte b=data[i];
+                    if(b==0){list.SetLength(0);reading=true;}
+                    else if(reading){
+                        if(b==10){Excluded=Decode(list.ToArray());reading=false;}
+                        else if(list.Length<65535)list.WriteByte(b);
+                        else return;
+                    }else if(b>=15&&b<=80)HoldMs=b*10;
+                }
             }
         }catch(IOException){}catch(ObjectDisposedException){}
     }
