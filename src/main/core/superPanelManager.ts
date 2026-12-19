@@ -8,7 +8,10 @@ import {
 } from './superPanelShortcuts'
 import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import {
-  direction,
+  wheelHit,
+  dwellReady,
+  dwellMs,
+  type WheelPointer,
   listenWheel,
   wheelBounds,
   wheelKey,
@@ -102,13 +105,13 @@ export class SuperPanelManager {
       this.config.blockedApps.map((b) => b.app)
     )
   }
-  private wheelSession?: {
-    origin: Point
-    press: Point
-    radius: number
+  private setHelperRetained?: (active: boolean) => void
+  private wheelId = 0
+  private wheelSession?: WheelPointer & {
+    id: number
+    lastPoint: Point
     owner: number
     slots: Slot[]
-    selected: number
     started: number
     info: FileLocationWindowInfo
   }
@@ -131,7 +134,7 @@ export class SuperPanelManager {
   }
 
   /**
-   * Prewarm a transparent click-through view. It cannot take focus or submit commands.
+   * Prewarm a non-activating view. It receives clicks only after a center release.
    * @returns Nothing.
    */
   private prepareWheel() {
@@ -175,12 +178,16 @@ export class SuperPanelManager {
    */
   private cancelWheel() {
     clearInterval(this.wheelTimer)
+    if (this.wheelSession?.retained) this.setHelperRetained?.(false)
     this.wheelSession = undefined
-    if (this.wheel && !this.wheel.isDestroyed()) this.wheel.hide()
+    if (this.wheel && !this.wheel.isDestroyed()) {
+      this.wheel.setIgnoreMouseEvents(true)
+      this.wheel.hide()
+    }
   }
 
   /**
-   * Sample only during a hold; send just the highlighted sector when it changes.
+   * Sample only during a live gesture. Leaving the rim cancels even if the cursor returns.
    * @param p Current logical position.
    * @returns Nothing.
    */
@@ -191,10 +198,37 @@ export class SuperPanelManager {
       this.cancelWheel()
       return
     }
-    const i = direction(s.origin, p, s.selected, s.radius, s.press)
-    if (s.selected === i) return
-    s.selected = i
-    this.wheel?.webContents.send('super-panel-data', { type: 'highlight', selected: i })
+    s.lastPoint = p
+    const i = wheelHit(s, p)
+    if (i === null) {
+      this.cancelWheel()
+      return
+    }
+    const old = s.selected
+    const ready = dwellReady(s, i, performance.now())
+    if (old !== i)
+      this.wheel?.webContents.send('super-panel-data', { type: 'highlight', selected: i })
+    if (ready && s.slots[i]) this.finishWheel(i)
+  }
+
+  /**
+   * Keep the wheel open without capturing the middle button or activating the overlay.
+   * @param p Release coordinate.
+   * @returns Nothing.
+   */
+  private retainWheel(p: Point) {
+    const s = this.wheelSession
+    if (!s || !this.wheel) return
+    s.retained = true
+    this.setHelperRetained?.(true)
+    s.selected = -1
+    s.lastPoint = p
+    this.wheel.webContents.send('super-panel-data', { type: 'retain', selected: -1 })
+    this.wheel.setIgnoreMouseEvents(false)
+    if (isBackgroundTest()) {
+      // Feed only explicit fixture positions to the hidden overlay.
+      this.wheelTimer = setInterval(() => this.moveWheel(s.lastPoint), 16)
+    }
   }
 
   /**
@@ -239,8 +273,14 @@ export class SuperPanelManager {
       )
       const bounds = this.wheel.getContentBounds()
       this.wheelSession = {
+        id: ++this.wheelId,
         owner: edge.owner,
         press: point,
+        lastPoint: point,
+        entered: false,
+        retained: false,
+        since: 0,
+        outer: Math.min(bounds.width, bounds.height) / 2 - 12,
         radius: prefs.deadZone,
         origin: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
         started: Date.now(),
@@ -251,23 +291,58 @@ export class SuperPanelManager {
 
       this.wheel.webContents.send('super-panel-data', {
         type: 'wheel',
+        id: this.wheelId,
+        dwellMs,
         commands: display,
         prefs,
         selected: -1
       })
       if (!test) {
         this.wheel.showInactive()
-        this.moveWheel(screen.getCursorScreenPoint())
         this.wheelTimer = setInterval(() => this.moveWheel(screen.getCursorScreenPoint()), 16)
+        this.moveWheel(screen.getCursorScreenPoint())
       }
       return
     }
     const s = this.wheelSession
+    if (!s || s.retained) return
+    if (s.owner !== edge.owner || Date.now() - s.started > 30000) {
+      this.cancelWheel()
+      return
+    }
+    const hit = wheelHit(s, point)
+    if (hit === -1) {
+      this.retainWheel(point)
+      return
+    }
+    if (hit === null) {
+      this.cancelWheel()
+      return
+    }
+    // A fast flick may reach the slot before the first sample. Never fire a different neighbor.
+    this.finishWheel(s.selected >= 0 ? s.selected : hit)
+  }
+
+  /**
+   * Consume the session before any asynchronous launch, and verify the original target again.
+   * @param sector Highlighted sector or directly clicked slot.
+   * @returns Nothing.
+   */
+  private finishWheel(sector: number) {
+    const s = this.wheelSession
+    if (!s) return
     this.cancelWheel()
-    if (!s || s.owner !== edge.owner || Date.now() - s.started > 30000) return
-    // Never launch a neighbor that was not highlighted. A last-moment return always cancels.
-    if (s.selected < 0 || direction(s.origin, point, s.selected, s.radius, s.press) < 0) return
-    const item = s.slots[s.selected]
+    const test = isBackgroundTest()
+    if (
+      this.disposed ||
+      Date.now() - s.started > 30000 ||
+      (!test &&
+        (WindowManager.getActiveWindow()?.hwnd !== s.owner ||
+          dndManager.shouldIgnoreHotkeys() ||
+          this.superPanelWindow?.isVisible()))
+    )
+      return
+    const item = s.slots[sector]
     if (
       !item ||
       !item.path ||
@@ -345,7 +420,8 @@ export class SuperPanelManager {
     this.loadConfig()
     if (process.platform === 'win32' && process.versions.electron && !isBackgroundTest())
       this.stopWheel = listenWheel(
-        (update) => {
+        (update, retain) => {
+          this.setHelperRetained = retain
           this.updateWheelDelay = update
           this.syncMouse()
           this.prepareWheel()
@@ -1086,6 +1162,24 @@ export class SuperPanelManager {
    * @returns 无返回值。
    */
   private setupIPC(): void {
+    // Accept only a live wheel click. The overlay never supplies a shortcut or executable.
+    this.onIPC('super-panel:wheel-click', (event, id: number, x: number, y: number) => {
+      const s = this.wheelSession
+      if (
+        !s?.retained ||
+        id !== s.id ||
+        event.sender !== this.wheel?.webContents ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
+      )
+        return
+      const hit = wheelHit(s, { x: s.origin.x + x, y: s.origin.y + y })
+      if (hit === null) {
+        this.cancelWheel()
+        return
+      }
+      if (hit >= 0 && s.slots[hit]) this.finishWheel(hit)
+    })
     // Test-only main-process entry: no preload API, mouse hooks, focus or visible window.
     if (isBackgroundTest() && process.env.ZTOOLS_E2E === '1') {
       this.onIPC('super-panel:test-wheel', (_event, edge) => {

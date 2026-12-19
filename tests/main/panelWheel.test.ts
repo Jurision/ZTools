@@ -4,6 +4,8 @@ import {
   wheelProfiles,
   mouseSettings,
   direction,
+  wheelHit,
+  dwellReady,
   wheelBounds,
   wheelLayout,
   parseEdge
@@ -21,7 +23,45 @@ it('selects an exact application profile and preserves intentionally empty slots
   )
   expect(mouseSettings(400, [])).toEqual(Buffer.from([0, 10, 40]))
 })
-it('resolves all eight directions regardless of travel distance and cancels near the press', () => {
+const pointer = () => ({
+  origin: p,
+  press: p,
+  outer: 140,
+  radius: 38,
+  entered: false,
+  selected: -1,
+  retained: false,
+  since: 0
+})
+it('keeps center, recognizes the whole painted sector and cancels past its outer rim', () => {
+  const state = pointer()
+  expect(wheelHit(state, p)).toBe(-1)
+  expect(wheelHit(state, { x: -20, y: 720 })).toBe(2)
+  expect(wheelHit(state, { x: -19, y: 720 })).toBeNull()
+  expect(wheelHit(state, { x: -60, y: 820 })).toBeNull()
+})
+it('allows entry from a clamped monitor corner but stops at the rim once entered', () => {
+  const state = { ...pointer(), press: { x: -310, y: 570 } }
+  expect(wheelHit(state, state.press)).toBe(-1)
+  expect(wheelHit(state, { x: -280, y: 600 })).toBe(-1)
+  expect(wheelHit(state, { x: -240, y: 640 })).toBe(7)
+  expect(wheelHit(state, state.press)).toBeNull()
+})
+it('requires a continuous 350 ms visit after release and resets on center or sector changes', () => {
+  const state = pointer()
+  expect(dwellReady(state, 2, 100)).toBe(false)
+  expect(dwellReady(state, 2, 950)).toBe(false)
+  state.retained = true
+  dwellReady(state, -1, 990)
+  expect(dwellReady(state, 2, 1000)).toBe(false)
+  expect(dwellReady(state, 2, 1349)).toBe(false)
+  expect(dwellReady(state, 3, 1350)).toBe(false)
+  expect(dwellReady(state, -1, 1650)).toBe(false)
+  expect(dwellReady(state, 3, 1660)).toBe(false)
+  expect(dwellReady(state, 3, 2009)).toBe(false)
+  expect(dwellReady(state, 3, 2010)).toBe(true)
+})
+it('resolves all eight angular directions independently of the outer hit test', () => {
   for (let i = 0; i < 8; i++)
     for (const distance of [42, 110, 2000])
       for (const offset of [-0.45, 0, 0.45]) {

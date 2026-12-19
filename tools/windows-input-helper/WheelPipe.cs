@@ -13,6 +13,7 @@ sealed class WheelPipe : IDisposable {
     NamedPipeServerStream server;
     volatile bool stopped;
     public volatile int HoldMs=300;
+    public volatile bool Retained;
     public volatile string[] Excluded=new string[0];
     internal static string[] Decode(byte[] input) {
         return System.Text.Encoding.UTF8.GetString(input).Split(new[]{'|'},StringSplitOptions.RemoveEmptyEntries);
@@ -36,7 +37,8 @@ sealed class WheelPipe : IDisposable {
                         if(b==10){Excluded=Decode(list.ToArray());reading=false;}
                         else if(list.Length<65535)list.WriteByte(b);
                         else return;
-                    }else if(b>=15&&b<=80)HoldMs=b*10;
+                    }else if(b==254||b==255)Retained=b==254;
+                    else if(b>=15&&b<=80)HoldMs=b*10;
                 }
             }
         }catch(IOException){}catch(ObjectDisposedException){}
@@ -88,7 +90,7 @@ sealed class WheelPipe : IDisposable {
                     }
                 }
             }catch(Exception){if(!stopped)Thread.Sleep(250);}
-            finally{output=null;lock(gate){server=null;}}
+            finally{output=null;Retained=false;lock(gate){server=null;}}
         }
     }
     /**

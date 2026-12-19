@@ -2,6 +2,50 @@ import { createConnection, type Socket } from 'node:net'
 import type { PanelEntry } from './superPanelShortcuts'
 
 export type Slot = PanelEntry | null
+export const dwellMs = 350
+export interface WheelPointer {
+  origin: Point
+  press: Point
+  outer: number
+  radius: number
+  entered: boolean
+  selected: number
+  retained: boolean
+  since: number
+}
+
+/**
+ * Hit-test the painted circle, not the rectangular window shadow. Near a monitor edge a
+ * clamped wheel may start away from the press, so let the user enter it from that point.
+ * @param state Live gesture geometry in DIP.
+ * @param point Current cursor location.
+ * @returns Null beyond the rim, -1 at rest, otherwise a clockwise sector.
+ */
+export function wheelHit(state: WheelPointer, point: Point): number | null {
+  const { origin, press, outer, radius, entered } = state
+  const distance = Math.hypot(point.x - origin.x, point.y - origin.y)
+  if (distance > outer) {
+    if (!entered && distance <= Math.hypot(press.x - origin.x, press.y - origin.y) + 8) return -1
+    return null
+  }
+  state.entered = true
+  return direction(origin, point, state.selected, radius, press)
+}
+
+/**
+ * A dwell belongs to one uninterrupted visit to a single sector, after release only.
+ * @param state Current gesture including the active sector.
+ * @param sector Latest hit, -1 in the center.
+ * @param now Monotonic timestamp.
+ * @returns Whether the occupied sector can fire now.
+ */
+export function dwellReady(state: WheelPointer, sector: number, now: number) {
+  if (sector !== state.selected) {
+    state.selected = sector
+    state.since = now
+  }
+  return state.retained && sector >= 0 && now - state.since >= dwellMs
+}
 export type Point = { x: number; y: number }
 export type Edge = Point & { kind: 'begin' | 'end' | 'cancel'; owner: number }
 export const wheelKey = 'super-panel-wheel-v1'
@@ -133,7 +177,10 @@ export function parseEdge(line: string, now: number): Edge | null {
  * @returns Cleanup callback.
  */
 export function listenWheel(
-  ready: (update: (ms: number, names?: string[]) => void) => void,
+  ready: (
+    update: (ms: number, names?: string[]) => void,
+    retain: (active: boolean) => void
+  ) => void,
   receive: (edge: Edge) => void,
   cancel: () => void
 ) {
@@ -151,9 +198,15 @@ export function listenWheel(
     let buffer = ''
     stream.setEncoding('utf8')
     stream.on('connect', () =>
-      ready((ms, names) => {
-        if (!stream.destroyed && stream.writable) stream.write(mouseSettings(ms, names))
-      })
+      ready(
+        (ms, names) => {
+          if (!stream.destroyed && stream.writable) stream.write(mouseSettings(ms, names))
+        },
+        (active) => {
+          // Reserved control bytes outside the delay range and the UTF-8 settings frame.
+          if (!stream.destroyed && stream.writable) stream.write(Buffer.from([active ? 254 : 255]))
+        }
+      )
     )
     stream.on('error', () => stream.destroy())
     stream.on('data', (chunk) => {

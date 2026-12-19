@@ -439,6 +439,7 @@ declare global {
       ) => void
       superPanelLaunch: (command: any) => Promise<{ success: boolean; error?: string }>
       superPanelReady: () => void
+      wheelClick: (id: number, x: number, y: number) => void
       panelWheel: (selection?: object) => Promise<any>
       superPanelShowPinned: () => void
       superPanelShowMainWindow: () => void

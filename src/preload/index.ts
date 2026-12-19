@@ -621,6 +621,8 @@ const api = {
   },
   superPanelLaunch: (command: any) => ipcRenderer.invoke('super-panel:launch', command),
   superPanelReady: () => ipcRenderer.send('super-panel:ready'),
+  wheelClick: (id: number, x: number, y: number) =>
+    ipcRenderer.send('super-panel:wheel-click', id, x, y),
   panelWheel: (selection?: object) => ipcRenderer.invoke('super-panel:wheel', selection),
   superPanelShowPinned: () => ipcRenderer.send('super-panel:show-pinned'),
   superPanelShowMainWindow: () => ipcRenderer.send('super-panel:show-main-window'),
