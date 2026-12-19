@@ -331,6 +331,7 @@ class APIManager {
    * 清理 API 管理器持有的运行时资源。
    */
   public cleanup(): void {
+    windowAPI.cleanup()
     settingsAPI.cleanup()
   }
 

@@ -1,6 +1,7 @@
 import { normalizeQuickSearchSettings } from '@shared/quickSearchSettings'
 import { MAX_EXPLICIT_TRANSLATION_LENGTH } from '@shared/quickTranslationPolicy'
 import { normalizeFileSearchSettings } from '@shared/fileSearch'
+import { portableDiscovery } from '../../core/commandScanner/portableDiscovery'
 import { fileUsageStore } from '../renderer/fileSearch'
 import { app, dialog, IpcMainInvokeEvent, ipcMain, net } from 'electron'
 import type { PluginManager } from '../../managers/pluginManager'
@@ -1010,6 +1011,19 @@ export class InternalPluginAPI {
       databaseAPI.dbPut('settings-general', { ...existing, quickSearch })
       this.mainWindow?.webContents.send('update-quick-search-settings', quickSearch)
       return { success: true }
+    })
+
+    ipcMain.handle('internal:portable-discovery', async (event, draft) => {
+      if (!requireInternalPlugin(this.pluginManager, event))
+        throw new PermissionDeniedError('internal:portable-discovery')
+      if (draft === 'choose') {
+        const result = await dialog.showOpenDialog({
+          properties: ['openDirectory'],
+          title: '添加应用目录'
+        })
+        return result.canceled ? '' : result.filePaths[0]
+      }
+      return portableDiscovery.configure(draft)
     })
 
     // Only the internal settings view may change disk file search and its excluded folders.

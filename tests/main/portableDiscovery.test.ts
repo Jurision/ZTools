@@ -1,0 +1,256 @@
+import { describe, it, expect, vi } from 'vitest'
+vi.mock('../../src/main/core/native/index', () => ({
+  MuiResolver: { resolve: vi.fn(() => new Map()) }
+}))
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import {
+  selectApps,
+  previousPresence,
+  settings,
+  key,
+  reconcile,
+  type Entry,
+  type Options,
+  type Inventory
+} from '../../src/main/core/commandScanner/portableSelection'
+import { changedGroup } from '../../src/main/core/commandScanner/portableDiscovery'
+import {
+  advanceInstallHistory,
+  applyInstallHistory
+} from '../../src/main/core/commandScanner/installHistory'
+import { shouldSkipShortcut } from '../../src/main/core/commandScanner/windowsScanner'
+import type { Command } from '../../src/main/core/commandScanner/types'
+
+const root = 'D:\\Apps'
+const opts = settings(null, [root])
+/**
+ * Create a synthetic, independently named product without a Windows registration.
+ * @param name Product label.
+ * @param extra Overrides for launcher and version cases.
+ * @returns Fixture metadata.
+ */
+function entry(name: string, extra: Partial<Entry> = {}): Entry {
+  return {
+    root,
+    group: name,
+    path: root + '\\' + name + '\\' + name + '.exe',
+    product: name,
+    version: '1.0',
+    company: 'Example',
+    machine: 34404,
+    description: '',
+    target: '',
+    gui: true,
+    born: '',
+    ...extra
+  }
+}
+/**
+ * Apply the real ranking pipeline to fixture paths only.
+ * @param rows New files.
+ * @param options Directory and review controls.
+ * @param existing Previously resolved registrations.
+ * @param prior Previous complete inventory.
+ * @param baseline Initial directory scan.
+ * @returns Publication and review list.
+ */
+function collect(
+  rows: Entry[],
+  options: Options = opts,
+  existing: Command[] = [],
+  prior: Command[] = [],
+  baseline = false
+) {
+  const data: Inventory = { rows, roots: [root], store: [], issues: [], checked: 1 }
+  return selectApps(existing, data, options, prior, (x) => x, baseline ? [key(root)] : [])
+}
+describe('directory discovery', () => {
+  it('normalizes local subdirectories and refuses volumes, UNC and relative paths', () => {
+    expect(
+      settings(
+        {
+          roots: [
+            root,
+            root + '\\',
+            'C:\\',
+            '\\\\server\\share',
+            'X:\\folder\\..',
+            '..',
+            'C:\\Windows'
+          ]
+        },
+        []
+      ).roots
+    ).toEqual([root])
+    expect(collect([entry('Novel')], { ...opts, enabled: false }).added).toEqual([])
+  })
+  it('prefers a native main binary over an alternate launcher or other architecture', () => {
+    const item = entry('Nebula')
+    const variants = ['Launcher', 'x86', 'ARM64'].map((s, i) =>
+      entry('Nebula', {
+        path: item.path.replace('.exe', s + '.exe'),
+        machine: [34404, 332, 43620][i]
+      })
+    )
+    expect(collect([...variants, item]).added.map((x) => x.path)).toEqual([item.path])
+    expect(collect([{ ...item, gui: false }, variants[0]]).added[0].path).toBe(item.path)
+  })
+  it('does not publish registered routes twice or leak helper programs', () => {
+    const item = entry('ExampleEditor')
+    expect(
+      collect([item], opts, [
+        { name: '编辑器', path: 'link.lnk', targetPath: item.path.toUpperCase() }
+      ]).added
+    ).toEqual([])
+    expect(
+      collect([entry('SampleAgent'), entry('EditorUpdater'), entry('Game', { gui: false })]).added
+    ).toEqual([])
+  })
+  it('keeps launchers reviewable with explicit allow, disable and ignore controls', () => {
+    const file = entry('Demo', { path: root + '\\Demo\\DemoRun.bat', gui: false })
+    expect(collect([file]).pending).toHaveLength(1)
+    expect(collect([file], { ...opts, ignored: [file.path] }).pending).toHaveLength(0)
+    expect(collect([file], { ...opts, accepted: [file.path] }).added[0].path).toBe(file.path)
+    expect(collect([file], { ...opts, launchers: false }).pending).toHaveLength(0)
+  })
+  it('tracks additions and removals only for the notified bucket and retains failed reads', () => {
+    const a = entry('Alpha'),
+      b = entry('Beta'),
+      c = entry('Gamma')
+    const dirty = new Map([[key(root), new Set(['alpha', 'gamma'])]])
+    expect(reconcile([a, b], [], [], dirty)).toEqual([a, b])
+    expect(reconcile([a, b], [c], [root], dirty)).toEqual([b, c])
+    expect(changedGroup('change', 'Beta\\bin\\Beta.exe')).toBe('beta')
+    expect(changedGroup('change', 'Beta\\cache\\update.exe')).toBe('')
+    expect(changedGroup('change', 'Beta\\log.txt')).toBe('')
+    expect(changedGroup('rename', 'Alpha')).toBe('alpha')
+  })
+  it('preserves independent products when the executable shares a name with a filtered term', () => {
+    expect(shouldSkipShortcut('Example Website Copier', 'D:\\App\\Example.exe')).toBe(false)
+    expect(shouldSkipShortcut('Uninstall Wizard', 'C:\\Programs\\UninstallWizard.exe')).toBe(false)
+    expect(shouldSkipShortcut('Uninstall Example', 'D:\\App\\uninstall.exe')).toBe(true)
+    expect(shouldSkipShortcut('Example Website', 'D:\\App\\Example.exe')).toBe(true)
+  })
+  it('backfills without promotion, records a new app and separates version changes and moves', () => {
+    const a = entry('First'),
+      b = entry('Second')
+    const now = Date.now()
+    const first = collect([a], opts, [], [], true).added
+    const baseline = advanceInstallHistory(
+      advanceInstallHistory(undefined, [], { now: now - 1000 }),
+      first,
+      { now }
+    )
+    expect(applyInstallHistory(first, baseline)[0].installActivity.detected).toBeUndefined()
+    const next = collect([{ ...a, version: '2.0' }, b], opts, [], first).added
+    const history = advanceInstallHistory(baseline, next, { now: now + 1000 })
+    const activity = applyInstallHistory(next, history)
+    expect(activity[0].installActivity.updated).toBe(now + 1000)
+    expect(activity[1].installActivity.detected).toBe(now + 1000)
+    const moved = collect(
+      [{ ...b, group: 'Moved', path: root + '\\Moved\\Second.exe' }],
+      opts,
+      [],
+      next
+    ).added
+    expect(moved[0].previousLaunchPaths).toEqual([b.path])
+  })
+  it('adds only unrepresented package routes and respects a machine baseline', () => {
+    const data = {
+      rows: [],
+      issues: [],
+      checked: 1,
+      roots: [],
+      store: [{ name: 'Package', path: 'uwp:family!app', icon: 'icon.png', version: '2' }]
+    }
+    const apps = selectApps([], data, opts, [], (x) => x, ['store']).added
+    expect(apps[0].unknownOriginalDate).toBe(true)
+    expect(selectApps(apps, data, opts, [], (x) => x, []).added).toEqual([])
+  })
+  it.runIf(process.platform === 'win32')(
+    'enumerates only selected temporary folders and never executes a script',
+    () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'ztools-scan-'))
+      try {
+        const group = '测试 工具'
+        mkdirSync(path.join(dir, group))
+        copyFileSync(process.execPath, path.join(dir, group, 'Example.exe'))
+        writeFileSync(path.join(dir, group, 'launch.bat'), '@exit /b 1')
+        mkdirSync(path.join(dir, 'node_modules'))
+        writeFileSync(path.join(dir, 'node_modules', 'launch.bat'), '@exit /b 1')
+        const scan = (groups?: string[]) =>
+          JSON.parse(
+            execFileSync(
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-NonInteractive',
+                '-ExecutionPolicy',
+                'Bypass',
+                '-File',
+                'resources/windows-portable-apps.ps1'
+              ],
+              {
+                input: JSON.stringify({ roots: [{ path: dir, groups }], store: false }),
+                windowsHide: true,
+                encoding: 'utf8'
+              }
+            )
+          )
+        expect(scan().rows).toHaveLength(2)
+        expect(scan(['elsewhere']).rows).toEqual([])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+    20000
+  )
+})
+
+describe('retroactive discovery and install history', () => {
+  it('discards synthetic dates only when both shortcut and target predate the observation window', async () => {
+    const now = Date.UTC(2026, 5, 11, 12)
+    const day = 86400000
+    const row = entry('Aster', { born: new Date(now - 100 * day).toISOString() })
+    const link =
+      (process.env.SystemDrive || 'C:') +
+      '\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Aster.lnk'
+    const app = {
+      name: 'Aster',
+      path: 'C:\\retained.lnk',
+      sourcePaths: [link],
+      targetPath: row.path,
+      installedAtMs: now
+    }
+    const baseline = advanceInstallHistory(undefined, [], { now: now - day })
+    const old = advanceInstallHistory(baseline, [app], { now })
+    expect(old.records[0].installed).toBeTruthy()
+    const evidence = await previousPresence([app], [row], async () => now - 90 * day)
+    const fixed = advanceInstallHistory(old, [app], { now: now + 1000, priorPresence: evidence })
+    expect(fixed.records[0].installed).toBeUndefined()
+    expect(fixed.records[0].detected).toBeUndefined()
+    const newLink = await previousPresence([app], [row], async () => now)
+    expect(
+      advanceInstallHistory(old, [app], { now, priorPresence: newLink }).records[0].installed
+    ).toBeTruthy()
+    expect(
+      advanceInstallHistory(old, [{ ...app, installOwner: 'vendor' }], {
+        now,
+        priorPresence: evidence
+      }).records[0].installed
+    ).toBeTruthy()
+    expect(
+      (
+        await previousPresence([app], [row], async () => {
+          throw Error('missing')
+        })
+      ).size
+    ).toBe(0)
+    expect(
+      (await previousPresence([{ ...app, sourcePaths: [] }], [row], async () => now - day)).size
+    ).toBe(0)
+  })
+})

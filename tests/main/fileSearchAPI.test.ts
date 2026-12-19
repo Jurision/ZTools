@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   remove: vi.fn(),
   existing: vi.fn(),
+  warmUp: vi.fn(),
   volumes: vi.fn()
 }))
 vi.mock('electron', () => ({
@@ -29,7 +30,7 @@ vi.mock('../../src/main/core/fileSearch/fileSearchService', () => ({
     search: mocks.search,
     removePath: mocks.remove,
     existingPaths: mocks.existing,
-    warmUp: vi.fn()
+    warmUp: mocks.warmUp
   }
 }))
 vi.mock('../../src/main/core/fileSearch/volumeAvailability', async (importOriginal) => {
@@ -65,6 +66,19 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllEnvs())
 describe('file result actions with fake filesystem and database', () => {
+  it('does not warm up or search Everything on launch or while idle', async () => {
+    vi.useFakeTimers()
+    try {
+      mocks.data.set('settings-general', { fileSearch: { enabled: true } })
+      new FileSearchAPI().init({ hookWindowMessage: vi.fn() } as unknown as Electron.BrowserWindow)
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000)
+      expect(mocks.warmUp).not.toHaveBeenCalled()
+      expect(mocks.search).not.toHaveBeenCalled()
+      expect(mocks.existing).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it.each([false, true])(
     'copies a file/folder (%s) without opening it or recording an open',
     async (folder) => {

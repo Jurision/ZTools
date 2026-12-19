@@ -1,3 +1,4 @@
+import { portableDiscovery } from './core/commandScanner/portableDiscovery'
 import chokidar, { FSWatcher } from 'chokidar'
 import { BrowserWindow } from 'electron'
 import fs from 'fs'
@@ -173,6 +174,7 @@ class AppWatcher {
     // UWP 不一定创建或更新 .lnk，需要单独监听当前用户的包注册完成事件。
     this.startUwpPackageMonitor()
     if (isWindows) {
+      appsAPI.startPortableDiscovery?.()
       // Unchanged registrations must not rescan application files or repeatedly wake other disks.
       this.reconciliationTimer = setInterval(() => {
         void this.reconcileInstallations()
@@ -194,6 +196,7 @@ class AppWatcher {
       startUwpPackageMonitor((event: UwpPackageChangeEvent) => {
         console.log('[AppWatcher] 检测到 UWP 包变化完成:', event)
         this.notifyChange('package', event.packageFullName)
+        portableDiscovery.packages()
       })
       console.log('[AppWatcher] UWP PackageCatalog 监听器已就绪')
 
@@ -392,6 +395,7 @@ class AppWatcher {
    * @returns 无返回值。
    */
   public stop(): void {
+    portableDiscovery.stop()
     this.generation++
     this.refreshing = false
     this.checkingRegistrations = false
