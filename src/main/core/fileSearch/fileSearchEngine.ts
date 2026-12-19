@@ -186,7 +186,7 @@ export class FileSearchEngine {
       ): void => {
         const fullPath = joinPath(raw.dir, raw.name)
         const key = fullPath.toLowerCase()
-        if (hiddenPaths.has(searchPathKey(fullPath))) {
+        if (hiddenPaths.size && hiddenPaths.has(searchPathKey(fullPath))) {
           if (literal) hiddenLiteralMatches.add(key)
           return
         }
@@ -224,9 +224,10 @@ export class FileSearchEngine {
             await new Promise<void>((resolve) => setImmediate(resolve))
             if (controller.signal.aborted) return { status: 'cancelled', items: [], total: 0 }
           }
-          const category = fileCategory(raw.name, raw.isFolder)
-          if (request.types.length && (category === 'other' || !request.types.includes(category)))
-            continue
+          if (request.types.length) {
+            const category = fileCategory(raw.name, raw.isFolder)
+            if (category === 'other' || !request.types.includes(category)) continue
+          }
           add(raw, false)
         }
       }
@@ -239,8 +240,11 @@ export class FileSearchEngine {
       )
       return {
         status: 'ok',
-        items: sortFileResults(items, request.sort, request.history, request.direction).slice(
-          0,
+        items: sortFileResults(
+          items,
+          request.sort,
+          request.history,
+          request.direction,
           request.limit
         ),
         total: literalTotal + items.filter((item) => isFuzzyScore(item.score)).length

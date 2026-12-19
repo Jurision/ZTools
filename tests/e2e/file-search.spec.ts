@@ -66,14 +66,15 @@ async function sort(page: Page, value: string): Promise<void> {
   }, value)
 }
 
-// eslint-disable-next-line no-empty-pattern -- Source Electron needs testInfo without browser fixtures.
-test('isolated file search ranking, navigation, filters and safe actions', async ({}, testInfo) => {
-  test.setTimeout(120_000)
-  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-file-search-'))
-  const legacyRoot = path.join(dataRoot, 'legacy')
-  await fs.mkdir(legacyRoot)
-  const everything = await startFakeEverything(FAKE_DISK, dataRoot)
-  const app = await electron.launch({
+/**
+ * Open an isolated source Electron instance that cannot register hooks or access live data.
+ * @param dataRoot Disposable settings directory.
+ * @param legacyRoot Empty legacy profile.
+ * @param iniPath Loopback-only synthetic Everything settings.
+ * @returns Hidden test application.
+ */
+function launchSearch(dataRoot: string, legacyRoot: string, iniPath: string) {
+  return electron.launch({
     args: [projectRoot],
     cwd: projectRoot,
     env: {
@@ -84,10 +85,157 @@ test('isolated file search ranking, navigation, filters and safe actions', async
       ZTOOLS_BACKGROUND_TEST: '1',
       ZTOOLS_DATA_ROOT: dataRoot,
       ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot,
-      ZTOOLS_EVERYTHING_INI: everything.iniPath,
+      ZTOOLS_EVERYTHING_INI: iniPath,
       ZTOOLS_SETTING_DEV_SERVER_URL: 'http://127.0.0.1:15177'
     }
   })
+}
+
+test('hidden search reports input, first match, typing cadence and CPU under load', async () => {
+  test.setTimeout(60_000)
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-latency-'))
+  const legacy = path.join(root, 'legacy')
+  await fs.mkdir(legacy)
+  const disk = Array.from({ length: 4096 }, (_, i) => ({
+    path: 'E:\\Synthetic\\资料' + i + '朱元欣.txt'
+  }))
+  const fake = await startFakeEverything([...disk, { path: 'E:\\Synthetic\\观测.txt' }], root)
+  let app: Awaited<ReturnType<typeof launchSearch>> | undefined
+  try {
+    app = await launchSearch(root, legacy, fake.iniPath)
+    const page = await app.firstWindow()
+    await expect(page.locator('.search-input')).toBeAttached()
+    await input(page, 'f ')
+    await expect(page.locator('.file-search-page')).toBeAttached()
+    // Keep timers representative of an active renderer without showing the native window.
+    const start = await app.evaluate(({ BrowserWindow }) => {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isVisible()) throw new Error('Expected hidden window')
+        w.webContents.setBackgroundThrottling(false)
+      }
+      return { cpu: process.cpuUsage(), time: performance.now() }
+    })
+    const timing = await page.evaluate(async () => {
+      const field = document.querySelector<HTMLInputElement>('.search-input')!
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      const durations: number[] = []
+      const gaps: number[] = []
+      const echoed: string[] = []
+      let last = performance.now()
+      /**
+       * Track gaps on the renderer thread through the last DOM update.
+       * @returns No value.
+       */
+      const tick = () => {
+        const now = performance.now()
+        gaps.push(now - last)
+        last = now
+      }
+      const heartbeat = setInterval(tick, 16)
+      /**
+       * Include synchronous handlers and the reactive echo, without generating desktop input.
+       * @param value Synthetic typed prefix.
+       * @returns Completion once queued UI updates have run.
+       */
+      async function type(value: string) {
+        const before = performance.now()
+        setter.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+        await Promise.resolve()
+        echoed.push(field.value)
+        durations.push(performance.now() - before)
+      }
+      /**
+       * Observe the first matching DOM row without including Playwright polling time.
+       * @param needle Expected file name fragment.
+       * @returns Time on the renderer clock when a matching row appears.
+       */
+      function result(needle: string): Promise<number> {
+        return new Promise((resolve, reject) => {
+          const observer = new MutationObserver(() => {
+            const name = document.querySelector('.file-result')?.getAttribute('data-path')
+            if (!name?.includes(needle)) return
+            clearTimeout(timeout)
+            observer.disconnect()
+            resolve(performance.now())
+          })
+          const timeout = setTimeout(() => {
+            observer.disconnect()
+            reject(new Error('No result for ' + needle))
+          }, 10000)
+          observer.observe(document.body, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: ['data-path']
+          })
+        })
+      }
+      try {
+        const first = result('观测.txt')
+        const literalStart = performance.now()
+        await type('观测')
+        const literalMs = (await first) - literalStart
+        for (const text of ['z', 'zy']) {
+          await type(text)
+          await new Promise((resolve) => setTimeout(resolve, 35))
+        }
+        const pinyin = result('朱元欣.txt')
+        const finalStart = performance.now()
+        await type('zyx')
+        const pinyinMs = (await pinyin) - finalStart
+        tick()
+        return {
+          echoed,
+          durations,
+          literalMs,
+          pinyinMs,
+          heartbeatMaxMs: Math.max(...gaps),
+          ticks: gaps.length
+        }
+      } finally {
+        clearInterval(heartbeat)
+      }
+    })
+    const load = await app.evaluate(({ BrowserWindow }, before) => {
+      const cpu = process.cpuUsage(before.cpu)
+      const processCpuMs = (cpu.user + cpu.system) / 1000
+      const elapsedMs = performance.now() - before.time
+      return {
+        elapsedMs,
+        processCpuMs,
+        oneCorePercent: (100 * processCpuMs) / elapsedMs,
+        hidden: BrowserWindow.getAllWindows().every((w) => !w.isVisible())
+      }
+    }, start)
+    console.log('file-search-ui', JSON.stringify({ ...timing, ...load }))
+    expect(load.hidden).toBe(true)
+    // Process CPU covers Electron main and its workers. Track renderer stalls separately.
+    expect(load.processCpuMs).toBeGreaterThanOrEqual(0)
+    expect(load.processCpuMs).toBeLessThan(3000)
+    expect(timing.echoed).toEqual(['观测', 'z', 'zy', 'zyx'])
+    expect(timing.ticks).toBeGreaterThan(1)
+    expect(Math.max(...timing.durations)).toBeLessThan(250)
+    expect(timing.heartbeatMaxMs).toBeLessThan(500)
+    expect(timing.literalMs).toBeLessThan(3000)
+    expect(timing.pinyinMs).toBeLessThan(3000)
+    await expect(page.locator('.search-input')).toHaveValue('zyx')
+    await expect(page.locator('.file-result').first()).toContainText('朱元欣')
+  } finally {
+    await app?.close()
+    await fake.close()
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+// eslint-disable-next-line no-empty-pattern -- Source Electron needs testInfo without browser fixtures.
+test('isolated file search ranking, navigation, filters and safe actions', async ({}, testInfo) => {
+  test.setTimeout(120_000)
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-file-search-'))
+  const legacyRoot = path.join(dataRoot, 'legacy')
+  await fs.mkdir(legacyRoot)
+  const everything = await startFakeEverything(FAKE_DISK, dataRoot)
+  const app = await launchSearch(dataRoot, legacyRoot, everything.iniPath)
   try {
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
