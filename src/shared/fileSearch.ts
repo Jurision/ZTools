@@ -697,12 +697,12 @@ function scoreTerm(
   if (name.includes(term)) return MATCH_SCORE.contains
   if (!fuzzy) return null
   const chars = prepared?.chars || [...name]
-  const candidates = [
-    pinyinScore(chars, prepared?.stemLength ?? [...stem].length, term, prepared?.readings),
-    gapScore(chars, term),
+  // The score bands never overlap. Once a better tier matches, lower tiers cannot win.
+  return (
+    pinyinScore(chars, prepared?.stemLength ?? [...stem].length, term, prepared?.readings) ??
+    gapScore(chars, term) ??
     typoScore(chars, term)
-  ].filter((score): score is number => score !== null)
-  return candidates.length ? Math.min(...candidates) : null
+  )
 }
 
 /**
@@ -779,21 +779,74 @@ export function fileCategory(name: string, isFolder: boolean): FileTypeFilter | 
 }
 
 /**
+ * Keep the best page with the worst retained index at the heap root. Original offsets
+ * preserve stable order for ties, even when several paths compare as equivalent.
+ * @param items All scored matches.
+ * @param limit Maximum page length.
+ * @param compare Same ordering used for small result sets.
+ * @returns A sorted prefix without sorting the full candidate set.
+ */
+function firstPage(
+  items: FileSearchItem[],
+  limit: number,
+  compare: (a: FileSearchItem, b: FileSearchItem) => number
+): FileSearchItem[] {
+  if (limit <= 0) return []
+  if (items.length <= limit * 2) return [...items].sort(compare).slice(0, limit)
+  const heap = Array.from({ length: limit }, (_, i) => i)
+  /**
+   * Resolve ties by insertion order.
+   * @param a Left candidate offset.
+   * @param b Right candidate offset.
+   * @returns Stable comparison.
+   */
+  const order = (a: number, b: number) => compare(items[a], items[b]) || a - b
+  /**
+   * Move one candidate down to restore the bounded max heap.
+   * @param parent Heap offset to repair.
+   * @returns No value.
+   */
+  function down(parent: number): void {
+    for (let child = parent * 2 + 1; child < limit; child = parent * 2 + 1) {
+      if (child + 1 < limit && order(heap[child + 1], heap[child]) > 0) child++
+      if (order(heap[parent], heap[child]) >= 0) break
+      const next = heap[child]
+      heap[child] = heap[parent]
+      heap[parent] = next
+      parent = child
+    }
+  }
+  for (let i = Math.floor(limit / 2) - 1; i >= 0; i--) down(i)
+  for (let i = limit; i < items.length; i++) {
+    if (order(i, heap[0]) >= 0) continue
+    heap[0] = i
+    down(0)
+  }
+  return heap.sort(order).map((i) => items[i])
+}
+
+/**
  * Keep literal matches before fuzzy matches, then apply the chosen field or relevance/history order.
  * @param items Scored candidates.
  * @param sort Requested order.
  * @param history Trusted opening history used only within relevance tiers.
  * @param direction Direction for explicit secondary sorts.
+ * @param limit Maximum number of leading rows needed by the caller.
  * @returns A new sorted array.
  */
 export function sortFileResults(
   items: FileSearchItem[],
   sort: FileSearchSort,
   history: FileSearchHistory = {},
-  direction: 'asc' | 'desc' = sort === 'recent' ? 'desc' : 'asc'
+  direction: 'asc' | 'desc' = sort === 'recent' ? 'desc' : 'asc',
+  limit = items.length
 ): FileSearchItem[] {
   const sign = direction === 'desc' ? -1 : 1
-  return [...items].sort((a, b) => {
+  // Construct at most one locale comparator per name sort, independent of candidate count.
+  const names =
+    sort === 'name' ? new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }) : undefined
+  const useHistory = sort === 'relevance' && Object.keys(history).length > 0
+  return firstPage(items, limit, (a, b) => {
     // A fuzzy hit must never displace a literal hit, regardless of secondary ordering.
     const group = Number(isFuzzyScore(a.score)) - Number(isFuzzyScore(b.score))
     if (group) return group
@@ -806,13 +859,13 @@ export function sortFileResults(
             ? (a.size || 0) - (b.size || 0)
             : sort === 'type'
               ? fileCategory(a.name, a.isFolder).localeCompare(fileCategory(b.name, b.isFolder))
-              : a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' })
+              : names!.compare(a.name, b.name)
       return delta * sign || a.path.localeCompare(b.path)
     }
     const tier = Math.floor(a.score / 10000) - Math.floor(b.score / 10000)
     if (tier) return tier
-    const ha = history[a.path.toLowerCase()]
-    const hb = history[b.path.toLowerCase()]
+    const ha = useHistory ? history[a.path.toLowerCase()] : undefined
+    const hb = useHistory ? history[b.path.toLowerCase()] : undefined
     return (
       (hb?.count || 0) - (ha?.count || 0) ||
       (hb?.lastOpened || 0) - (ha?.lastOpened || 0) ||
