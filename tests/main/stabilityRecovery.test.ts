@@ -2,11 +2,34 @@ import { describe, expect, it, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { privateLog } from '../../src/main/core/logPrivacy'
 import { SearchWorkerClient } from '../../src/main/core/commands/workerClient'
-import { readPanelSelection } from '../../src/main/core/panelSelection'
+import { copyPanelSelection, readPanelSelection } from '../../src/main/core/panelSelection'
 
 const launch = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ execFile: launch }))
 describe('private context and recovery', () => {
+  it('requires an explicit PID for manual copy, handles busy formats and rejects stale payloads', async () => {
+    expect(await copyPanelSelection(123, 0, 'dir')).toHaveProperty('error')
+    expect(launch).not.toHaveBeenCalled()
+    for (const data of [
+      { text: 'other' },
+      { type: 'text', text: ' '.repeat(5) },
+      { type: 'text', text: 'a'.repeat(32769) },
+      { type: 'file' },
+      { error: 'formats' }
+    ]) {
+      launch.mockImplementationOnce((_, args, opts, callback) => {
+        expect(args).toEqual(['45', 'copy', '77'])
+        expect(opts.windowsHide).toBe(true)
+        callback(null, JSON.stringify(data))
+      })
+      expect(await copyPanelSelection(45, 77, 'dir')).toHaveProperty('error')
+    }
+    launch.mockImplementationOnce((_, _args, _opts, callback) =>
+      callback(null, JSON.stringify({ type: 'text', text: 'fresh' }))
+    )
+    expect(await copyPanelSelection(45, 77, 'dir')).toEqual({ text: 'fresh' })
+    launch.mockClear()
+  })
   it('drops clipboard fields, plugin payloads, credentials and getters without changing source', () => {
     const entry = {
       nested: { payload: 'private selection', apiKey: 'private key' },

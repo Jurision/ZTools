@@ -6,7 +6,7 @@ import {
   applyPanelShortcut,
   type PanelDraft
 } from './superPanelShortcuts'
-import { normalizePanelFolders } from '../../shared/superPanelFolders.js'
+import { panelPage, normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import {
   wheelHit,
   validPageSize,
@@ -27,11 +27,14 @@ import {
 } from './panelWheel'
 import { mousePrefs, mouseKey, type MousePrefs } from '../../shared/mouseControls'
 import { wheelSettings, wheelSettingsKey } from '../../shared/wheelSettings'
-import { readPanelSelection } from './panelSelection'
+import { copyPanelSelection, readPanelSelection } from './panelSelection'
 import { sendPanelHotkey } from './panelHotkey'
 import { resolvePanelIcons } from './superPanelIcons'
 import { app, BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { UiohookKey } from 'uiohook-napi'
+import globalInputManager from './globalInputManager.js'
+import { nativeMenuOwners } from './nativeMenuOwners.js'
 import { parsePanelWebsite } from '../../shared/superPanelWebsite'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
 import { is } from '@electron-toolkit/utils'
@@ -578,6 +581,7 @@ export class SuperPanelManager {
     if (this.disposed) return
     // Invalidate pending mouse/translation callbacks before stopping their producers.
     this.disposed = true
+    this.endSelection()
     this.stopWheel?.()
     this.cancelWheel()
     this.wheel?.destroy()
@@ -763,6 +767,7 @@ export class SuperPanelManager {
    */
   private startMonitor(): void {
     if (this.disposed || process.env.ZTOOLS_BACKGROUND_TEST === '1') return
+    this.watchDismissal()
     // 先停止已有的监听
     if (MouseMonitor.isMonitoring) {
       MouseMonitor.stop()
@@ -781,9 +786,14 @@ export class SuperPanelManager {
   }
 
   /**
-   * 停止鼠标监听
+   * 停止鼠标监听，仅释放本面板的订阅。
+   * @returns 无返回值。
    */
   private stopMonitor(): void {
+    if (this.watchingDismissal) {
+      this.watchingDismissal = false
+      globalInputManager.release('super-panel-dismiss')
+    }
     if (MouseMonitor.isMonitoring) {
       MouseMonitor.stop()
       console.log('[SuperPanel] 超级面板鼠标监听已停止')
@@ -875,7 +885,192 @@ export class SuperPanelManager {
     }
   }
 
+  private panelState: 'idle' | 'reading' | 'open' | 'copying' = 'idle'
+  private watchingDismissal = false
+  private foregroundTimer?: ReturnType<typeof setInterval>
+
+  /**
+   * Observe existing Windows input without intercepting the user's click or keyboard shortcut.
+   * @returns Nothing. Hidden tests never acquire a native listener.
+   */
+  private watchDismissal(): void {
+    if (process.platform !== 'win32' || isBackgroundTest() || this.watchingDismissal) return
+    const key = 'super-panel-dismiss'
+    if (!globalInputManager.acquire(key)) return
+    this.watchingDismissal = true
+    // Only presses matter. A drag or resize may finish anywhere on the desktop.
+    globalInputManager.on(key, 'mousedown', (event) => this.dismissOutside(event))
+    globalInputManager.on(key, 'keydown', (event) => {
+      if (this.disposed || this.panelState === 'idle' || this.dialogActive()) return
+      const panel = this.superPanelWindow
+      // A focused renderer handles nested Escape (editor, folder and other overlays).
+      if (
+        (event.keycode === UiohookKey.Tab && (event.altKey || event.metaKey)) ||
+        (event.keycode === UiohookKey.Escape &&
+          (this.panelState !== 'open' || !panel || panel.isDestroyed() || !panel.isFocused()))
+      ) {
+        this.hideWindow()
+      }
+    })
+  }
+
+  /**
+   * Keep native pickers and popup commands attached to the panel.
+   * @returns Whether another native surface currently owns the interaction.
+   */
+  private dialogActive(): boolean {
+    const win = this.superPanelWindow
+    return (
+      this.pickingPanelAsset ||
+      !!(win && !win.isDestroyed() && nativeMenuOwners.has(win.webContents))
+    )
+  }
+
+  /**
+   * Compare a native mouse press in physical pixels to the current window in display units.
+   * @param point Press location, including negative coordinates on secondary monitors.
+   * @returns Nothing. The destination application still receives the original press.
+   */
+  private dismissOutside(point: { x: number; y: number }): void {
+    if (this.disposed || this.panelState === 'idle' || this.dialogActive()) return
+    const win = this.superPanelWindow
+    if (this.panelState === 'open' && win && !win.isDestroyed()) {
+      // Read live geometry after dragging or resizing. No mouse-up hit test.
+      const { x, y } = screen.screenToDipPoint({ x: point.x, y: point.y })
+      const box = win.getBounds()
+      if (x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height) return
+    }
+    this.hideWindow()
+  }
+
+  /**
+   * Release queued responses on dismissal even before the first paint or during a copy.
+   * @returns Nothing.
+   */
+  private endSelection(): void {
+    this.panelState = 'idle'
+    this.selectionGeneration++
+    this.activeWindowCommandRequestId = null
+    this.currentClipboardContent = null
+    this.pendingMessages = []
+    clearInterval(this.foregroundTimer)
+    this.foregroundTimer = undefined
+  }
+
+  /**
+   * Show the active request only. Watch nonactivated windows for an application switch.
+   * @param win Current super panel, never the wheel.
+   * @returns Nothing.
+   */
+  private presentPanel(win: BrowserWindow): void {
+    if (
+      this.disposed ||
+      isBackgroundTest() ||
+      this.superPanelWindow !== win ||
+      win.isDestroyed() ||
+      this.panelState !== 'open'
+    )
+      return
+    win.show()
+    win.focus()
+    clearInterval(this.foregroundTimer)
+    if (process.platform !== 'win32' || win.isFocused() || this.panelState !== 'open') return
+    // Windows may show a topmost panel without activating it. Stop polling once blur can take over.
+    const source = this.hotkeyTarget?.hwnd
+    this.foregroundTimer = setInterval(() => {
+      if (this.panelState !== 'open' || win.isDestroyed() || win.isFocused()) {
+        clearInterval(this.foregroundTimer)
+        this.foregroundTimer = undefined
+        return
+      }
+      if (this.dialogActive()) return
+      const active = WindowManager.getActiveWindow()?.hwnd
+      if (active && active !== source && active !== win.getNativeWindowHandle().readUInt32LE(0))
+        this.hideWindow()
+    }, 250)
+  }
+
   private selectionGeneration = 0
+  private copyPending = false
+
+  /**
+   * Return to the exact source window and run one explicit clipboard transaction.
+   * @param sender Renderer requesting a manual copy.
+   * @returns A local error message or an empty string after showing fresh actions.
+   */
+  private async copySelectionFromPanel(sender: Electron.WebContents): Promise<string> {
+    const panel = this.superPanelWindow
+    const target = this.hotkeyTarget
+    const hwnd = target?.hwnd
+    const pid = target?.pid
+    const unavailable = '请在原窗口重新选中文字并呼出面板'
+    if (
+      process.platform !== 'win32' ||
+      this.disposed ||
+      isBackgroundTest() ||
+      !panel ||
+      panel.isDestroyed() ||
+      panel.webContents !== sender ||
+      !panel.isFocused() ||
+      panel.isMinimized() ||
+      !hwnd ||
+      !pid ||
+      this.wheelOptions ||
+      this.copyPending
+    )
+      return unavailable
+
+    const generation = ++this.selectionGeneration
+    const point = panel.getBounds()
+    const valid = (): boolean =>
+      !this.disposed &&
+      generation === this.selectionGeneration &&
+      panel === this.superPanelWindow &&
+      !panel.isDestroyed() &&
+      target === this.hotkeyTarget
+    const atSource = (): boolean => {
+      const current = WindowManager.getActiveWindow()
+      return current?.hwnd === hwnd && (current.pid ?? current.processId) === pid
+    }
+    this.copyPending = true
+    this.currentClipboardContent = null
+    try {
+      // Hiding to release focus is not a dismissal. An actual outside press still cancels.
+      this.panelState = 'copying'
+      panel.hide()
+      for (let i = 0; i < 15 && valid() && !atSource(); i++)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      if (!valid() || !atSource()) return unavailable
+      clipboardManager.temporaryCancelWatch(5400)
+      let result
+      try {
+        result = await copyPanelSelection(hwnd, pid, __dirname)
+      } catch {
+        result = { error: unavailable }
+      } finally {
+        clipboardManager.temporaryCancelWatch()
+      }
+      if (!valid() || !atSource()) return unavailable
+      // Show only local actions. Do not start provider requests or matching plugins for a copy.
+      if ('text' in result) {
+        this.currentClipboardContent = { type: 'text', text: result.text }
+        this.sendToSuperPanel('super-panel-data', {
+          type: 'search',
+          results: [],
+          clipboardContent: this.currentClipboardContent,
+          windowInfo: this.currentWindowInfo
+        })
+      }
+      panel.setBounds(point)
+      this.panelState = 'open'
+      this.presentPanel(panel)
+      return 'error' in result ? result.error : ''
+    } finally {
+      if (generation === this.selectionGeneration && this.panelState === 'copying')
+        this.endSelection()
+      this.copyPending = false
+    }
+  }
 
   /**
    * Capture context without touching the Windows clipboard or overwriting a later gesture.
@@ -885,6 +1080,7 @@ export class SuperPanelManager {
   private async onMouseTriggerAsync(cursorPoint: { x: number; y: number }): Promise<void> {
     if (this.disposed) return
     const generation = ++this.selectionGeneration
+    this.panelState = 'reading'
     try {
       let newContent: ClipboardContent | null
       if (process.platform === 'win32') {
@@ -905,8 +1101,10 @@ export class SuperPanelManager {
       // 4. 保存当前剪贴板内容
       this.currentClipboardContent = hasNewContent ? newContent : null
 
-      // 5. 显示超级面板窗口
+      // 5. Allow this gesture to show only until explicitly dismissed.
+      this.panelState = 'open'
       this.showWindow(cursorPoint.x, cursorPoint.y)
+      if (generation !== this.selectionGeneration) return
 
       // 6. 根据剪贴板内容决定模式
       if (hasNewContent && newContent) {
@@ -923,6 +1121,9 @@ export class SuperPanelManager {
       }
     } catch (error) {
       console.error('[SuperPanel] 超级面板触发失败:', error)
+    } finally {
+      if (generation === this.selectionGeneration && this.panelState === 'reading')
+        this.endSelection()
     }
   }
 
@@ -996,7 +1197,7 @@ export class SuperPanelManager {
 
     // 窗口加载完成后显示
     win.once('ready-to-show', () => {
-      if (!this.disposed && !isBackgroundTest()) win.show()
+      this.presentPanel(win)
     })
 
     // Only native user resizing persists size; setBounds during summon never saves position or clamping.
@@ -1007,12 +1208,19 @@ export class SuperPanelManager {
 
     // 失去焦点时关闭
     win.on('blur', () => {
-      if (this.superPanelWindow === win && !this.pickingPanelAsset) this.hideWindow()
+      // The editor can outlive the selection session. Discard its draft on blur as well.
+      if (
+        this.superPanelWindow === win &&
+        (this.panelState === 'open' || this.wheelOptions) &&
+        !this.dialogActive()
+      )
+        this.hideWindow()
     })
 
     // 窗口关闭时清理引用
     win.on('closed', () => {
       if (this.superPanelWindow !== win) return
+      this.endSelection()
       this.wheelOptions = undefined
       this.superPanelWindow = null
       this.windowReady = false
@@ -1092,10 +1300,7 @@ export class SuperPanelManager {
   private showWindow(x: number, y: number): void {
     if (this.disposed || isBackgroundTest()) return
     const win = this.prepareWindow(x, y)
-    if (!win.webContents.isLoading()) {
-      win.show()
-      win.focus()
-    }
+    if (!win.webContents.isLoading()) this.presentPanel(win)
   }
 
   /**
@@ -1136,6 +1341,8 @@ export class SuperPanelManager {
    * @returns 无返回值
    */
   hideWindow(): void {
+    // An outside press may precede window creation or arrive during manual capture.
+    this.endSelection()
     const win = this.superPanelWindow
     if (!win || win.isDestroyed()) return
     if (this.wheelOptions) {
@@ -1161,6 +1368,7 @@ export class SuperPanelManager {
     // 搜索文本：文本类型直接使用，文件/图片类型传空字符串（依赖匹配指令）
     const searchText = content.type === 'text' ? content.text || '' : ''
     this.mainWindow.webContents.send('super-panel-search', {
+      requestId: this.selectionGeneration,
       text: searchText,
       clipboardContent: content
     })
@@ -1175,8 +1383,10 @@ export class SuperPanelManager {
   private async requestTranslation(text: string): Promise<void> {
     if (this.disposed) return
     try {
+      const generation = this.selectionGeneration
       const result = await providerManager.invoke('translation', { text })
-      if (this.disposed) return
+      if (this.disposed || generation !== this.selectionGeneration || this.panelState !== 'open')
+        return
       if (result?.text) {
         this.sendToSuperPanel('super-panel-translation', {
           text: result.text,
@@ -1190,6 +1400,47 @@ export class SuperPanelManager {
   }
 
   /**
+   * Resolve the executable captured before showing the panel. Other windows edit global pins.
+   * @param sender Optional requesting renderer.
+   * @returns Active profile key or an empty key for global pins.
+   */
+  private panelProfile(sender?: Electron.WebContents): string {
+    if (
+      sender &&
+      (this.superPanelWindow?.isDestroyed() || sender !== this.superPanelWindow?.webContents)
+    )
+      return ''
+    const key = appKey(this.currentWindowInfo?.app)
+    return key && databaseAPI.dbGet('super-panel-app-layouts-v1')?.[key]?.enabled ? key : ''
+  }
+  /**
+   * Read one complete layout, including disabled plugins.
+   * @param key Captured profile key.
+   * @returns Active pins.
+   */
+  private readLayout(key: string): PanelEntry[] {
+    const entries = key
+      ? databaseAPI.dbGet('super-panel-app-layouts-v1')?.[key]?.items
+      : databaseAPI.dbGet('super-panel-pinned')
+    return Array.isArray(entries) ? entries : []
+  }
+  /**
+   * Preserve inactive application layouts when changing one layout.
+   * @param key Captured profile key.
+   * @param items New ordered pins.
+   * @returns Database write result.
+   */
+  private writeLayout(key: string, items: any[]) {
+    if (!key) return databaseAPI.dbPut('super-panel-pinned', items)
+    const profiles = databaseAPI.dbGet('super-panel-app-layouts-v1') || {}
+    if (!profiles[key]?.enabled) return { ok: false }
+    return databaseAPI.dbPut('super-panel-app-layouts-v1', {
+      ...profiles,
+      [key]: { enabled: true, items }
+    })
+  }
+
+  /**
    * Send the complete editable layout and a separate visibility mask for disabled plugins.
    * @param openFolderId Folder to reopen after adding a shortcut.
    * @returns No value.
@@ -1197,7 +1448,8 @@ export class SuperPanelManager {
   private loadPinnedCommands(openFolderId?: string): void {
     try {
       // 从数据库读取超级面板固定列表
-      let pinnedCommands = databaseAPI.dbGet('super-panel-pinned')
+      const profile = this.panelProfile()
+      let pinnedCommands = this.readLayout(profile)
 
       if (!pinnedCommands || !Array.isArray(pinnedCommands)) {
         pinnedCommands = []
@@ -1207,8 +1459,7 @@ export class SuperPanelManager {
       // Give legacy folders persistent IDs before accepting additions to them.
       const missingIds = layout.filter((item: any) => item?.isFolder && !item.id)
       for (const folder of missingIds as any[]) folder.id = randomUUID()
-      if (layout !== pinnedCommands || missingIds.length)
-        databaseAPI.dbPut('super-panel-pinned', layout)
+      if (layout !== pinnedCommands || missingIds.length) this.writeLayout(profile, layout)
 
       // Resolve against the current index after normalization so stale paths never replace custom icons.
       const indexed = databaseAPI.dbGet('cached-commands')
@@ -1220,6 +1471,9 @@ export class SuperPanelManager {
       this.sendToSuperPanel('super-panel-data', {
         type: 'pinned',
         commands: display,
+        layoutApp: appKey(this.currentWindowInfo?.app),
+        layoutEnabled: !!profile,
+
         openFolderId,
         disabledPluginPaths: [...pluginsAPI.getDisabledPluginSet()],
         windowInfo: this.currentWindowInfo
@@ -1290,14 +1544,27 @@ export class SuperPanelManager {
       })
       this.onIPC('super-panel:test-prepare', (_event, point: { x: number; y: number }) => {
         if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return
+        this.panelState = 'open'
         this.prepareWindow(Math.round(point.x), Math.round(point.y))
+        if ('fixtureApp' in point && typeof point.fixtureApp === 'string')
+          this.currentWindowInfo = { app: point.fixtureApp } as FileLocationWindowInfo
       })
     }
 
     // 主窗口返回搜索结果（携带剪贴板内容）
     this.onIPC(
       'super-panel-search-result',
-      (_event, data: { results: any[]; clipboardContent?: ClipboardContent }) => {
+      (
+        _event,
+        data: { requestId: number; results: any[]; clipboardContent?: ClipboardContent }
+      ) => {
+        if (this.panelState !== 'open' || data.requestId !== this.selectionGeneration) return
+        // Ignore delayed search results after a new selection or manual copy.
+        if (
+          data.clipboardContent?.type === 'text' &&
+          data.clipboardContent.text !== this.currentClipboardContent?.text
+        )
+          return
         this.sendToSuperPanel('super-panel-data', {
           type: 'search',
           results: data.results,
@@ -1430,7 +1697,7 @@ export class SuperPanelManager {
           let hiddenForDispatch = false
           const success = await sendPanelHotkey(
             command.path,
-            databaseAPI.dbGet('super-panel-pinned'),
+            this.readLayout(this.panelProfile(_event.sender)),
             this.hotkeyTarget,
             {
               hide: () => {
@@ -1584,6 +1851,53 @@ export class SuperPanelManager {
     })
 
     // 超级面板请求加载固定列表（从搜索模式切换回固定模式）
+    this.handleIPC('super-panel:profile', (event, key: string, enabled: boolean) => {
+      if (
+        this.superPanelWindow?.isDestroyed() ||
+        event.sender !== this.superPanelWindow?.webContents ||
+        !key ||
+        key !== appKey(this.currentWindowInfo?.app) ||
+        typeof enabled !== 'boolean'
+      )
+        return false
+      const profiles = databaseAPI.dbGet('super-panel-app-layouts-v1') || {}
+      // Clone the default on first use only. Disabling never destroys customizations.
+      const items = profiles[key]?.items ?? this.readLayout('')
+      const ok = databaseAPI.dbPut('super-panel-app-layouts-v1', {
+        ...profiles,
+        [key]: { enabled, items }
+      })?.ok
+      if (ok) this.loadPinnedCommands()
+      return !!ok
+    })
+    this.handleIPC('super-panel:copy-selection', (event) =>
+      this.copySelectionFromPanel(event.sender)
+    )
+    this.onIPC('super-panel:selection-ai', (event, action: string, text: string) => {
+      const panel = this.superPanelWindow
+      const current = this.currentClipboardContent
+      if (
+        !panel ||
+        panel.isDestroyed() ||
+        event.sender !== panel.webContents ||
+        (!panel.isVisible() && !panel.isFocused()) ||
+        !this.mainWindow ||
+        this.mainWindow.isDestroyed()
+      )
+        return
+      // Never substitute old clipboard data or allow a delayed action on a different selection.
+      if (
+        current?.type !== 'text' ||
+        !text?.trim() ||
+        current.text !== text ||
+        !['翻译', '润色', '总结', '拟回复'].includes(action)
+      )
+        return
+      this.currentClipboardContent = null
+      this.hideWindow()
+      windowManager.showWindow()
+      this.mainWindow.webContents.send('panel-selection-ai', action, text)
+    })
     this.onIPC('super-panel:show-pinned', () => {
       this.loadPinnedCommands()
     })
@@ -1602,7 +1916,10 @@ export class SuperPanelManager {
     // 更新超级面板固定列表顺序
     this.handleIPC('super-panel:update-pinned-order', (_event, commands: any[]) => {
       try {
-        databaseAPI.dbPut('super-panel-pinned', normalizePanelFolders(commands))
+        if (
+          !this.writeLayout(this.panelProfile(_event.sender), normalizePanelFolders(commands))?.ok
+        )
+          return { success: false }
         this.mainWindow?.webContents.send('super-panel-pinned-changed')
         return { success: true }
       } catch (error) {
@@ -1618,7 +1935,8 @@ export class SuperPanelManager {
     this.handleIPC('super-panel:unpin-command', (_event, path: string, featureCode?: string) => {
       try {
         console.log('[SuperPanel] 收到取消固定请求:', { path, featureCode })
-        let pinnedCommands = databaseAPI.dbGet('super-panel-pinned')
+        const key = this.panelProfile(_event.sender)
+        let pinnedCommands: any[] = this.readLayout(key)
         if (!Array.isArray(pinnedCommands)) {
           pinnedCommands = []
         }
@@ -1630,7 +1948,7 @@ export class SuperPanelManager {
         }).items
 
         console.log('[SuperPanel] 更新后的固定列表:', pinnedCommands.length, '项')
-        databaseAPI.dbPut('super-panel-pinned', pinnedCommands)
+        this.writeLayout(key, pinnedCommands)
 
         // 重新加载固定列表
         this.loadPinnedCommands()
@@ -1671,6 +1989,8 @@ export class SuperPanelManager {
     // 固定命令到超级面板
     this.handleIPC('super-panel:pin-command', async (_event, command: any) => {
       try {
+        const profile = this.panelProfile(_event.sender)
+        const generation = this.selectionGeneration
         if (command.panelEditor || command.type === 'panel-website') {
           const draft: PanelDraft = command.panelEditor ? command : { ...command, kind: 'website' }
           const created =
@@ -1678,15 +1998,23 @@ export class SuperPanelManager {
               ? undefined
               : await preparePanelShortcut(draft)
           // Read after async filesystem access so simultaneous updates see the latest layout.
-          const layout = databaseAPI.dbGet('super-panel-pinned') ?? []
+          if (
+            generation !== this.selectionGeneration ||
+            profile !== this.panelProfile(_event.sender)
+          )
+            return { success: false, error: '面板已切换，请重试' }
+          const layout = this.readLayout(profile)
           const next = applyPanelShortcut(layout, draft, created)
-          const saved = databaseAPI.dbPut('super-panel-pinned', normalizePanelFolders(next))
+          if (!draft.original && !draft.folderId && panelPage(command))
+            Object.assign(next[next.length - 1], { panelPage: panelPage(command) })
+          const saved = this.writeLayout(profile, normalizePanelFolders(next))
           if (!saved?.ok) return { success: false, error: '保存失败，请重试' }
           this.loadPinnedCommands(draft.folderId)
           this.mainWindow?.webContents.send('super-panel-pinned-changed')
           return { success: true }
         }
-        let pinnedCommands = databaseAPI.dbGet('super-panel-pinned')
+        const key = this.panelProfile(_event.sender)
+        let pinnedCommands: any[] = this.readLayout(key)
         if (!Array.isArray(pinnedCommands)) {
           pinnedCommands = []
         }
@@ -1710,7 +2038,7 @@ export class SuperPanelManager {
             pluginExplain: command.pluginExplain || '',
             cmdType: command.cmdType || 'text'
           })
-          databaseAPI.dbPut('super-panel-pinned', pinnedCommands)
+          this.writeLayout(key, pinnedCommands)
           this.loadPinnedCommands()
           this.mainWindow?.webContents.send('super-panel-pinned-changed')
         }
@@ -1726,9 +2054,9 @@ export class SuperPanelManager {
     })
 
     // 获取超级面板固定列表
-    this.handleIPC('super-panel:get-pinned', () => {
+    this.handleIPC('super-panel:get-pinned', (_event) => {
       try {
-        const pinnedCommands = databaseAPI.dbGet('super-panel-pinned')
+        const pinnedCommands = this.readLayout(this.panelProfile(_event.sender))
         if (!Array.isArray(pinnedCommands)) return []
 
         const flattened: any[] = []

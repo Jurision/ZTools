@@ -35,6 +35,18 @@ script = once(
   'r.splice(r.indexOf(a),1),n(r)',
   'window.PaperHistory.removed(a._id),r.splice(r.indexOf(a),1),n(r)'
 )
+// Also protect the original editor's separate drawer and route host calculations to a fresh page.
+script = once(script, 'window.ztools.db.remove(a).ok', '!a.locked&&window.ztools.db.remove(a).ok')
+script = once(
+  script,
+  'const n=this.state.calcList;if("regex"!==t)',
+  'const n="regex"===t&&this.history?.store.current().locked?[]:this.state.calcList;if("regex"!==t)'
+)
+script = once(
+  script,
+  'const i=[...n];i[i.length-1].expression',
+  'if(!n.length&&this.history?.store.current().locked&&!this.history.navigate())return;const i=n.length?[...n]:[{}];i[i.length-1].expression'
+)
 // Translate printed operators only at the two evaluator inputs. Keep the editor and saved rows verbatim.
 for (const argument of ['t', 'e']) {
   const evaluate = `Iw.evaluate(${argument})`
@@ -54,7 +66,7 @@ for (const name of [
 }
 const manifest = JSON.parse(asar.extractFile(source, 'plugin.json').toString())
 manifest.name = 'calculation-paper-next'
-manifest.version = '0.2.10'
+manifest.version = '0.2.11'
 manifest.pluginName = manifest.title = '计算稿纸（本地历史增强）'
 manifest.description = '保留原版计算稿纸，新增自动保存和日期历史'
 fs.writeFileSync(path.join(output, 'plugin.json'), JSON.stringify(manifest, null, 2))

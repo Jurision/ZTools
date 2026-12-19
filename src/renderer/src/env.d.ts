@@ -321,6 +321,10 @@ declare global {
       onSearchSessionStart: (callback: () => void) => () => void
       onClipboardHistoryReturn: (callback: () => void) => () => void
       onFileSearchRefresh: (callback: () => void) => () => void
+      previewFile: (
+        target: string,
+        page: number
+      ) => Promise<{ error?: string; text?: string; image?: string; pages?: number }>
       searchFiles: (request: FileSearchRequest) => Promise<FileSearchResponse>
       copyFoundFile: (target: string) => Promise<{ success: boolean; error?: string }>
       openFoundFile: (
@@ -423,15 +427,21 @@ declare global {
       getPathForFile: (file: File) => string
       // 超级面板相关
       onSuperPanelSearch: (
-        callback: (data: { text: string; clipboardContent?: any }) => void
+        callback: (data: { requestId: number; text: string; clipboardContent?: any }) => void
       ) => void
-      sendSuperPanelSearchResult: (data: { results: any[]; clipboardContent?: any }) => void
+      sendSuperPanelSearchResult: (data: {
+        requestId: number
+        results: any[]
+        clipboardContent?: any
+      }) => void
       onSuperPanelData: (
         callback: (data: {
           type: string
           commands?: any[]
           disabledPluginPaths?: string[]
           openFolderId?: string
+          layoutApp?: string
+          layoutEnabled?: boolean
           results?: any[]
           clipboardContent?: any
           windowInfo?: SuperPanelWindowInfo | null
@@ -442,6 +452,10 @@ declare global {
       wheelClick: (id: number, x: number, y: number) => void
       panelWheel: (selection?: object) => Promise<any>
       superPanelShowPinned: () => void
+      panelProfile: (app: string, enable: boolean) => Promise<boolean>
+      copyPanelSelection: () => Promise<string>
+      panelSelectionAi: (action: string, text: string) => void
+      onPanelSelectionAi: (callback: (action: string, text: string) => void) => void
       superPanelShowMainWindow: () => void
       updateSuperPanelPinnedOrder: (
         commands: any[]

@@ -158,6 +158,8 @@ const api = {
     ipcRenderer.on('update-file-search-settings', listener)
     return () => ipcRenderer.removeListener('update-file-search-settings', listener)
   },
+  previewFile: (target: string, page: number) =>
+    ipcRenderer.invoke('file-search:preview', target, page),
   searchFiles: (request: FileSearchRequest): Promise<FileSearchResponse> =>
     ipcRenderer.invoke('file-search:query', request),
   copyFoundFile: (target: string): Promise<{ success: boolean; error?: string }> =>
@@ -601,10 +603,16 @@ const api = {
   // 获取拖放文件的路径（Electron webUtils）
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   // 超级面板相关
-  onSuperPanelSearch: (callback: (data: { text: string; clipboardContent?: any }) => void) => {
+  onSuperPanelSearch: (
+    callback: (data: { requestId: number; text: string; clipboardContent?: any }) => void
+  ) => {
     ipcRenderer.on('super-panel-search', (_event, data) => callback(data))
   },
-  sendSuperPanelSearchResult: (data: { results: any[]; clipboardContent?: any }) => {
+  sendSuperPanelSearchResult: (data: {
+    requestId: number
+    results: any[]
+    clipboardContent?: any
+  }) => {
     ipcRenderer.send('super-panel-search-result', data)
   },
   onSuperPanelData: (
@@ -624,6 +632,13 @@ const api = {
   wheelClick: (id: number, x: number, y: number) =>
     ipcRenderer.send('super-panel:wheel-click', id, x, y),
   panelWheel: (selection?: object) => ipcRenderer.invoke('super-panel:wheel', selection),
+  panelProfile: (app: string, enable: boolean) =>
+    ipcRenderer.invoke('super-panel:profile', app, enable),
+  copyPanelSelection: () => ipcRenderer.invoke('super-panel:copy-selection'),
+  panelSelectionAi: (action: string, text: string) =>
+    ipcRenderer.send('super-panel:selection-ai', action, text),
+  onPanelSelectionAi: (callback: (action: string, text: string) => void) =>
+    ipcRenderer.on('panel-selection-ai', (_, action, text) => callback(action, text)),
   superPanelShowPinned: () => ipcRenderer.send('super-panel:show-pinned'),
   superPanelShowMainWindow: () => ipcRenderer.send('super-panel:show-main-window'),
   // 悬浮球
@@ -730,6 +745,10 @@ declare global {
       onSearchSessionStart: (callback: () => void) => () => void
       onClipboardHistoryReturn: (callback: () => void) => () => void
       onFileSearchRefresh: (callback: () => void) => () => void
+      previewFile: (
+        target: string,
+        page: number
+      ) => Promise<{ error?: string; text?: string; image?: string; pages?: number }>
       searchFiles: (request: FileSearchRequest) => Promise<FileSearchResponse>
       copyFoundFile: (target: string) => Promise<{ success: boolean; error?: string }>
       openFoundFile: (
@@ -950,6 +969,10 @@ declare global {
       updateSuperPanelPinnedOrder: (
         commands: any[]
       ) => Promise<{ success: boolean; error?: string }>
+      panelProfile: (app: string, enable: boolean) => Promise<boolean>
+      copyPanelSelection: () => Promise<string>
+      panelSelectionAi: (action: string, text: string) => void
+      onPanelSelectionAi: (callback: (action: string, text: string) => void) => void
       superPanelShowMainWindow: () => void
       unpinSuperPanelCommand: (
         path: string,

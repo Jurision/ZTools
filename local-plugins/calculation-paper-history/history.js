@@ -249,12 +249,72 @@
         }
       },
       /**
+       * Commit protection against the latest revision before updating the editor.
+       * @param {string} id Existing sheet identifier.
+       * @returns {boolean} Whether the revision was committed.
+       */
+      toggleLock(id) {
+        if (!api.flush()) return false
+        const paper = store.papers.find((item) => item._id === id)
+        if (!paper?._rev) return false
+        try {
+          const copy = { ...paper, locked: !paper.locked }
+          const result = store.db.put(copy)
+          if (!result?.ok || !result.rev) throw new Error()
+          Object.assign(paper, { locked: copy.locked, _rev: result.rev })
+          notify(copy.locked ? '已锁定，右键可解锁' : '已解锁')
+          return true
+        } catch {
+          notify('锁定状态未保存，请重新打开稿纸', true)
+          return false
+        }
+      },
+      /**
+       * Create a separate revision without inheriting pin, lock or source identity.
+       * @param {string} id Source sheet.
+       * @returns {boolean} Whether a new copy was saved.
+       */
+      duplicate(id) {
+        if (!api.flush()) return false
+        const source = store.papers.find((item) => item._id === id)
+        if (!source || scope.PaperCore.isUntouched(source)) return false
+        const prior = store.currentId
+        const old = store.papers.slice()
+        let copy
+        try {
+          const blank = store.papers.find(scope.PaperCore.isUntouched)
+          if (blank) old[old.indexOf(blank)] = structuredClone(blank)
+          copy = store.create()
+          const automatic = source.label === scope.PaperCore.defaultTitle(source.createAt)
+          // A reused blank may have been created on a different day.
+          copy.createAt = store.now()
+          copy.label =
+            (automatic ? paperDate(source.createAt) : source.label).slice(0, 115) + ' 副本'
+          copy.calcList = cleanRows(source.calcList)
+          store.changed(copy)
+          store.flush()
+        } catch {
+          // Roll back the in-memory draft as well as selection after failed writes.
+          if (copy) {
+            store.dirty.delete(copy._id)
+            store.papers = old
+            store.select(prior)
+          }
+          notify('复制失败，请检查存储空间或稿纸数量', true)
+          return false
+        }
+        api.query = ''
+        api.restore()
+        return true
+      },
+      /**
        * Capture mutations made directly by original row components.
        * @returns {void} No return value.
        */
       capture() {
         if (restoring) return
         const paper = store.current()
+        if (paper.locked) return
         const rows = cleanRows(app.state.calcList)
         if (JSON.stringify(rows) === JSON.stringify(cleanRows(paper.calcList))) return
         paper.calcList = rows
@@ -319,6 +379,7 @@
        * @returns {boolean} Save succeeded.
        */
       save(label) {
+        if (store.current().locked) return false
         api.capture()
         store.current().label = label || store.current().label
         store.changed(store.current())
@@ -332,7 +393,7 @@
        */
       rename(id, label) {
         const paper = store.papers.find((item) => item._id === id)
-        if (!paper) return false
+        if (!paper || paper.locked) return false
         const next =
           String(label || '')
             .trim()
@@ -365,7 +426,7 @@
        */
       remove(id) {
         const paper = store.papers.find((item) => item._id === id)
-        if (!paper) return false
+        if (!paper || paper.locked) return false
         const snapshot = JSON.parse(JSON.stringify(paper))
         const wasCurrent = id === store.currentId
         // Read live rows before deleting, including edits not yet observed by autosave.
@@ -470,11 +531,160 @@
     return api
   }
   /**
+   * Keep protected rows selectable for copying.
+   * @param {object} history Current controller.
+   * @returns {void} No return value.
+   */
+  function protect(history) {
+    const locked = !!history.store.current()?.locked
+    for (const field of document.querySelectorAll('#root textarea')) field.readOnly = locked
+  }
+  /**
    * Mount a narrow date sidebar without replacing original editor markup.
    * @param {object} history History controller.
    * @returns {Function} Feedback renderer.
    */
   function mount(history) {
+    const popup = document.createElement('div')
+    popup.id = 'paper-actions'
+    popup.hidden = true
+    document.body.append(popup)
+    document.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (!popup.contains(e.target)) popup.hidden = true
+      },
+      true
+    )
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Escape' && !popup.hidden) {
+          popup.hidden = true
+          e.stopImmediatePropagation()
+        }
+      },
+      true
+    )
+    window.addEventListener('blur', () => {
+      popup.hidden = true
+    })
+    /**
+     * Provide per-sheet commands without adding permanent toolbar clutter.
+     * @param {MouseEvent} e Context click.
+     * @param {object} paper Chosen history record.
+     * @param {object} [line] Optional single expression.
+     * @returns {void} No return value.
+     */
+    function menu(e, paper, line) {
+      e.preventDefault()
+      e.stopPropagation()
+      popup.replaceChildren()
+      const id = paper._id
+      const actions = [
+        [
+          '复制为新稿',
+          () => {
+            const hadSearch = !!history.query
+            if (!history.duplicate(id)) return
+            folded.delete(dayFormat.format(history.store.current().createAt))
+            if (hadSearch)
+              void Promise.resolve(scope.ztools.setSubInputValue?.('')).catch(() =>
+                render('请清空顶部搜索框', true)
+              )
+            render('已复制为新稿')
+            list.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+          }
+        ],
+        [paper.locked ? '解锁稿纸' : '锁定稿纸', () => history.toggleLock(id)]
+      ]
+      if (line?.expression) actions.push(['复制本行图片', () => copyImage([line])])
+      actions.push([
+        '复制整份图片',
+        () => {
+          if (id !== history.store.currentId && !history.navigate(id)) return
+          history.app.setState({}, () => copyImage(history.app.state.calcList))
+        }
+      ])
+      for (const [label, run] of actions) {
+        const action = document.createElement('button')
+        action.textContent = label
+        action.onclick = (event) => {
+          event.stopPropagation()
+          popup.hidden = true
+          run()
+        }
+        popup.append(action)
+      }
+      popup.hidden = false
+      popup.style.left = Math.max(0, Math.min(e.clientX, innerWidth - popup.offsetWidth - 5)) + 'px'
+      popup.style.top =
+        Math.max(0, Math.min(e.clientY, innerHeight - popup.offsetHeight - 5)) + 'px'
+    }
+    document.getElementById('root').addEventListener('contextmenu', (e) => {
+      const line = history.app.state.calcList.find((r) => r.key === e.target.id)
+      if (line?.expression && !e.shiftKey) menu(e, history.store.current(), line)
+    })
+    /**
+     * Compose a crisp PNG from the original calculated values without screen capture.
+     * @param {Array} rows Original editor rows.
+     * @returns {void} No return value.
+     */
+    function copyImage(rows) {
+      try {
+        const canvas = document.createElement('canvas')
+        const ctx = canvas.getContext('2d')
+        const lines = []
+        for (const row of rows) {
+          if (!row.expression && !row.remark) continue
+          for (const [text, size, color, right] of [
+            [row.remark, 23, '#64748b', false],
+            [row.expression, 32, '#263842', false],
+            [row.result != null && row.result !== '' ? '= ' + row.result : '', 38, '#0f172a', true]
+          ]) {
+            if (!text) continue
+            ctx.font = size + 'px sans-serif'
+            let line = ''
+            for (const c of String(text)) {
+              if (c === '\n' || ctx.measureText(line + c).width > 880) {
+                lines.push({ line, size, color, right })
+                line = ''
+                if (lines.length > 300) throw new Error()
+              }
+              if (c !== '\n') line += c
+            }
+            lines.push({ line, size, color, right })
+          }
+          lines.push({ gap: true })
+          if (lines.length > 300) throw new Error()
+        }
+        canvas.width = 960
+        const h = lines.reduce((s, l) => s + (l.gap ? 26 : l.size + 15), 48)
+        if (h > 15000 || !lines.length) throw new Error()
+        canvas.height = h
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, 960, h)
+        let y = 24
+        for (const l of lines) {
+          if (l.gap) {
+            y += 13
+            ctx.fillStyle = '#e2e8f0'
+            ctx.fillRect(40, y, 880, 1)
+            y += 13
+            continue
+          }
+          ctx.fillStyle = l.color
+          ctx.font = l.size + 'px sans-serif'
+          ctx.textAlign = l.right ? 'right' : 'left'
+          y += l.size + 15
+          ctx.fillText(l.line, l.right ? 920 : 40, y - 8)
+        }
+        if (!scope.ztools.copyImage(canvas.toDataURL('image/png'))) throw new Error()
+        history.app.showMessage('图片已复制')
+      } catch {
+        history.app.showMessage('图片复制失败，请尝试单行复制', 'error')
+      }
+    }
     const aside = document.createElement('aside')
     aside.id = 'paper-history'
     aside.setAttribute('aria-label', '稿纸历史')
@@ -629,6 +839,7 @@
      */
     const render = (message = last[0], error = last[1]) => {
       last = [message, error]
+      protect(history)
       aside.hidden = history.sidebarHidden
       // Keep the same new-paper control reachable when its usual parent is hidden.
       const buttonParent = aside.hidden ? document.body : aside
@@ -680,6 +891,8 @@
           row.className = 'history-row'
           row.setAttribute('aria-current', String(paper._id === history.store.currentId))
           const untouched = scope.PaperCore.isUntouched(paper)
+          if (!untouched) row.oncontextmenu = (e) => menu(e, paper)
+          row.classList.toggle('locked', !!paper.locked)
           const date = document.createElement('small')
           date.textContent = untouched
             ? '空白稿纸'
@@ -724,7 +937,8 @@
           remove.innerHTML =
             '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>'
           remove.onclick = () => history.remove(paper._id)
-          row.append(item, rename)
+          row.append(item)
+          if (!paper.locked) row.append(rename)
           if (!untouched) {
             const pin = document.createElement('button')
             pin.className = 'history-pin'
@@ -734,7 +948,8 @@
             pin.innerHTML =
               '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 7 3 3v2H6v-2l3-3-1-7Z"/><path d="M12 15v6"/></svg>'
             pin.onclick = () => history.togglePin(paper._id)
-            row.append(pin, remove)
+            row.append(pin)
+            if (!paper.locked) row.append(remove)
           }
           section.append(row)
         }
@@ -751,6 +966,7 @@
      * @returns {void} No return value.
      */
     function startEditing(paper) {
+      if (paper.locked) return
       const value = paper.label === scope.PaperCore.defaultTitle(paper.createAt) ? '' : paper.label
       editing = { id: paper._id, value, start: 0, end: value.length }
       render()
@@ -828,6 +1044,19 @@
           this.history = controller(this, store, refresh, (message, error) =>
             this.historyFeedback?.(message, error)
           )
+          // Block original toolbar and keyboard shortcuts as well as direct edits.
+          for (const name of [
+            'handleClearClick',
+            'handleRemarkClick',
+            'handleRemarkInputSend',
+            'handleOpenSaveDialog'
+          ]) {
+            const fn = this[name]
+            this[name] = (...args) => {
+              if (!store.current().locked) return fn(...args)
+              this.showMessage('稿纸已锁定')
+            }
+          }
           const change = this.handleExpressionChange
           /**
            * Capture only changes from a row still owned by the displayed paper.
@@ -835,7 +1064,7 @@
            * @returns {void} No return value.
            */
           this.handleExpressionChange = (...values) => {
-            if (!this.state.calcList.includes(values[0])) return
+            if (store.current().locked || !this.state.calcList.includes(values[0])) return
             change(...values)
             this.history.capture()
           }
@@ -854,7 +1083,7 @@
              * @returns {unknown} The original callback result, or undefined for a stale row.
              */
             this[name] = (row, ...values) => {
-              if (!this.state.calcList.includes(row)) return
+              if (store.current().locked || !this.state.calcList.includes(row)) return
               return original(row, ...values)
             }
           }
@@ -897,6 +1126,8 @@
        * @returns {void} No return value.
        */
       componentDidUpdate() {
+        // React can replace a textarea on navigation; reapply read-only state.
+        if (this.history) protect(this.history)
         this.history?.capture()
       }
     }

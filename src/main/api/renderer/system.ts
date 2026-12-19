@@ -1,4 +1,5 @@
 import { app, clipboard, ipcMain, Menu, nativeImage, shell } from 'electron'
+import { nativeMenuOwners } from '../../core/nativeMenuOwners.js'
 import { promises as fs } from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
@@ -199,6 +200,7 @@ export class SystemAPI {
    * @param event 触发菜单的 IPC 事件
    * @param menuItems 菜单项描述列表
    * @returns 菜单创建并展示后结束的 Promise
+   * @throws 原生菜单创建或弹出失败时抛出。
    */
   private async showContextMenu(event: Electron.IpcMainInvokeEvent, menuItems: any): Promise<void> {
     if (!this.mainWindow) return
@@ -234,7 +236,17 @@ export class SystemAPI {
     const template = buildTemplate(menuItems, senderWebContents)
 
     const menu = Menu.buildFromTemplate(template)
-    menu.popup({ window: this.mainWindow })
+    // A menu may extend beyond its owning window. Keep its commands inside the interaction.
+    nativeMenuOwners.add(senderWebContents)
+    try {
+      menu.popup({
+        window: this.mainWindow,
+        callback: () => nativeMenuOwners.delete(senderWebContents)
+      })
+    } catch (error) {
+      nativeMenuOwners.delete(senderWebContents)
+      throw error
+    }
   }
 
   public async selectAvatar(): Promise<any> {

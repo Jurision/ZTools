@@ -5,7 +5,7 @@ import { normalizeSearchSources } from '@shared/searchSources'
 import { normalizeFileSearchSettings } from '@shared/fileSearch'
 import { wheelSettings } from '@shared/wheelSettings'
 import { mouseKey, mousePrefs } from '@shared/mouseControls'
-import { wheelProfiles } from './panelWheel'
+import { appKey, wheelProfiles } from './panelWheel'
 
 interface Store {
   dbGet(key: string): unknown
@@ -46,6 +46,7 @@ const fields = [
   mouseKey,
   'settings-general',
   'portable-discovery-v1',
+  'super-panel-app-layouts-v1',
   'super-panel-wheel-profiles-v1',
   'super-panel-wheel-settings',
   'super-panel-window-size',
@@ -113,6 +114,19 @@ export function selectSettings(raw: Dict): Dict {
         if (k in data && (!Array.isArray(data[k]) || !data[k].every((x) => typeof x === 'string')))
           return invalid()
       out[key] = data
+    } else if (key === 'super-panel-app-layouts-v1') {
+      for (const [name, profile] of Object.entries(value)) {
+        if (
+          !name ||
+          name !== appKey(name) ||
+          !object(profile) ||
+          typeof profile.enabled !== 'boolean' ||
+          !Array.isArray(profile.items)
+        )
+          return invalid()
+        selectSettings({ 'super-panel-pinned': profile.items })
+      }
+      out[key] = value
     } else if (key === 'super-panel-wheel-profiles-v1') {
       const profiles = wheelProfiles(value)
       if (Object.keys(profiles).length !== Object.keys(value).length) return invalid()

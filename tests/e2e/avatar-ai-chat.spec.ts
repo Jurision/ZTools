@@ -169,6 +169,23 @@ test('avatar explicitly opens AI, preserves empty settings and streams a fake pr
     await expect(host.locator('.avatar-ai-error')).toContainText('未能打开')
     await expect(host.locator('.search-input')).toHaveValue('失败时保留这段话')
     expect(await app.evaluate(() => (globalThis as any).__avatarLaunchCount)).toBe(1)
+    await app.evaluate(({ BrowserWindow, ipcMain }) => {
+      ipcMain.removeHandler('launch')
+      ipcMain.handle('launch', (_event, data) => {
+        ;(globalThis as any).selectionPrompt = data.param.payload
+        return { success: true }
+      })
+      BrowserWindow.getAllWindows()
+        .find(
+          (w) =>
+            w.webContents.getURL().includes('index.html') &&
+            !w.webContents.getURL().includes('ai-helper')
+        )!
+        .webContents.send('panel-selection-ai', '总结', '隔离选区')
+    })
+    await expect
+      .poll(() => app!.evaluate(() => (globalThis as any).selectionPrompt))
+      .toContain('隔离选区')
     await app.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('get-all-plugins')
       ipcMain.handle('get-all-plugins', () => [])

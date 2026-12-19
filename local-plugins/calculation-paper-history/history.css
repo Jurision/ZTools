@@ -308,3 +308,34 @@ body.paper-history-hidden {
 [data-sort-id][data-drop='after'] {
   box-shadow: inset 0 -2px Highlight;
 }
+
+.history-row.locked .history-item > span::before {
+  content: '锁定 · ';
+  color: #6585a4;
+  font-size: 11px;
+}
+#paper-actions {
+  position: fixed;
+  z-index: 3000;
+  padding: 5px;
+  border: 1px solid #8884;
+  border-radius: 10px;
+  background: Canvas;
+  color: CanvasText;
+  color-scheme: light dark;
+  box-shadow: 0 6px 24px #0002;
+}
+#paper-actions button {
+  display: block;
+  width: 100%;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 16px;
+  cursor: pointer;
+}
+#paper-actions button:hover {
+  background: #7297d72b;
+}

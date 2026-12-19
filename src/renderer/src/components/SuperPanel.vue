@@ -2,6 +2,9 @@
   <div
     class="super-panel"
     :class="{ 'wheel-open': editingWheel && !isDragging }"
+    @wheel="pageWheel"
+    @pointerdown="beginSwipe"
+    @pointerup="finishSwipe"
     @keydown="handleKeydown"
   >
     <PanelWheelEditor ref="wheelEditor" v-if="editingWheel" @close="editingWheel = false" />
@@ -16,9 +19,33 @@
           title="显示主搜索窗口"
           @click="showMainWindow"
         />
-        <span class="header-text">超级面板</span>
+        <button
+          v-if="layoutApp"
+          class="layout-toggle"
+          :aria-pressed="specialized"
+          :title="
+            specialized
+              ? '切回默认面板，保留专属布局'
+              : '为 ' + layoutApp + ' 启用专属面板，首次复制默认布局'
+          "
+          @click="toggleProfile"
+        >
+          {{ specialized ? layoutApp.replace(/\.exe$/i, '') + ' · 专属' : '超级面板 ▾' }}
+        </button>
+        <span v-else class="header-text">超级面板</span>
         <div class="header-spacer" />
         <div class="header-actions">
+          <button
+            v-if="wheelAvailable"
+            type="button"
+            class="copy-selection"
+            title="在原窗口按 Ctrl+C 取词并尝试还原剪贴板，剪贴板历史可能保留记录"
+            :disabled="takingSelection"
+            @keydown.enter.stop
+            @click="takeSelection"
+          >
+            {{ takingSelection ? '取词中…' : '复制取词' }}
+          </button>
           <button
             v-if="wheelAvailable"
             type="button"
@@ -104,6 +131,7 @@
         class="pinned-grid"
         @dragging="isDragging = $event"
         @drop-item="dropPinnedItem"
+        @move-page="movePage"
         @wheel-open="editingWheel = true"
         @wheel-drop="importWheel"
         @leave-folder="closeFolderPopup"
@@ -159,6 +187,28 @@
           </template>
         </div>
       </SuperPanelDragGrid>
+      <nav class="page-tabs" aria-label="面板分页">
+        <button
+          v-for="n in pageCount"
+          :key="n"
+          :data-panel-page="n - 1"
+          :aria-label="'第 ' + n + ' 页'"
+          :title="'第 ' + n + ' 页 · 可拖入快捷方式'"
+          :aria-current="page === n - 1"
+          @click="goPage(n - 1)"
+        >
+          <i />
+        </button>
+        <button
+          v-if="pageCount < 8"
+          :data-panel-page="pageCount"
+          aria-label="新增面板页"
+          title="添加一页，拖入图标或添加快捷方式即可保留"
+          @click="goPage(pageCount)"
+        >
+          ＋
+        </button>
+      </nav>
       <!-- 空状态 -->
       <div v-if="visiblePinned.length === 0" class="empty-state">
         <span class="empty-text">暂无固定项目</span>
@@ -240,6 +290,20 @@
         </div>
       </div>
 
+      <div
+        v-if="currentClipboardContent?.type === 'text' && currentClipboardContent.text?.trim()"
+        class="selection-ai"
+      >
+        <span>AI</span>
+        <button
+          v-for="action in ['翻译', '润色', '总结', '拟回复']"
+          :key="action"
+          :title="'将选中文字发送至 AI 助手' + action"
+          @click="sendSelection(action)"
+        >
+          {{ action }}
+        </button>
+      </div>
       <!-- 翻译结果 -->
       <div v-if="translationText" class="translation-bar">
         <span class="translation-label">译</span>
@@ -272,7 +336,14 @@
           </div>
         </div>
         <!-- 空状态 -->
-        <div v-if="searchResults.length === 0" class="empty-state">
+        <div
+          v-if="!searchResults.length && currentClipboardContent?.type === 'text'"
+          class="selection-preview"
+        >
+          {{ currentClipboardContent.text?.slice(0, 240)
+          }}{{ (currentClipboardContent.text?.length ?? 0) > 240 ? '…' : '' }}
+        </div>
+        <div v-else-if="searchResults.length === 0" class="empty-state">
           <span class="empty-text">无匹配结果</span>
         </div>
       </div>
@@ -362,7 +433,7 @@
       </div>
     </Transition>
 
-    <SuperPanelShortcutEditor ref="shortcutEditor" />
+    <SuperPanelShortcutEditor :panel-page="page" ref="shortcutEditor" />
     <div v-if="websiteLaunchError" class="website-launch-error" role="alert">
       {{ websiteLaunchError }}
     </div>
@@ -480,7 +551,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import PanelWheelEditor from './PanelWheelEditor.vue'
 import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
-import { normalizePanelFolders, undoPanelGroups } from '../../../shared/superPanelFolders'
+import {
+  assignPanelPage,
+  panelPage,
+  normalizePanelFolders,
+  undoPanelGroups
+} from '../../../shared/superPanelFolders'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
 
@@ -582,7 +658,109 @@ async function importWheel(key: string, slot?: number) {
 const wheelAvailable = window.ztools.getPlatform() === 'win32'
 const pinnedCommands = ref<GridItem[]>([])
 const disabledPaths = ref(new Set<string>())
-const visiblePinned = computed(() => pinnedCommands.value.filter(isVisible))
+const page = ref(0)
+const layoutApp = ref('')
+const specialized = ref(false)
+const pageCount = computed(() =>
+  pinnedCommands.value.reduce((count, item) => Math.max(count, panelPage(item) + 1), page.value + 1)
+)
+const visiblePinned = computed(() =>
+  pinnedCommands.value.filter((item) => panelPage(item) === page.value && isVisible(item))
+)
+/**
+ * Toggle the current app without losing its independent layout.
+ * @returns Completion of the profile request.
+ */
+async function toggleProfile() {
+  if (!(await window.ztools.panelProfile(layoutApp.value, !specialized.value).catch(() => false)))
+    websiteLaunchError.value = '切换失败，请重新打开面板'
+}
+/**
+ * Transfer selected text only on a deliberate AI action.
+ * @param action User-selected instruction.
+ * @returns No value.
+ */
+function sendSelection(action: string) {
+  const text = currentClipboardContent.value?.text
+  if (text) window.ztools.panelSelectionAi(action, text)
+}
+/**
+ * Select a page, keeping empty trailing pages temporary until a pin is added.
+ * @param index Target page.
+ * @returns No value.
+ */
+function goPage(index: number) {
+  if (index < 0 || index > 7 || isDragging.value) return
+  closeFolderPopup()
+  page.value = index
+  selectedIndex.value = 0
+  nextTick(scrollToTop)
+}
+/**
+ * Drop one command, a member or a whole group onto a page indicator.
+ * @param key Source identity.
+ * @param index Destination.
+ * @param originId Optional source group.
+ * @returns No value.
+ */
+function movePage(key: string, index: number, originId?: string) {
+  if (index < 0 || index > 7 || index === page.value) return
+  const root = pinnedCommands.value
+  const folder = root.find((i) => isFolder(i) && i.id === originId)
+  const source = originId ? (folder && isFolder(folder) ? folder.items : []) : root
+  const pos = source.findIndex((i) => getItemKey(i) === key)
+  if (pos < 0) return
+  const [item] = source.splice(pos, 1)
+  root.push(assignPanelPage(item, index))
+  goPage(index)
+  void savePinnedCommands()
+}
+let swipeX: number | undefined
+/**
+ * Start sideways paging in empty grid space, leaving tile drags alone.
+ * @param e Pointer down.
+ * @returns No value.
+ */
+function beginSwipe(e: PointerEvent) {
+  swipeX =
+    mode.value === 'pinned' &&
+    !editingWheel.value &&
+    !showFolderPopup.value &&
+    !showWindowMatch.value &&
+    e.button === 0 &&
+    (e.target as Element).matches('.pinned-grid,.page-tabs,.empty-state,.empty-text')
+      ? e.clientX
+      : undefined
+}
+/**
+ * Ignore small movements and buttons.
+ * @param e Pointer up.
+ * @returns No value.
+ */
+function finishSwipe(e: PointerEvent) {
+  const dx = (swipeX ?? e.clientX) - e.clientX
+  swipeX = undefined
+  if (Math.abs(dx) > 40) goPage(Math.min(pageCount.value - 1, page.value + Math.sign(dx)))
+}
+/**
+ * Preserve ordinary vertical scrolling.
+ * @param e Horizontal wheel or Shift plus vertical wheel.
+ * @returns No value.
+ */
+function pageWheel(e: WheelEvent) {
+  if (
+    mode.value !== 'pinned' ||
+    editingWheel.value ||
+    showFolderPopup.value ||
+    showWindowMatch.value ||
+    pageCount.value === 1
+  )
+    return
+  const delta = e.shiftKey ? e.deltaY : e.deltaX
+  if (Math.abs(delta) < 15) return
+  e.preventDefault()
+  goPage(Math.min(pageCount.value - 1, page.value + Math.sign(delta)))
+}
 
 /**
  * Exclude disabled shortcuts only from rendering and keyboard navigation.
@@ -608,6 +786,25 @@ const selectedIndex = ref(0)
 const iconErrors = ref<Set<string>>(new Set())
 const shortcutEditor = ref<InstanceType<typeof SuperPanelShortcutEditor> | null>(null)
 const websiteLaunchError = ref('')
+const takingSelection = ref(false)
+
+/**
+ * Ask the main process to copy once, only in response to this button.
+ * @returns Resolution after local actions or a retry message become available.
+ */
+async function takeSelection(): Promise<void> {
+  if (takingSelection.value) return
+  takingSelection.value = true
+  websiteLaunchError.value = ''
+  try {
+    // The panel may briefly lose focus while its original owner receives Ctrl+C.
+    websiteLaunchError.value = await window.ztools.copyPanelSelection()
+  } catch {
+    websiteLaunchError.value = '取词失败，请重新选中文字'
+  } finally {
+    takingSelection.value = false
+  }
+}
 let menuShortcut: CommandItem | null = null
 /**
  * Open an editor for the selected command or the current drop destination.
@@ -780,7 +977,8 @@ async function savePinnedCommands(): Promise<void> {
       }
     }
     const plainCommands = JSON.parse(JSON.stringify(pinnedCommands.value))
-    await window.ztools.updateSuperPanelPinnedOrder(plainCommands)
+    const saved = await window.ztools.updateSuperPanelPinnedOrder(plainCommands)
+    if (saved?.success === false) websiteLaunchError.value = '布局保存失败，请重新打开面板'
   } catch (error) {
     console.error('保存固定列表顺序失败:', error)
   }
@@ -816,14 +1014,17 @@ function dropPinnedItem(
   if (action === 'merge' && (inside || isFolder(source) || target === folder)) return
   if (sources === targets && action !== 'merge') {
     // Preserve the disabled members' slots when a user reorders visible shortcuts.
-    const visible = sources.filter(isVisible)
+    const onPage = (entry: GridItem) =>
+      isVisible(entry) && (inside || panelPage(entry) === panelPage(target))
+    const visible = sources.filter(onPage)
+    if (!onPage(source)) return
     visible.splice(visible.indexOf(source), 1)
     visible.splice(visible.indexOf(target) + (action === 'after' ? 1 : 0), 0, source)
     let next = 0
     sources.splice(
       0,
       sources.length,
-      ...sources.map((item) => (isVisible(item) ? visible[next++] : item))
+      ...sources.map((item) => (onPage(item) ? visible[next++] : item))
     )
     if (!inside) selectedIndex.value = visible.indexOf(source)
     void savePinnedCommands()
@@ -843,9 +1044,11 @@ function dropPinnedItem(
         name: '新文件夹',
         items: [target, source]
       }
+      assignPanelPage(selected, panelPage(target))
       targets.splice(at, 1, selected)
     }
   } else {
+    if (!inside) assignPanelPage(source, panelPage(target))
     targets.splice(at + (action === 'after' ? 1 : 0), 0, source)
   }
   if (!inside)
@@ -879,6 +1082,7 @@ function moveOutOfFolder(folderIndex: number, itemIndex: number): void {
   if (!isFolder(folder)) return
 
   const item = folder.items.splice(itemIndex, 1)[0]
+  assignPanelPage(item, panelPage(folder))
   pinnedCommands.value.splice(folderIndex + 1, 0, item)
 
   savePinnedCommands()
@@ -904,6 +1108,7 @@ function ungroupFolder(folderIndex: number): void {
   const folder = pinnedCommands.value[folderIndex]
   if (!isFolder(folder)) return
 
+  for (const child of folder.items) assignPanelPage(child, panelPage(folder))
   pinnedCommands.value.splice(folderIndex, 1, ...folder.items)
   savePinnedCommands()
 }
@@ -1595,6 +1800,14 @@ onMounted(() => {
     )
     // 保存窗口信息
     currentWindowInfo.value = data.windowInfo ?? null
+    const changed =
+      layoutApp.value !== (data.layoutApp ?? '') || specialized.value !== !!data.layoutEnabled
+    if (changed) {
+      clearUndo()
+      page.value = 0
+    }
+    layoutApp.value = data.layoutApp ?? ''
+    specialized.value = !!data.layoutEnabled
     // 收到新数据时关闭窗口匹配面板、重置闪动状态
     showWindowMatch.value = false
     fileLocationJumpRequestId++
@@ -1613,6 +1826,10 @@ onMounted(() => {
       mode.value = 'pinned'
       disabledPaths.value = new Set(data.disabledPluginPaths ?? [])
       pinnedCommands.value = data.commands || []
+      page.value = Math.min(
+        page.value,
+        pinnedCommands.value.reduce((n, it) => Math.max(n, panelPage(it)), 0)
+      )
       ensureFolderIds(pinnedCommands.value)
       const folder =
         data.openFolderId &&
@@ -1816,16 +2033,24 @@ onMounted(() => {
 })
 
 /**
- * Keep panel shortcuts focused while allowing text editing within forms.
+ * Restore keyboard navigation only when focus stays inside the active document.
+ * @param event Focus transfer originating from a panel element.
  * @returns No value.
  */
-function handleFocusOut(): void {
-  // 重命名文件夹时不抢焦点，否则 input 无法输入
-  if (editingWheel.value || isRenamingFolder.value || shortcutEditor.value?.isOpen()) return
-  const panel = document.querySelector('.super-panel') as HTMLElement
-  if (panel) {
-    panel.focus()
-  }
+function handleFocusOut(event: FocusEvent): void {
+  if (event.relatedTarget) return
+  // Wait until Chromium has finished transferring focus to another control or application.
+  queueMicrotask(() => {
+    if (
+      !document.hasFocus() ||
+      document.activeElement !== document.body ||
+      editingWheel.value ||
+      isRenamingFolder.value ||
+      shortcutEditor.value?.isOpen()
+    )
+      return
+    document.querySelector<HTMLElement>('.super-panel')?.focus({ preventScroll: true })
+  })
 }
 
 onMounted(() => {
@@ -1874,6 +2099,83 @@ onUnmounted(() => {
 }
 
 /* Preserve panel scroll and drag capture, but do not leave underlying buttons or drag regions active. */
+.copy-selection,
+.layout-toggle,
+.selection-ai button,
+.page-tabs button {
+  -webkit-app-region: no-drag;
+  color: var(--text-secondary);
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.layout-toggle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 38%;
+  font-weight: 500;
+}
+.layout-toggle[aria-pressed='true'],
+.copy-selection:hover,
+.layout-toggle:hover,
+.selection-ai button:hover,
+.page-tabs button:hover {
+  background: #659ae523;
+  color: var(--text-color);
+}
+.selection-preview {
+  margin: 4px 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #8298b414;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.selection-ai,
+.page-tabs {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  padding: 3px;
+}
+.page-tabs {
+  order: 3;
+  position: relative;
+  z-index: 1;
+  height: 23px;
+  gap: 0;
+  margin-top: auto;
+  flex-wrap: nowrap;
+}
+.page-tabs button {
+  height: 22px;
+  min-width: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.page-tabs i {
+  height: 6px;
+  width: 6px;
+  background: currentColor;
+  opacity: 0.35;
+  border-radius: 8px;
+}
+.page-tabs [aria-current='true'] i {
+  width: 15px;
+  opacity: 0.9;
+}
 .super-panel.wheel-open > :not(.wheel-editor) {
   visibility: hidden;
   pointer-events: none;

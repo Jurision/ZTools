@@ -117,6 +117,37 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
     expect(await app.evaluate(() => (globalThis as any).openedWebsites)).toEqual([
       'https://example.org/path?q=1#top'
     ])
+    await app.evaluate(({ ipcMain }) =>
+      ipcMain.emit('super-panel:test-prepare', null, { x: 80, y: 80, fixtureApp: 'Demo.exe' })
+    )
+    await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    const toggle = page.locator('.layout-toggle')
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    const tile = page.locator('.pinned-grid .grid-item').filter({ hasText: 'My Site' })
+    const src = await tile.boundingBox()
+    const dest = await page.locator('button[aria-label="新增面板页"]').boundingBox()
+    await page.mouse.move(src!.x + 16, src!.y + 16)
+    await page.mouse.down()
+    await page.mouse.move(dest!.x + 9, dest!.y + 9, { steps: 12 })
+    await page.mouse.up()
+    await expect(page.locator('[data-panel-page="1"]')).toHaveAttribute('aria-current', 'true')
+    await expect(tile).toHaveCount(1)
+    await page.locator('[data-panel-page="0"]').click()
+    await expect(tile).toHaveCount(0)
+    await toggle.click()
+    await expect(tile).toHaveCount(1)
+    await toggle.click()
+    await expect(tile).toHaveCount(0)
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    // An isolated panel must show the fallback but never transmit a keystroke.
+    if (process.platform === 'win32') {
+      const capture = page.getByRole('button', { name: '复制取词' })
+      await expect(capture).toBeVisible()
+      await capture.click()
+      await expect(page.locator('.website-launch-error')).toContainText('原窗口')
+    }
     // A selected address is offered in the search view; Esc discards it.
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()
@@ -127,6 +158,8 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
           clipboardContent: { type: 'text', text: 'https://example.edu/test' }
         })
     )
+    await expect(page.locator('.selection-ai button')).toHaveCount(4)
+    await expect(page.locator('.selection-preview')).toHaveText('https://example.edu/test')
     await add.click()
     await expect(dialog.getByLabel('网址')).toHaveValue('https://example.edu/test')
     await dialog.getByLabel('网址').press('Escape')

@@ -10,6 +10,7 @@
 </template>
 
 <script setup lang="ts">
+import { inspectIcon } from '../../composables/iconAnalysis'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useColorScheme } from '../../composables/useColorScheme'
 
@@ -31,7 +32,7 @@ const analysisResult = ref<{
   needsAdaptation: boolean
 } | null>(null)
 
-const isAnalyzing = ref(false)
+let generation = 0
 const isVisible = ref(false)
 const imgRef = ref<HTMLImageElement>()
 let observer: IntersectionObserver | null = null
@@ -40,19 +41,18 @@ const TRANSPARENT_PIXEL =
 
 const displaySrc = computed(() => (isVisible.value ? props.src : TRANSPARENT_PIXEL))
 
-// 分析图片
+/**
+ * Ignore stale analysis after rapid result changes or component disposal.
+ * @returns Completion of the current image request.
+ */
 async function analyzeImage(): Promise<void> {
-  if (isAnalyzing.value || !props.src) return
-
-  isAnalyzing.value = true
+  const id = ++generation
+  if (!props.src || props.forceAdaptive) return
   try {
-    const result = await window.ztools.analyzeImage(props.src)
-    analysisResult.value = result
-  } catch (error) {
-    console.error('[AdaptiveIcon] 图片分析失败:', error)
-    analysisResult.value = null
-  } finally {
-    isAnalyzing.value = false
+    const result = await inspectIcon(props.src)
+    if (id === generation) analysisResult.value = result
+  } catch {
+    if (id === generation) analysisResult.value = null
   }
 }
 
@@ -135,6 +135,7 @@ function cleanupObserver(): void {
 watch(
   () => props.src,
   () => {
+    generation++
     analysisResult.value = null
     if (isVisible.value && props.src) {
       analyzeImage()
@@ -147,6 +148,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  generation++
   cleanupObserver()
 })
 </script>

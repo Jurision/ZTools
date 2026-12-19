@@ -1,4 +1,5 @@
 import { ipcMain, shell } from 'electron'
+import { previewFile } from '../../core/fileSearch/previewFile'
 import fs from 'node:fs/promises'
 import path from 'path'
 import { isHiddenSearchPath } from '@shared/searchHiddenPaths'
@@ -33,6 +34,7 @@ export class FileSearchAPI {
       : readMountedRoots()
   )
   private readonly indexedResults = new Set<string>()
+  private readonly previewCandidates = new Set<string>()
   private readonly sequences = new Map<string, number>()
   private historyCheckedAt = 0
 
@@ -61,7 +63,38 @@ export class FileSearchAPI {
     ipcMain.handle('file-search:query', async (event, request: unknown) => {
       if (event.sender.id !== this.mainWindow?.webContents.id)
         throw new Error('Invalid file search sender')
-      return this.search(request)
+      const result = await this.search(request)
+      if (result.status === 'ok') {
+        for (const entry of result.items)
+          if (!entry.isFolder) this.previewCandidates.add(entry.path.toLowerCase())
+        while (this.previewCandidates.size > 2000)
+          this.previewCandidates.delete(this.previewCandidates.values().next().value!)
+      }
+      return result
+    })
+    ipcMain.handle('file-search:preview', async (event, target: unknown, page: unknown) => {
+      if (
+        event.sender !== this.mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        typeof target !== 'string' ||
+        !this.previewCandidates.has(target.toLowerCase())
+      )
+        return { error: '请重新选择文件' }
+      const settings = normalizeFileSearchSettings(
+        databaseAPI.dbGet('settings-general')?.fileSearch
+      )
+      if (
+        isHiddenSearchPath(target, settings.hiddenPaths) ||
+        isUnavailablePath(target, await this.volumes.unavailable())
+      )
+        return { error: '文件已隐藏或磁盘不可用' }
+      // Only isolated fixtures may be read by test windows.
+      const test = isBackgroundTest() || process.env.ZTOOLS_E2E === '1'
+      return previewFile(
+        target,
+        Number(page) || 0,
+        test ? process.env.ZTOOLS_DATA_ROOT || '' : undefined
+      )
     })
     ipcMain.handle('file-search:open', async (event, target: unknown, reveal?: unknown) => {
       if (event.sender.id !== this.mainWindow?.webContents.id)

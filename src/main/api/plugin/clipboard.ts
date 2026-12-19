@@ -25,7 +25,6 @@ export class PluginClipboardAPI {
 
     // 复制图片到剪贴板
     ipcMain.on('copy-image', (event, image: string | Buffer | Uint8Array) => {
-      console.log('[PluginClipboard] 复制图片', image)
       try {
         let nativeImg
 

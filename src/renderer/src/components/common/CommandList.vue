@@ -65,6 +65,19 @@
     <div v-if="!props.draggable" class="app-grid">
       <div
         v-for="(app, index) in apps"
+        v-memo="[
+          app,
+          index,
+          index === selectedIndex,
+          props.searchQuery,
+          props.showPinnedIndicator,
+          app.icon,
+          hasIconError(app),
+          app.isPinnedInSearch,
+          app.applicationDetail,
+          app.installDisplay,
+          app.matches
+        ]"
         :key="`${app.path}-${app.featureCode || ''}-${app.name}`"
         :ref="(el) => setItemRef(el, index)"
         class="app-item"
@@ -239,18 +252,19 @@ function getTitleText(app: Command): string {
 }
 
 // 记录图标加载失败的应用
-const iconErrors = ref<Set<string>>(new Set())
+const iconErrors = ref(new Map<string, string | undefined>())
 
 function onIconError(_event: Event, app: Command): void {
   // 图标加载失败，标记该应用
   const key = `${app.path}-${app.featureCode || ''}-${app.name}`
-  iconErrors.value.add(key)
+  if (iconErrors.value.size >= 128) iconErrors.value.delete(iconErrors.value.keys().next().value!)
+  iconErrors.value.set(key, app.icon)
 }
 
 // 检查图标是否加载失败
 function hasIconError(app: Command): boolean {
   const key = `${app.path}-${app.featureCode || ''}-${app.name}`
-  return iconErrors.value.has(key)
+  return iconErrors.value.has(key) && iconErrors.value.get(key) === app.icon
 }
 
 // 暴露方法供父组件调用

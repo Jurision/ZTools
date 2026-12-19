@@ -121,6 +121,7 @@ import {
 } from '../../../shared/panelHotkey'
 
 const props = defineProps<{
+  panelPage?: number
   submitWheel?: (draft: object) => Promise<{ success: boolean; error?: string }>
 }>()
 const bindings = ref<Record<string, unknown>>({})
@@ -372,6 +373,7 @@ async function save(): Promise<void> {
     const submit = props.submitWheel ?? window.ztools.pinToSuperPanel
     const result = await submit({
       panelEditor: true,
+      panelPage: props.panelPage,
       kind: kind.value,
       hotkeyMode: kind.value === 'hotkey' ? hotkeyMode.value : undefined,
       path: kind.value === 'hotkey' ? combination.value : target.value,
