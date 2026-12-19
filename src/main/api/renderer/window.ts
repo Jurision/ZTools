@@ -9,11 +9,37 @@ type WindowMaterial = 'mica' | 'acrylic' | 'none'
  * 窗口管理API - 主程序专用
  */
 export class WindowAPI {
-  private mainWindow: Electron.BrowserWindow | null = null
+  private boundWindow: Electron.BrowserWindow | null = null
+  private moveTimeout?: NodeJS.Timeout
+
+  /**
+   * 原生对象可能已销毁，closed 通知和渲染进程消息仍在排队。
+   * @returns 仅返回仍有效的主窗口。
+   */
+  private get mainWindow(): Electron.BrowserWindow | null {
+    const win = this.boundWindow
+    return win && !win.isDestroyed() ? win : null
+  }
+
+  /**
+   * 退出或窗口关闭后停止处理延迟的位置和尺寸消息。
+   * @returns 无返回值。
+   */
+  public cleanup(): void {
+    clearTimeout(this.moveTimeout)
+    this.moveTimeout = undefined
+    this.lockedSize = null
+    this.boundWindow = null
+  }
+
   private lockedSize: { width: number; height: number } | null = null
 
   public init(mainWindow: Electron.BrowserWindow): void {
-    this.mainWindow = mainWindow
+    this.cleanup()
+    this.boundWindow = mainWindow
+    mainWindow.once('closed', () => {
+      if (this.boundWindow === mainWindow) this.cleanup()
+    })
     this.setupIPC()
     this.setupWindowEvents()
   }
@@ -69,12 +95,13 @@ export class WindowAPI {
   }
 
   private setupWindowEvents(): void {
-    let moveTimeout: NodeJS.Timeout | null = null
-    this.mainWindow?.on('move', () => {
-      if (moveTimeout) clearTimeout(moveTimeout)
-      moveTimeout = setTimeout(() => {
-        if (this.mainWindow) {
-          const [x, y] = this.mainWindow.getPosition()
+    const win = this.mainWindow
+    win?.on('move', () => {
+      if (win !== this.mainWindow) return
+      clearTimeout(this.moveTimeout)
+      this.moveTimeout = setTimeout(() => {
+        if (win === this.mainWindow) {
+          const [x, y] = win.getPosition()
           const displayId = windowManager.getCurrentDisplayId()
           if (displayId !== null) {
             windowManager.saveWindowPosition(displayId, x, y)
@@ -94,7 +121,8 @@ export class WindowAPI {
    * @returns 无返回值。
    */
   public resizeWindow(height: number): void {
-    if (this.mainWindow) {
+    const win = this.mainWindow
+    if (win) {
       // 使用固定宽度常量，避免多显示器 DPI 缩放导致 getSize() 返回被缩放的值
       const width = WINDOW_WIDTH
       // 限制高度范围：最小为当前顶部栏高度，最大不超过当前屏幕可用高度。
@@ -103,7 +131,8 @@ export class WindowAPI {
       const minHeight = windowManager.getMainWindowHeaderHeight()
       const newHeight = Math.max(minHeight, Math.min(height, maxHeight))
 
-      this.mainWindow.setBounds({
+      if (win !== this.mainWindow) return
+      win.setBounds({
         width,
         height: newHeight
       })

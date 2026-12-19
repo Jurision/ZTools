@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises'
+import { loadSnapshot, saveSnapshot, type SnapshotOptions } from './nameSnapshot'
 import {
   buildEverythingQueries,
   fileCategory,
@@ -49,13 +51,67 @@ function joinPath(dir: string, name: string): string {
 export class FileSearchEngine {
   private nameIndex = new Map<string, EverythingRawItem & { prepared: PreparedFileName }>()
   private lastDeltaAt = 0
-  private refreshTimer: ReturnType<typeof setInterval> | null = null
+  private snapshotChecked = false
+  private retryAfter = 0
+  private readonly recent = new Map<
+    string,
+    { at: number; result: Awaited<ReturnType<typeof queryEverything>> }
+  >()
+  private recentEndpoint?: EverythingEndpoint
+  private recentView = ''
   private removedPaths = new Set<string>()
   private nameIndexBuiltAt = 0
   private nameIndexBuilding: Promise<void> | null = null
   private readonly channels = new Map<string, AbortController>()
   /** Time of the last successful answer; a recent one skips the connection probe. */
   private lastAnswerAt = 0
+
+  /**
+   * Keep cache ownership inside the worker; fixtures default to memory only.
+   * @param cache Optional OS-protected snapshot location.
+   * @returns Lazy search engine with no timers.
+   */
+  constructor(private readonly cache?: SnapshotOptions) {}
+
+  /**
+   * Reuse successful, identical requests across the two UI phases for less than a second.
+   * @param endpoint Local query endpoint.
+   * @param query Fully rendered expression including limits and ordering.
+   * @param view Active search surface, matching mode, filters and ordering.
+   * @param signal Channel cancellation signal.
+   * @returns Raw candidates, before per-request filtering or ranking.
+   * @throws When Everything cannot answer or the request is cancelled.
+   */
+  private async candidates(
+    endpoint: EverythingEndpoint,
+    query: Parameters<typeof queryEverything>[1],
+    view: string,
+    signal: AbortSignal
+  ): Promise<Awaited<ReturnType<typeof queryEverything>>> {
+    // A change of view is an explicit request to refresh, even if its raw expression is identical.
+    if (this.recentEndpoint !== endpoint || this.recentView !== view) {
+      this.recentView = view
+      this.recent.clear()
+      this.recentEndpoint = endpoint
+    }
+    const key = JSON.stringify([query.search, query.count, query.recentFirst])
+    const now = Date.now()
+    for (const [id, entry] of this.recent) if (now - entry.at >= 750) this.recent.delete(id)
+    const hit = this.recent.get(key)
+    if (hit) return hit.result
+    const result = await queryEverything(endpoint, query, signal)
+    // Cache only small candidates. Large index snapshots have a separate lifecycle.
+    if (
+      !signal.aborted &&
+      endpoint === this.recentEndpoint &&
+      view === this.recentView &&
+      result.items.length <= 512
+    ) {
+      if (this.recent.size >= 12) this.recent.delete(this.recent.keys().next().value!)
+      this.recent.set(key, { at: Date.now(), result })
+    }
+    return result
+  }
 
   /**
    * Search files and folders by name.
@@ -88,13 +144,21 @@ export class FileSearchEngine {
         parsed,
         request.phase === 'literal' ? { ...request, deep: false } : request
       )
+      const view = JSON.stringify([
+        channel,
+        request.mode,
+        request.types,
+        request.sort,
+        request.direction
+      ])
       // The literal query is mandatory; the helper tiers may fail without failing the search.
       const [results] = await Promise.all([
         Promise.all(
           queries.map((query) =>
-            queryEverything(
+            this.candidates(
               endpoint,
               { ...query, count: query.count + hiddenPaths.size },
+              view,
               controller.signal
             ).catch((error) => {
               if (query.id === 'contains' || query.id === 'regex') throw error
@@ -102,7 +166,7 @@ export class FileSearchEngine {
             })
           )
         ),
-        fuzzy ? this.ensureNameIndex(endpoint).catch(() => {}) : Promise.resolve()
+        fuzzy ? this.refreshIndex(endpoint).catch(() => {}) : Promise.resolve()
       ])
       if (controller.signal.aborted) return { status: 'cancelled', items: [], total: 0 }
       this.lastAnswerAt = Date.now()
@@ -198,7 +262,7 @@ export class FileSearchEngine {
   public async warmUp(): Promise<void> {
     try {
       const endpoint = await this.connect()
-      if (endpoint) await this.ensureNameIndex(endpoint)
+      if (endpoint) await this.refreshIndex(endpoint)
     } catch {
       // Warm-up is best effort; the first real search reports problems to the user.
     }
@@ -305,25 +369,27 @@ export class FileSearchEngine {
     const key = filePath.toLowerCase()
     this.nameIndex.delete(key)
     this.removedPaths.add(key)
+    this.recent.clear()
+    if (this.cache) void fs.unlink(this.cache.file).catch(() => {})
   }
 
   /**
-   * Release scheduled refresh and cancel outstanding queries when the worker shuts down.
+   * Release transient results and cancel outstanding queries when the worker shuts down.
    * @returns No return value.
    */
   public dispose(): void {
-    if (this.refreshTimer) clearInterval(this.refreshTimer)
-    this.refreshTimer = null
+    this.recent.clear()
     for (const controller of this.channels.values()) controller.abort()
     this.channels.clear()
   }
 
   /**
-   * Refresh in-worker metadata by modification/creation time, with a periodic complete replacement.
+   * Refresh in-worker metadata by modification/creation time, replacing stale lists only on demand.
    * @param endpoint Authenticated loopback endpoint.
    * @param forceFull Whether to bypass the normal full-refresh interval.
    * @param now Timestamp used for overlap and testable refresh scheduling.
    * @returns Resolves after refresh; failed snapshots never erase the old index.
+   * @throws If a requested snapshot fails or is truncated.
    */
   public async refreshIndex(
     endpoint: EverythingEndpoint,
@@ -331,9 +397,58 @@ export class FileSearchEngine {
     now = Date.now()
   ): Promise<void> {
     if (this.nameIndexBuilding) return this.nameIndexBuilding
+    if (!forceFull && now < this.retryAfter) return
+    this.nameIndexBuilding = this.updateIndex(endpoint, forceFull, now)
+      .catch((error) => {
+        // A broken endpoint must not trigger a full retry on every keystroke.
+        this.retryAfter = now + 10_000
+        throw error
+      })
+      .finally(() => {
+        this.nameIndexBuilding = null
+      })
+    return this.nameIndexBuilding
+  }
+
+  /**
+   * Refresh only on demand. Restore a fresh snapshot once and catch up before scoring.
+   * @param endpoint Local Everything server.
+   * @param forceFull Ignore both disk and memory snapshots.
+   * @param now Request timestamp in milliseconds.
+   * @returns Completion of any required work.
+   * @throws When a response fails or is incomplete; the last good index remains usable.
+   */
+  private async updateIndex(
+    endpoint: EverythingEndpoint,
+    forceFull: boolean,
+    now: number
+  ): Promise<void> {
+    if (!this.snapshotChecked) {
+      this.snapshotChecked = true
+      const saved = !forceFull && this.cache ? await loadSnapshot(this.cache) : undefined
+      if (
+        saved &&
+        saved.port === endpoint.port &&
+        Number.isFinite(saved.built) &&
+        saved.built <= now &&
+        now - saved.built < NAME_INDEX_MAX_AGE_MS &&
+        Array.isArray(saved.items) &&
+        saved.items.length <= NAME_INDEX_LIMIT
+      ) {
+        await this.mergeNames(saved.items, true, saved.built)
+      }
+    }
     const full =
-      forceFull || !this.nameIndexBuiltAt || now - this.nameIndexBuiltAt >= NAME_INDEX_MAX_AGE_MS
-    if (!full && now - this.lastDeltaAt < 60_000) return
+      forceFull ||
+      !this.nameIndexBuiltAt ||
+      now < this.lastDeltaAt ||
+      now - this.nameIndexBuiltAt >= NAME_INDEX_MAX_AGE_MS
+    if (
+      !full &&
+      now >= this.lastDeltaAt &&
+      now - this.lastDeltaAt < (this.nameIndex.size ? 60_000 : EMPTY_INDEX_RETRY_MS)
+    )
+      return
     const timestamp = new Date((this.lastDeltaAt || now) - 120_000)
     // Everything dates without a timezone use local time. Preserve a two-minute overlap.
     const localDate = new Date(timestamp.getTime() - timestamp.getTimezoneOffset() * 60_000)
@@ -343,65 +458,60 @@ export class FileSearchEngine {
     const delta = endpoint.dateCreatedIndexed
       ? `<dm:${localDate}..|dc:${localDate}..>`
       : `dm:${localDate}..`
-    const search = full ? 'regex:[㐀-鿿]' : `regex:[㐀-鿿] ${delta}`
-    this.nameIndexBuilding = (async () => {
-      const result = await queryEverything(
-        endpoint,
-        { search, count: NAME_INDEX_LIMIT, recentFirst: false },
-        undefined,
-        30_000
-      )
-      if (result.total > result.items.length) throw new Error('Chinese index response truncated')
-      const next = full
-        ? new Map<string, EverythingRawItem & { prepared: PreparedFileName }>()
-        : this.nameIndex
-      let preparedCount = 0
-      for (const item of result.items) {
-        if (!hasChinese(item.name)) continue
-        const key = joinPath(item.dir, item.name).toLowerCase()
-        if (!full && this.removedPaths.has(key)) continue
-        next.set(key, {
-          ...item,
-          prepared: prepareFileName({
-            name: item.name,
-            path: joinPath(item.dir, item.name),
-            isFolder: item.isFolder
-          })
-        })
-        if (++preparedCount % 512 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
-      }
-      this.nameIndex = next
-      if (full) {
-        this.nameIndexBuiltAt = now
-        this.removedPaths.clear()
-      }
-      this.lastDeltaAt = now
-    })().finally(() => {
-      this.nameIndexBuilding = null
-    })
-    return this.nameIndexBuilding
+    // Typical changesets are tiny. Restrict by indexed date, then filter names in this worker.
+    const chinese = 'regex:[㐀-鿿]'
+    /**
+     * Limit responses without changing Everything or touching physical file metadata.
+     * @param search Index-only expression.
+     * @param count Maximum returned rows.
+     * @returns Candidate rows and untruncated total.
+     * @throws If the local endpoint cannot answer.
+     */
+    const fetch = (search: string, count: number) =>
+      queryEverything(endpoint, { search, count, recentFirst: false }, undefined, 30_000)
+    let result = full ? await fetch(chinese, NAME_INDEX_LIMIT) : await fetch(delta, 8192)
+    if (!full && result.total > result.items.length) {
+      // Bound traffic after a large tree change without dropping a partial interval.
+      result = await fetch(delta + ' ' + chinese, NAME_INDEX_LIMIT)
+    }
+    if (result.total > result.items.length) throw new Error('Chinese index response truncated')
+    await this.mergeNames(result.items, full, now)
+    if (full && this.cache && result.items.length && !this.removedPaths.size) {
+      await saveSnapshot(this.cache, { port: endpoint.port, built: now, items: result.items })
+    }
   }
 
   /**
-   * Ensure a usable worker-owned index and start the sixty-second refresh schedule.
-   * @param endpoint Authenticated loopback endpoint.
-   * @returns Resolves when the first full snapshot or required refresh has completed.
+   * Prepare pinyin in bounded batches and publish complete snapshots atomically.
+   * @param items Indexed file metadata.
+   * @param full Replace instead of extending the last list.
+   * @param now Successful snapshot timestamp.
+   * @returns Resolves once the worker can score the refreshed names.
    */
-  private async ensureNameIndex(endpoint: EverythingEndpoint): Promise<void> {
-    if (!this.refreshTimer) {
-      this.refreshTimer = setInterval(() => {
-        void loadEverythingEndpoint()
-          .then((current) => (current ? this.refreshIndex(current) : undefined))
-          .catch(() => {})
-      }, 60_000)
-      this.refreshTimer.unref()
+  private async mergeNames(items: EverythingRawItem[], full: boolean, now: number): Promise<void> {
+    const next = full
+      ? new Map<string, EverythingRawItem & { prepared: PreparedFileName }>()
+      : this.nameIndex
+    let preparedCount = 0
+    for (const item of items) {
+      if (!hasChinese(item.name)) continue
+      const key = joinPath(item.dir, item.name).toLowerCase()
+      if (!full && this.removedPaths.has(key)) continue
+      next.set(key, {
+        ...item,
+        prepared: prepareFileName({
+          name: item.name,
+          path: joinPath(item.dir, item.name),
+          isFolder: item.isFolder
+        })
+      })
+      if (++preparedCount % 512 === 0) await new Promise<void>((resolve) => setImmediate(resolve))
     }
-    if (!this.nameIndexBuiltAt) await this.refreshIndex(endpoint)
-    else if (
-      Date.now() - this.lastDeltaAt >=
-      (this.nameIndex.size ? 60_000 : EMPTY_INDEX_RETRY_MS)
-    ) {
-      void this.refreshIndex(endpoint).catch(() => {})
+    this.nameIndex = next
+    if (full) {
+      this.nameIndexBuiltAt = now
+      this.removedPaths.clear()
     }
+    this.lastDeltaAt = now
   }
 }

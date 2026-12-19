@@ -1,9 +1,43 @@
-import { app } from 'electron'
+import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
+import { app, safeStorage } from 'electron'
 import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { resolveEverythingIniPath } from './everythingClient'
 import type { FileSearchResponse, FileSearchRequest } from '@shared/fileSearch'
 import { normalizeHiddenPaths } from '@shared/searchHiddenPaths'
+
+/**
+ * Supply a user-protected cache key only to the production worker, never the renderer.
+ * @returns Cache location and key, or undefined for memory-only operation.
+ */
+function cacheOptions(): { file: string; key: Buffer } | undefined {
+  if (
+    process.platform !== 'win32' ||
+    process.env.VITEST ||
+    process.env.ZTOOLS_EVERYTHING_INI ||
+    process.env.ZTOOLS_E2E === '1' ||
+    process.env.ZTOOLS_BACKGROUND_TEST === '1'
+  )
+    return
+  try {
+    // Never persist a plaintext key or file list when OS protection is unavailable.
+    if (!safeStorage.isEncryptionAvailable()) return
+    const dir = path.join(app.getPath('userData'), 'Cache', 'file-search')
+    const keyFile = path.join(dir, 'key.bin')
+    const file = path.join(dir, 'names.v1')
+    fs.mkdirSync(dir, { recursive: true })
+    if (fs.existsSync(keyFile)) {
+      const key = Buffer.from(safeStorage.decryptString(fs.readFileSync(keyFile)), 'base64')
+      return key.length === 32 ? { file, key } : undefined
+    }
+    const key = randomBytes(32)
+    fs.writeFileSync(keyFile, safeStorage.encryptString(key.toString('base64')), { flag: 'wx' })
+    return { file, key }
+  } catch {
+    return undefined
+  }
+}
 
 export interface FileSearchServiceOptions {
   workerPath?: string
@@ -138,7 +172,8 @@ export class FileSearchService {
   private getWorker(): Worker {
     if (this.worker) return this.worker
     const worker = new Worker(
-      this.options.workerPath || path.join(app.getAppPath(), 'out', 'main', 'fileSearchWorker.js')
+      this.options.workerPath || path.join(app.getAppPath(), 'out', 'main', 'fileSearchWorker.js'),
+      { workerData: this.options.workerPath ? undefined : cacheOptions() }
     )
     this.worker = worker
     worker.on('message', (message: { id: number; result: unknown }) =>

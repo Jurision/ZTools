@@ -37,7 +37,7 @@ export class FileSearchAPI {
   private historyCheckedAt = 0
 
   /**
-   * Register the IPC handlers and warm the index up shortly after start.
+   * Register IPC and device changes without issuing any startup searches.
    * @param mainWindow Main search window; only it may search or open files.
    * @returns No return value.
    */
@@ -50,15 +50,6 @@ export class FileSearchAPI {
         this.volumes.invalidate()
         mainWindow.webContents.send('file-search-refresh')
       })
-    }
-    // Starting Everything early also keeps other tools from launching their own elevated copy.
-    if (!isBackgroundTest() && process.env.ZTOOLS_E2E !== '1') {
-      setTimeout(() => {
-        const settings = normalizeFileSearchSettings(
-          databaseAPI.dbGet('settings-general')?.fileSearch
-        )
-        if (settings.enabled) void fileSearchService.warmUp()
-      }, 5000)
     }
   }
 

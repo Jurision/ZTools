@@ -1,0 +1,421 @@
+import path from 'node:path'
+import type { Command } from './types'
+const win = path.win32
+export interface Entry {
+  root: string
+  group: string
+  path: string
+  target: string
+  gui: boolean
+  machine: number
+  product?: string
+  description?: string
+  company?: string
+  version?: string
+  born: string
+}
+
+/**
+ * Prove earlier presence only if both a real Start Menu link and its program existed.
+ * Cached launcher copies, network shortcuts and timestamps alone are not installation dates.
+ * @param apps Live local launch entries.
+ * @param rows Files already inventoried on available disks.
+ * @param birth Read only the metadata of an original Start Menu shortcut.
+ * @returns Upper bounds for prior presence, keyed by launch path.
+ */
+export async function previousPresence(
+  apps: Command[],
+  rows: Entry[],
+  birth: (file: string) => Promise<number>
+): Promise<Map<string, number>> {
+  const dates = new Map(rows.map((e) => [key(e.path), Date.parse(e.born)]))
+  const bounds = new Map<string, number>()
+  for (const a of apps) {
+    if (a.installOwner || !a.targetPath || !/\.exe$/i.test(a.targetPath)) continue
+    const program = dates.get(key(a.targetPath))
+    if (!program || program < 0) continue
+    const link = [a.path, ...(a.sourcePaths || [])].find(
+      (s) =>
+        key(s).startsWith((process.env.SystemDrive || 'C:').toLowerCase() + '\\') &&
+        /\\Microsoft\\Windows\\Start Menu\\Programs\\.+\.lnk$/i.test(s)
+    )
+    if (!link) continue
+    try {
+      const shortcut = await birth(link)
+      if (shortcut > 0) bounds.set(a.path, Math.max(program, shortcut))
+    } catch {
+      // A missing shortcut is not evidence about the target's installation time.
+    }
+  }
+  return bounds
+}
+export interface Options {
+  enabled: boolean
+  roots: string[]
+  launchers: boolean
+  hideTools: boolean
+  accepted: string[]
+  ignored: string[]
+}
+export interface Detected extends Command {
+  portableRoot: string
+  portableGroup: string
+  portableStamp?: string
+}
+export interface Choice {
+  name: string
+  path: string
+  reason: string
+}
+export interface StoreEntry {
+  name: string
+  path: string
+  icon: string
+  version: string
+}
+export interface Inventory {
+  rows: Entry[]
+  store: StoreEntry[]
+  roots: string[]
+  issues: string[]
+  checked: number
+}
+/**
+ * Compare local paths independent of Windows case and trailing separators.
+ * @param v Absolute path or application URI.
+ * @returns Comparable route.
+ */
+export const key = (v: string) => win.normalize(v).replace(/\\$/, '').toLowerCase()
+/**
+ * Normalize product and architecture labels for comparison within a directory.
+ * @param s Product or file name.
+ * @returns Folded label.
+ */
+const clean = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/(?:windows|portable|launcher|amd64|x64|x86|arm64|win64|win32|64-bit|32-bit)/gi, '')
+    .replace(/[^\p{L}\p{N}]/gu, '')
+const aux =
+  /(?:^|[ ._-])(?:setup|install|uninstall|update|upgrade|tools?kit|checker|repair|report|uninst|driver|patch|cli|agent|service|crash|sdk|python|console|daemon|server|maintenance|config|shell|test|proxy|tray|debug|support|platform|diagnostics?|examples?|sample|remote|worker|hotkeys|shader|host|settings)(?:[ ._-]|$)|(?:injector|setup|hotkeys|daemon|service|voiceSpace|launcherhelper|debugger|assistant|tray|monitor|renderer|plugin|handler|worker|updater|uninstaller|uninstall|_test|broker|hook|driver|watcher|installer|server|servicehost|toolhost|agent|bootstrapper|patcher|config|crashpad|managerhelper|checker|compiler|host|diagnostics|collector|util|engine)$/i
+
+/**
+ * Validate fixed local subdirectories, never UNC shares, relative paths or volume roots.
+ * @param data Device settings or an untrusted settings draft.
+ * @param defaults First-run application directories.
+ * @returns Bounded local configuration.
+ */
+export function settings(data: Partial<Options> | null, defaults: string[]): Options {
+  const values = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.length < 1024) : []
+  const roots = new Map<string, string>()
+  for (const raw of values(data?.roots ?? defaults)) {
+    const r = win.normalize(raw.trim()).replace(/\\$/, '')
+    if (
+      /^[a-z]:\\[^\\]/i.test(r) &&
+      !/[?*"<>|:\x00-\x1f]/.test(r.slice(2)) &&
+      !/^[a-z]:\\(?:windows|users|programdata)$/i.test(r)
+    )
+      roots.set(key(r), r)
+  }
+  return {
+    enabled: data?.enabled !== false,
+    roots: [...roots.values()].slice(0, 16),
+    launchers: data?.launchers !== false,
+    hideTools: data?.hideTools !== false,
+    accepted: values(data?.accepted).slice(0, 1000),
+    ignored: values(data?.ignored).slice(0, 1000)
+  }
+}
+
+/**
+ * Merge a partial watcher response. A missing or unreadable drive is not an uninstall.
+ * @param old Prior verified files.
+ * @param incoming Successfully enumerated entries.
+ * @param done Roots actually read.
+ * @param groups Changed children by root, absent for an entire root.
+ * @returns Entries from the new snapshot and unaffected previous children.
+ */
+export function reconcile(
+  old: Entry[],
+  incoming: Entry[],
+  done: string[],
+  groups: Map<string, Set<string>>
+): Entry[] {
+  const good = new Set(done.map(key))
+  return old
+    .filter(
+      (e) =>
+        !good.has(key(e.root)) ||
+        (groups.has(key(e.root)) &&
+          !groups.get(key(e.root))!.has((e.group || win.basename(e.path)).toLowerCase()))
+    )
+    .concat(incoming.filter((e) => good.has(key(e.root))))
+}
+
+/**
+ * Pick independent launch targets. Never replace a registered route or execute an unknown script.
+ * @param existing Native, package and explicit local entries.
+ * @param inventory Files and packages observed on the device.
+ * @param options User choices.
+ * @param prior Last known catalog, used only for unambiguous moves.
+ * @param icon Convert a file path to a renderer icon.
+ * @param baseline Roots needing historical backfill.
+ * @returns Searchable additions and reviewable candidates.
+ */
+export function selectApps(
+  existing: Command[],
+  inventory: Inventory,
+  options: Options,
+  prior: Command[],
+  icon: (v: string) => string,
+  baseline: string[]
+) {
+  const binaries = new Set<string>(),
+    paths = new Set<string>(),
+    names = new Set<string>(),
+    directories = new Set<string>()
+  for (const a of existing) {
+    for (const f of [
+      a.path,
+      a.targetPath,
+      ...(a.sourcePaths || []),
+      ...(a.launchVariants || []).map((x) => x.path)
+    ])
+      if (f) paths.add(key(f))
+    for (const n of [a.name, ...(a.aliases || [])]) if (n) names.add(clean(n))
+    if (a.targetPath) {
+      directories.add(key(win.dirname(a.targetPath)))
+      binaries.add(clean(win.parse(a.targetPath).name))
+    }
+  }
+  const added: Detected[] = [],
+    pending: Choice[] = []
+  const accept = new Set(options.accepted.map(key)),
+    ignore = new Set(options.ignored.map(key))
+  if (!options.enabled) return { added, pending }
+  const candidates = new Map<
+    string,
+    { entry: Entry; name: string; score: number; reason: string; weak: boolean }[]
+  >()
+  const roots = new Set(options.roots.map(key))
+  // Index only directory components below a configured root, not the whole executable tree per candidate.
+  const coveredGroups = new Set<string>()
+  const installedFolders = new Set<string>()
+  for (const dir of directories) {
+    installedFolders.add(clean(win.basename(dir)))
+    for (const root of roots)
+      if (dir.startsWith(root + '\\'))
+        coveredGroups.add(dir.slice(0, root.length + 1) + dir.slice(root.length + 1).split('\\')[0])
+  }
+  const companion = new Set(
+    inventory.rows
+      .filter((r) => /launcher\.exe$/i.test(r.path))
+      .map((r) => key(win.dirname(r.path)) + '|' + clean(win.parse(r.path).name))
+  )
+  for (const e of inventory.rows) {
+    const file = key(e.path),
+      ext = win.extname(file),
+      stem = win.parse(e.path).name,
+      id = clean(stem)
+    if (
+      !roots.has(key(e.root)) ||
+      inventory.issues.some((r) => key(r) === key(e.root)) ||
+      paths.has(file) ||
+      ignore.has(file) ||
+      (e.target && paths.has(key(e.target)))
+    )
+      continue
+    const explicit = accept.has(file)
+    const script = ext === '.bat' || ext === '.cmd',
+      link = ext === '.lnk'
+    if (
+      !explicit &&
+      script &&
+      !/^(?:start|launch|run)|run$|启动|运行/i.test(stem) &&
+      options.hideTools
+    )
+      continue
+    if (!explicit && !options.launchers && (script || link || /launcher/i.test(stem))) continue
+    if (e.machine === 43620 && process.arch !== 'arm64') continue
+    const folder = clean(e.group || win.basename(e.root)),
+      parent = clean(win.basename(win.dirname(e.path)))
+    const product = (e.product || '').trim(),
+      label = clean(product)
+    const related =
+      id.length >= 3 &&
+      [folder, parent, label].some(
+        (n) =>
+          n === id ||
+          (n.startsWith(id) && n.length - id.length <= 15) ||
+          (id.startsWith(n) && n.length >= 4)
+      )
+    const match =
+      id.length >= 3 &&
+      (folder === id ||
+        parent === id ||
+        (folder.startsWith(id) && /^\d/.test(folder.slice(id.length))))
+    const system = /\\Program Files(?: \(x86\))?$|\\Local\\Programs$/i.test(e.root)
+    const weak =
+      aux.test(stem) ||
+      /srv$|single$|_setup/i.test(stem) ||
+      (/^(?:microsoft|windows|adobe|dell|google|intel|apple|nvidia|common files|android|java|steam|git|wps office|jetbrains|sdk|.*mcp|.*readtest|.*pipewatch|.*workbench|.*installer.*|.*-src|.*-server|.*recovery|.*proxy|.*framework)/i.test(
+        e.group
+      ) &&
+        !match)
+    const covered = !!e.group && coveredGroups.has(key(win.join(e.root, e.group)))
+    if (!explicit && covered && options.hideTools) continue
+    if (
+      !explicit &&
+      /plugin-container|hpatchz|deleteself|crashpad|WerFault|vc_update|^unins\d/i.test(stem)
+    )
+      continue
+    const duplicate =
+      (system && installedFolders.has(id) && !!id) ||
+      binaries.has(id) ||
+      directories.has(key(win.dirname(e.path))) ||
+      names.has(id) ||
+      (!!label && names.has(label))
+    if (!explicit && !link && options.hideTools && (duplicate || weak) && !match && !script)
+      continue
+    const arch = e.machine === 34404 ? 3 : e.machine === 332 ? 0 : 1
+    const name = link
+      ? stem.replace(/^(start|launch|启动)\s+/i, '')
+      : product &&
+          product.length < 58 &&
+          !/^(?:electron|application|microsoft® windows|java|setup|windows|python|default|mozilla firefox|node\.js|qt)/i.test(
+            product
+          )
+        ? product.replace(/ (?:32|64)-bit for .+$/i, '')
+        : stem.replace(/[-_.](?:x64|x86|arm64|launcher)$/i, '')
+    const score =
+      (link ? 95 : 0) +
+      (explicit ? 1000 : 0) +
+      (match ? 50 : 0) +
+      (related ? 18 : 0) +
+      (e.gui ? 12 : 0) +
+      (product ? 6 : 0) +
+      arch -
+      (/launcher/i.test(stem) ? 18 : 0)
+    const reason = explicit
+      ? ''
+      : script
+        ? '脚本入口'
+        : link
+          ? '快捷方式，确认后保留原参数'
+          : duplicate || names.has(clean(name))
+            ? '可能是其他安装副本'
+            : weak
+              ? '可能是附属工具'
+              : !e.gui &&
+                  !(match && label === id && companion.has(key(win.dirname(e.path)) + '|' + id))
+                ? '命令行或特殊入口'
+                : system && !match
+                  ? '系统目录中的工具'
+                  : !match &&
+                      (!label ||
+                        !product ||
+                        !e.gui ||
+                        !folder ||
+                        /srv$|single$|[._-]setup/i.test(stem))
+                    ? '需确认主程序'
+                    : !related && !product
+                      ? '缺少产品信息'
+                      : !match && !related && !label.startsWith(folder)
+                        ? '目录与程序名称不一致'
+                        : ''
+    const bucket = key(win.join(e.root, e.group || stem))
+    const group = candidates.get(bucket) || []
+    group.push({ entry: e, name, score, reason, weak })
+    candidates.set(bucket, group)
+  }
+  for (const group of candidates.values()) {
+    const ordered = group.sort(
+      (a, b) => b.score - a.score || a.entry.path.localeCompare(b.entry.path)
+    )
+    const seen = new Set<string>()
+    for (const { entry: e, name, reason, score } of ordered) {
+      const file = key(e.path),
+        id = clean(name),
+        explicit = accept.has(file)
+      if (
+        paths.has(file) ||
+        (e.target && paths.has(key(e.target))) ||
+        (!explicit && (seen.has(id) || !id))
+      )
+        continue
+      seen.add(id)
+      if (!explicit && (reason || score < ordered[0].score || names.has(id))) {
+        if (
+          !options.hideTools ||
+          score === ordered[0].score ||
+          /\.lnk$/i.test(e.path) ||
+          (/\.(cmd|bat)$/i.test(e.path) &&
+            /^(?:start|launch|run)|run$/i.test(win.parse(e.path).name))
+        )
+          pending.push({ name, path: e.path, reason: reason || '同目录其他入口' })
+        continue
+      }
+      const target = e.target || e.path
+      const previous = prior.filter(
+        (a): a is Detected => 'portableRoot' in a && key(a.path) === file
+      )[0]
+      added.push({
+        name,
+        path: e.path,
+        targetPath: target,
+        icon: icon(target),
+        targetProductName: e.product || undefined,
+        targetPublisher: e.company || undefined,
+        targetVersion: e.version || undefined,
+        aliases: [...new Set([win.parse(e.path).name, e.description || '', e.group])].filter(
+          (n) => n && n !== name && n.length <= 48
+        ),
+        portableRoot: e.root,
+        portableGroup: e.group,
+        portableStamp: e.born,
+        ...(baseline.includes(key(e.root)) || (explicit && !previous)
+          ? { unknownOriginalDate: true }
+          : {})
+      })
+      names.add(id)
+      paths.add(file)
+      paths.add(key(target))
+    }
+  }
+  for (const a of added) {
+    if (!a.targetProductName || prior.some((x) => key(x.path) === key(a.path))) continue
+    /**
+     * Require a single product and executable match before carrying a retired route forward.
+     * @param x Earlier catalog entry.
+     * @returns Whether it represents the same product binary.
+     */
+    const same = (x: Command) =>
+      x.targetPublisher === a.targetPublisher &&
+      x.targetProductName === a.targetProductName &&
+      win.basename(x.path) === win.basename(a.path)
+    const old = prior.filter((x) => 'portableRoot' in x && same(x))
+    if (
+      old.length === 1 &&
+      added.filter(same).length === 1 &&
+      !paths.has(key(old[0].path)) &&
+      !inventory.rows.some((e) => key(e.path) === key(old[0].path))
+    )
+      a.previousLaunchPaths = [old[0].path, ...(old[0].previousLaunchPaths || [])]
+  }
+  for (const item of inventory.store) {
+    if (paths.has(key(item.path)) || names.has(clean(item.name)) || !item.path.startsWith('uwp:'))
+      continue
+    added.push({
+      name: item.name,
+      path: item.path,
+      icon: icon(item.icon),
+      targetVersion: item.version,
+      portableRoot: 'store',
+      portableGroup: '',
+      unknownOriginalDate: baseline.includes('store')
+    })
+    names.add(clean(item.name))
+  }
+  return { added, pending }
+}

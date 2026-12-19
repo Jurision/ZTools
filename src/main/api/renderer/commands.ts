@@ -1,4 +1,5 @@
 import type { CommandCatalog } from '../../../shared/commandService'
+import { portableDiscovery, configKey } from '../../core/commandScanner/portableDiscovery'
 import { ipcMain, shell } from 'electron'
 import { getZToolsRoot } from '../../core/appData/appDataPaths'
 import {
@@ -92,6 +93,47 @@ export class AppsAPI {
   private hasNotifiedFirstAppsReady = false
   private seed?: Promise<InstallHistory | undefined>
   private pendingSeed?: { file: string; source: string }
+  /**
+   * Attach the supplemental scan after startup and serialize only its final catalog write.
+   * @returns No value.
+   */
+  public startPortableDiscovery(): void {
+    if (!this.isLocalAppSearchEnabled) return
+    /**
+     * Resolve the latest launch inventory inside the refresh queue.
+     * @returns Last published application entries.
+     */
+    const catalog = (): Command[] => databaseAPI.dbGet('cached-commands') || []
+    portableDiscovery.start(
+      databaseAPI.dbGet(configKey),
+      () => catalog().filter((x) => !('portableRoot' in x)),
+      (value) => databaseAPI.dbPut(configKey, value),
+      () =>
+        this.runAppsRefresh(async () => {
+          const previous = catalog()
+          if (!previous.length) return
+          const merged = portableDiscovery.merge(
+            previous,
+            previous,
+            databaseAPI.dbGet('local-shortcuts') || []
+          )
+          // Only date newly discovered entries; leave existing registry evidence intact.
+          const dated = withInstallTimes(merged, previous, true)
+          const presence = await portableDiscovery.priorPresence(merged)
+          const corrected = await this.recordInstallHistory(
+            merged,
+            previous,
+            'all',
+            databaseAPI.dbGet(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY) || [],
+            presence
+          )
+          if (corrected || JSON.stringify(previous) !== JSON.stringify(dated)) {
+            databaseAPI.dbPut('cached-commands', dated)
+            this.invalidateCommandsCache(true)
+          }
+        })
+    )
+  }
   private coldScan?: Promise<AppsCacheRefreshResult>
   private refreshQueue: Promise<unknown> = Promise.resolve()
 
@@ -225,14 +267,16 @@ export class AppsAPI {
    * @param prior Previously known commands for pre-journal upgrades.
    * @param scope Sources that can authoritatively report removals.
    * @param packages Current package names with version details.
-   * @returns Resolves when the independent local journal has been saved.
+   * @param priorPresence Corroborated evidence that a shortcut and target existed earlier.
+   * @returns True when a correction must invalidate the renderer even if routes are unchanged.
    */
   private async recordInstallHistory(
     apps: Command[],
     prior: Command[],
     scope: 'all' | 'native' | 'store',
-    packages?: string[]
-  ): Promise<void> {
+    packages?: string[],
+    priorPresence?: Map<string, number>
+  ): Promise<boolean | void> {
     if (process.platform !== 'win32') return
     try {
       const now = Date.now()
@@ -241,7 +285,7 @@ export class AppsAPI {
       if (!previous && prior.length) {
         previous = advanceInstallHistory(undefined, prior, { now })
       }
-      const next = advanceInstallHistory(previous, apps, { now, scope, packages })
+      const next = advanceInstallHistory(previous, apps, { now, scope, packages, priorPresence })
       databaseAPI.dbPut(INSTALL_HISTORY_KEY, next)
       if (this.pendingSeed) {
         const { file, source } = this.pendingSeed
@@ -257,6 +301,12 @@ export class AppsAPI {
             /* A redundant seed never takes precedence over an existing ledger. */
           }
         }
+      }
+      if (priorPresence?.size && previous) {
+        return (
+          previous.records.filter((r) => r.detected).length >
+          next.records.filter((r) => r.detected).length
+        )
       }
     } catch {
       // A ledger failure must not block launching or invalidate an otherwise healthy app cache.
@@ -334,6 +384,8 @@ export class AppsAPI {
    */
   public setLocalAppSearch(enabled: boolean): void {
     this.isLocalAppSearchEnabled = enabled
+    if (enabled) this.startPortableDiscovery()
+    else portableDiscovery.stop()
     this.invalidateCommandsCache(true)
     console.log('[Commands] 本地应用搜索已' + (enabled ? '开启' : '关闭'))
   }
@@ -526,14 +578,18 @@ export class AppsAPI {
       const uwpScan = await this.scanUwpApps(knownUwpPackageSnapshot)
 
       // 保留全部非 UWP 命令，只替换 path 带 uwp: 前缀的缓存条目。
-      const apps = [
-        ...cachedApps.filter(
-          (app) => typeof app?.path !== 'string' || !app.path.toLowerCase().startsWith('uwp:')
-        ),
-        ...withInstallTimes(uwpScan.apps, cachedApps, true)
-      ]
+      const apps = portableDiscovery.merge(
+        [
+          ...cachedApps.filter(
+            (app) => typeof app?.path !== 'string' || !app.path.toLowerCase().startsWith('uwp:')
+          ),
+          ...withInstallTimes(uwpScan.apps, cachedApps, true)
+        ],
+        cachedApps,
+        databaseAPI.dbGet('local-shortcuts') || []
+      )
       databaseAPI.dbPut('cached-commands', apps)
-      await this.recordInstallHistory(uwpScan.apps, cachedApps, 'store', uwpScan.packageSnapshot)
+      await this.recordInstallHistory(apps, cachedApps, 'store', uwpScan.packageSnapshot)
       if (uwpScan.packageSnapshot) {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpScan.packageSnapshot)
       }
@@ -654,7 +710,12 @@ export class AppsAPI {
     }
 
     // Preserve timestamps when a partial refresh is reconciled or a shortcut changes.
-    const datedApps = withInstallTimes(apps, fallbackApps, hasBaseline)
+    const supplemented = portableDiscovery.merge(
+      apps,
+      fallbackApps,
+      databaseAPI.dbGet('local-shortcuts') || []
+    )
+    const datedApps = withInstallTimes(supplemented, fallbackApps, hasBaseline)
 
     // 保存到数据库缓存
     try {
@@ -662,7 +723,7 @@ export class AppsAPI {
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
       await this.recordInstallHistory(
-        apps,
+        supplemented,
         fallbackApps,
         complete ? 'all' : 'native',
         uwpPackageSnapshot

@@ -34,6 +34,7 @@ interface ScanOptions {
   scope?: Scope
   packages?: string[]
   replay?: boolean
+  priorPresence?: Map<string, number>
 }
 
 const removalGrace = 2 * 60_000
@@ -275,6 +276,25 @@ export function advanceInstallHistory(
     ) {
       event.from = event.version
       event.updated = now
+    }
+    // Previously filtered shortcuts can arrive with a synthetic cache timestamp.
+    // Two independent earlier artifacts can disprove an observation, never date an install.
+    const existedBy = options.priorPresence?.get(app.path)
+    if (
+      existedBy &&
+      event.after &&
+      event.detected &&
+      !store &&
+      !app.installOwner &&
+      !event.estimated &&
+      !event.reinstalled &&
+      !hasSharedHost(app) &&
+      (!event.installed || event.installed === day(event.detected)) &&
+      day(existedBy) < day(event.after)
+    ) {
+      delete event.detected
+      delete event.installed
+      delete event.after
     }
     // A date recovered later can only narrow the original observation window, never move
     // an old application forward to a patch date.

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PortableDiscovery from './PortableDiscovery.vue'
 import { onMounted, ref } from 'vue'
 import { normalizeQuickSearchSettings } from '@shared/quickSearchSettings'
 import {
@@ -301,6 +302,7 @@ onMounted(load)
     </button>
     <span role="status">{{ status }}</span>
   </section>
+  <PortableDiscovery />
 </template>
 
 <style scoped>

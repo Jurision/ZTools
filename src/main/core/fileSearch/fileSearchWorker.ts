@@ -1,6 +1,6 @@
-import { parentPort } from 'node:worker_threads'
+import { parentPort, workerData } from 'node:worker_threads'
 import { FileSearchEngine } from './fileSearchEngine'
-const engine = new FileSearchEngine()
+const engine = new FileSearchEngine(workerData)
 /**
  * Handle small host operations entirely within the worker, including HTTP parsing and scoring.
  * @param message Worker RPC envelope.

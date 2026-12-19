@@ -31,7 +31,7 @@ export const SKIP_FOLDERS = [
 ]
 
 // 要跳过的快捷方式名称关键词（不区分大小写）
-// 仅按名称过滤，不按目标类型/路径/扩展名过滤
+// 名称命中后结合真实可执行文件名判断，避免误删独立应用。
 // 因为扫描范围仅限开始菜单和桌面，这些位置的快捷方式都是有意放置的
 export const SKIP_NAME_PATTERN =
   /^uninstall|^卸载|卸载$|website|网站|帮助|help|readme|read me|文档|manual|license|documentation/i
@@ -70,8 +70,33 @@ interface WindowsScanSourceResult {
  * TS 层保留最终的名称过滤、图标协议封装、首字母缩写和去重，避免业务侧行为变化。
  */
 
-// 检查是否应该跳过该快捷方式（仅按名称过滤）
-export function shouldSkipShortcut(name: string): boolean {
+/**
+ * Exclude auxiliary shortcuts while preserving executable-backed product names.
+ * @param name Display label.
+ * @param target Resolved executable when available.
+ * @returns Whether to exclude this shortcut.
+ */
+export function shouldSkipShortcut(name: string, target?: string): boolean {
+  // A product may include Website or Uninstall. Keep direct program matches, never help/uninstall routes.
+  if (target && /\.exe$/i.test(target)) {
+    const stem = target
+      .split(/[\\/]/)
+      .pop()!
+      .slice(0, -4)
+      .toLowerCase()
+      .replace(/[\s_-]/g, '')
+    const label = name.toLowerCase().replace(/[\s_-]/g, '')
+    if (
+      stem.length >= 4 &&
+      !/^(?:uninst(?:all(?:er)?)?|unins\d+|help|setup|msiexec|iexplore|chrome|firefox|msedge|rundll32|explorer|cmd|powershell)$/.test(
+        stem
+      ) &&
+      (label === stem ||
+        (label.startsWith(stem) &&
+          !/(?:help|website|manual|documentation|license|网站|帮助|文档)$/.test(label)))
+    )
+      return false
+  }
   return SKIP_NAME_PATTERN.test(name)
 }
 
@@ -98,7 +123,7 @@ function toCommand(entry: WindowsShortcutInfo): Command | null {
     return null
   }
 
-  if (shouldSkipShortcut(entry.name)) {
+  if (shouldSkipShortcut(entry.name, entry.targetPath)) {
     return null
   }
 
