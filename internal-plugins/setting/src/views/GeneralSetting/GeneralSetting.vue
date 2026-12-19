@@ -798,10 +798,16 @@ async function handleSuperPanelLongPressMsChange(): Promise<void> {
 }
 
 // 添加屏蔽应用（获取当前窗口）
-async function handleAddBlockedApp(): Promise<void> {
+const nativeApp = ref('')
+async function handleAddBlockedApp(manual = false): Promise<void> {
   try {
-    console.log('[Setting] handleAddBlockedApp 开始')
-    const windowInfo = await window.ztools.internal.getCurrentWindowInfo()
+    if (manual && !/^[^\\/:*?"<>|]{1,246}\.exe$/i.test(nativeApp.value)) {
+      error('请输入程序文件名，例如 blender.exe')
+      return
+    }
+    const windowInfo = manual
+      ? { app: nativeApp.value, bundleId: undefined }
+      : await window.ztools.internal.getCurrentWindowInfo()
     console.log('[Setting] getCurrentWindowInfo 返回:', JSON.stringify(windowInfo))
     if (!windowInfo) {
       error('无法获取当前窗口信息')
@@ -835,7 +841,7 @@ async function handleAddBlockedApp(): Promise<void> {
     await window.ztools.internal.updateSuperPanelBlockedApps(
       superPanelBlockedApps.value.map((item) => ({ ...item }))
     )
-    console.log('[Setting] updateSuperPanelBlockedApps 完成')
+    nativeApp.value = ''
   } catch (err) {
     console.error('添加屏蔽应用失败:', err)
   }
@@ -2172,21 +2178,26 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="superPanelEnabled" class="setting-item blocked-apps-setting">
+      <div class="setting-item blocked-apps-setting">
         <div class="blocked-apps-content">
           <div class="blocked-apps-header">
             <div class="setting-label">
-              <span>屏蔽弹出</span>
-              <span class="setting-desc">在指定应用窗口中不触发超级面板</span>
+              <span>保留原生鼠标操作</span>
+              <span class="setting-desc">指定应用中停用右键面板、中键语音和轮盘，保留侧键功能</span>
             </div>
             <div class="setting-control">
-              <button class="btn btn-sm" @click="handleAddBlockedApp">添加当前窗口</button>
+              <input
+                v-model.trim="nativeApp"
+                style="width: 130px"
+                placeholder="例如 blender.exe"
+                @keydown.enter="handleAddBlockedApp(true)"
+              />
+              <button class="btn btn-sm" @click="handleAddBlockedApp(!!nativeApp)">
+                {{ nativeApp ? '添加' : '添加当前窗口' }}
+              </button>
             </div>
           </div>
-          <div
-            v-if="superPanelEnabled && superPanelBlockedApps.length > 0"
-            class="blocked-apps-tags"
-          >
+          <div v-if="superPanelBlockedApps.length > 0" class="blocked-apps-tags">
             <span
               v-for="(app, index) in superPanelBlockedApps"
               :key="app.app"

@@ -12,6 +12,9 @@ import {
   listenWheel,
   wheelBounds,
   wheelKey,
+  profileKey,
+  wheelProfiles,
+  appKey,
   wheelLayout,
   type Edge,
   type Slot,
@@ -88,7 +91,17 @@ export class SuperPanelManager {
   private wheelReady = false
   private stopWheel?: () => void
   private wheelTimer?: NodeJS.Timeout
-  private updateWheelDelay?: (ms: number) => void
+  private updateWheelDelay?: (ms: number, names?: string[]) => void
+  private editingProfile = ''
+  /** Send a snapshot outside the input hook.
+   * @returns Nothing.
+   */
+  private syncMouse() {
+    this.updateWheelDelay?.(
+      wheelSettings(databaseAPI.dbGet(wheelSettingsKey)).holdMs,
+      this.config.blockedApps.map((b) => b.app)
+    )
+  }
   private wheelSession?: {
     origin: Point
     press: Point
@@ -105,8 +118,9 @@ export class SuperPanelManager {
    * Read independent favorites, leaving the regular panel (including disabled entries) intact.
    * @returns Slots and import choices.
    */
-  private wheelData() {
-    const data = databaseAPI.dbGet(wheelKey)
+  private wheelData(app = '') {
+    const profiles = wheelProfiles(databaseAPI.dbGet(profileKey))
+    const data = profiles[appKey(app)] ?? databaseAPI.dbGet(wheelKey)
     const result = wheelLayout(
       databaseAPI.dbGet('super-panel-pinned'),
       data,
@@ -213,7 +227,7 @@ export class SuperPanelManager {
             this.isWindowBlocked({ app: active.app || '', bundleId: active.bundleId })))
       )
         return
-      const { slots } = this.wheelData()
+      const { slots } = this.wheelData(active.app)
       const disabled = pluginsAPI.getDisabledPluginSet()
       const available = slots.map((item) =>
         item?.type === 'plugin' && disabled.has(item.path || '') ? null : item
@@ -333,7 +347,7 @@ export class SuperPanelManager {
       this.stopWheel = listenWheel(
         (update) => {
           this.updateWheelDelay = update
-          update(wheelSettings(databaseAPI.dbGet(wheelSettingsKey)).holdMs)
+          this.syncMouse()
           this.prepareWheel()
         },
         (edge) => this.wheelInput(edge),
@@ -506,6 +520,7 @@ export class SuperPanelManager {
    */
   updateBlockedApps(blockedApps: BlockedApp[]): void {
     this.config.blockedApps = blockedApps
+    this.syncMouse()
     console.log('[SuperPanel] 超级面板屏蔽列表已更新:', blockedApps.length, '项')
   }
 
@@ -527,7 +542,10 @@ export class SuperPanelManager {
         }
       }
       // 进程名大小写不敏感匹配
-      if (blocked.app.toLowerCase() === appName) {
+      if (
+        blocked.app.toLowerCase() === appName ||
+        (process.platform === 'win32' && appKey(appName) && appKey(blocked.app) === appKey(appName))
+      ) {
         return true
       }
     }
@@ -1100,6 +1118,8 @@ export class SuperPanelManager {
       async (
         event,
         request?: {
+          profile?: string
+          reset?: boolean
           selection?: number[]
           prefs?: unknown
           draft?: PanelDraft
@@ -1108,13 +1128,25 @@ export class SuperPanelManager {
         }
       ) => {
         if (event.sender !== this.superPanelWindow?.webContents) return null
-        if (!request) {
-          const { slots, choices } = this.wheelData()
+        if (!request || typeof request.profile === 'string') {
+          const key = appKey(request?.profile)
+          if (request?.profile && !key) return null
+          const profiles = wheelProfiles(databaseAPI.dbGet(profileKey))
+          if (request?.reset) {
+            if (!key || this.editingProfile !== key || !profiles[key]) return null
+            delete profiles[key]
+            if (!databaseAPI.dbPut(profileKey, profiles)?.ok) return null
+          }
+          this.editingProfile = request?.reset ? '' : key
+          const { slots, choices } = this.wheelData(this.editingProfile)
           // Store action objects in the main process. Swapping, clearing and importing only send indices.
           this.wheelOptions = [...slots, ...choices]
           // Resolve both lists together so choices and slots share refreshed artwork and fallbacks.
           const display = this.resolveWheelIcons(this.wheelOptions)
           return {
+            profile: this.editingProfile,
+            profiles: Object.keys(profiles).sort(),
+            active: appKey(this.currentWindowInfo?.app),
             slots: display.slice(0, slots.length),
             choices: display.slice(slots.length),
             prefs: wheelSettings(databaseAPI.dbGet(wheelSettingsKey))
@@ -1158,18 +1190,20 @@ export class SuperPanelManager {
         const prefs = wheelSettings(request.prefs as Parameters<typeof wheelSettings>[0])
         if (!databaseAPI.dbPut(wheelSettingsKey, prefs)?.ok) return null
         try {
-          if (
-            !databaseAPI.dbPut(
-              wheelKey,
-              ids.map((n) => options[n] ?? null)
-            )?.ok
-          )
-            throw new Error('轮盘保存失败')
+          const slots = ids.map((n) => options[n] ?? null)
+          const profile = this.editingProfile
+          const saved = profile
+            ? databaseAPI.dbPut(profileKey, {
+                ...wheelProfiles(databaseAPI.dbGet(profileKey)),
+                [profile]: slots
+              })
+            : databaseAPI.dbPut(wheelKey, slots)
+          if (!saved?.ok) throw new Error('轮盘保存失败')
         } catch {
           databaseAPI.dbPut(wheelSettingsKey, wheelSettings(previous))
           return null
         }
-        this.updateWheelDelay?.(prefs.holdMs)
+        this.syncMouse()
         this.wheelOptions = undefined
         return true
       }
@@ -1541,6 +1575,7 @@ export class SuperPanelManager {
 
         // 添加到内存中的屏蔽列表
         this.config.blockedApps.push(blockedApp)
+        this.syncMouse()
 
         // 持久化到数据库
         const data = databaseAPI.dbGet('settings-general') || {}

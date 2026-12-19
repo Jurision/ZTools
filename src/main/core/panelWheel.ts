@@ -5,6 +5,48 @@ export type Slot = PanelEntry | null
 export type Point = { x: number; y: number }
 export type Edge = Point & { kind: 'begin' | 'end' | 'cancel'; owner: number }
 export const wheelKey = 'super-panel-wheel-v1'
+export const profileKey = 'super-panel-wheel-profiles-v1'
+
+/**
+ * Canonicalize an executable basename shared with the Windows helper.
+ * @param value Window application or editor input.
+ * @returns Lowercase basename or empty for the default layout.
+ */
+export function appKey(value?: string): string {
+  const name = typeof value === 'string' ? value.split(/[\\/]/).pop()?.trim().toLowerCase() : ''
+  return name && name.length <= 250 && !/[<>:"|?*\p{Cc}]/u.test(name) && !/^\.+$/.test(name)
+    ? name.endsWith('.exe')
+      ? name
+      : name + '.exe'
+    : ''
+}
+
+/**
+ * Only persisted eight-slot arrays qualify as application-specific layouts.
+ * @param data Saved local profiles.
+ * @returns Validated application map.
+ */
+export function wheelProfiles(data: unknown): Record<string, Slot[]> {
+  return Object.fromEntries(
+    Object.entries(data && typeof data === 'object' ? data : {}).filter(
+      ([key, slots]) => key && key === appKey(key) && Array.isArray(slots) && slots.length === 8
+    )
+  )
+}
+
+/**
+ * Frame exclusions separately from the original delay byte. Repeat delay last for older helpers.
+ * @param ms Hold delay.
+ * @param names Excluded apps, never full paths.
+ * @returns Bounded wire data.
+ */
+export function mouseSettings(ms: number, names: string[] = []) {
+  const list = [...new Set(names.map(appKey).filter(Boolean))].join('|')
+  const delay = Buffer.from([Math.round(ms / 10)])
+  return Buffer.byteLength(list) > 65535
+    ? delay
+    : Buffer.concat([Buffer.from([0]), Buffer.from(list), Buffer.from([10]), delay])
+}
 
 /**
  * Pick one of eight clockwise sectors starting at twelve o'clock.
@@ -91,7 +133,7 @@ export function parseEdge(line: string, now: number): Edge | null {
  * @returns Cleanup callback.
  */
 export function listenWheel(
-  ready: (update: (ms: number) => void) => void,
+  ready: (update: (ms: number, names?: string[]) => void) => void,
   receive: (edge: Edge) => void,
   cancel: () => void
 ) {
@@ -109,8 +151,8 @@ export function listenWheel(
     let buffer = ''
     stream.setEncoding('utf8')
     stream.on('connect', () =>
-      ready((ms) => {
-        if (!stream.destroyed && stream.writable) stream.write(Buffer.from([Math.round(ms / 10)]))
+      ready((ms, names) => {
+        if (!stream.destroyed && stream.writable) stream.write(mouseSettings(ms, names))
       })
     )
     stream.on('error', () => stream.destroy())

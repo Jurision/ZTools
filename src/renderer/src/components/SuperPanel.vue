@@ -470,6 +470,9 @@
         </div>
       </div>
     </Transition>
+    <div v-if="removedGroups.length && !editingWheel" class="panel-undo" role="status">
+      已移除 {{ removedGroups.length }} 个文件夹 <button @click.stop="undoGroups">撤回</button>
+    </div>
   </div>
 </template>
 
@@ -477,7 +480,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import PanelWheelEditor from './PanelWheelEditor.vue'
 import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
-import { normalizePanelFolders } from '../../../shared/superPanelFolders'
+import { normalizePanelFolders, undoPanelGroups } from '../../../shared/superPanelFolders'
 import SuperPanelDragGrid from './SuperPanelDragGrid.vue'
 import defaultAvatar from '../assets/image/default.png'
 
@@ -905,11 +908,32 @@ function ungroupFolder(folderIndex: number): void {
   savePinnedCommands()
 }
 
+const removedGroups = ref<{ index: number; folder: FolderItem }[]>([])
+let undoTimer: ReturnType<typeof setTimeout> | undefined
+/** Release snapshots when the grace period expires.
+ * @returns Nothing.
+ */
+function clearUndo() {
+  clearTimeout(undoTimer)
+  removedGroups.value = []
+}
+/** Restore the complete group including disabled plugin entries.
+ * @returns Nothing.
+ */
+function undoGroups() {
+  pinnedCommands.value = undoPanelGroups<GridItem>(pinnedCommands.value, removedGroups.value)
+  clearUndo()
+  void savePinnedCommands()
+}
+onUnmounted(clearUndo)
 // 删除文件夹（连同内容一起删除）
 function deleteFolder(folderIndex: number): void {
   const folder = pinnedCommands.value[folderIndex]
   if (!isFolder(folder)) return
 
+  removedGroups.value.push({ index: folderIndex, folder })
+  clearTimeout(undoTimer)
+  undoTimer = setTimeout(clearUndo, 5000)
   pinnedCommands.value.splice(folderIndex, 1)
   savePinnedCommands()
 }
@@ -925,7 +949,7 @@ async function handleContextMenu(cmd: GridItem): Promise<void> {
     const menuItems = [
       { id: `rename-folder:${folderIndex}`, label: '重命名文件夹' },
       { id: `ungroup-folder:${folderIndex}`, label: '解散文件夹' },
-      { id: `delete-folder:${folderIndex}`, label: '删除文件夹' }
+      { id: `delete-folder:${folderIndex}`, label: '从面板移除整组' }
     ]
     await window.ztools.showContextMenu(menuItems)
   } else {
@@ -1816,6 +1840,27 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.panel-undo {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 12px;
+  z-index: 3000;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: #25272c;
+  color: white;
+  font-size: 13px;
+  white-space: nowrap;
+  box-shadow: 0 3px 16px #0002;
+}
+.panel-undo button {
+  border: 0;
+  background: transparent;
+  color: #a9d2ff;
+  cursor: pointer;
+  margin-left: 10px;
+}
 .super-panel {
   width: 100%;
   height: 100vh;

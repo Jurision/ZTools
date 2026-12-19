@@ -1,7 +1,26 @@
 import { it, expect } from 'vitest'
-import { direction, wheelBounds, wheelLayout, parseEdge } from '../../src/main/core/panelWheel'
+import {
+  appKey,
+  wheelProfiles,
+  mouseSettings,
+  direction,
+  wheelBounds,
+  wheelLayout,
+  parseEdge
+} from '../../src/main/core/panelWheel'
 import { wheelSettings, defaults } from '../../src/shared/wheelSettings'
 const p = { x: -160, y: 720 }
+it('selects an exact application profile and preserves intentionally empty slots', () => {
+  const slots = Array(8).fill(null)
+  const data = wheelProfiles({ 'editor.exe': slots, 'bad.exe': [null], '': slots })
+  expect(data[appKey('C:\\test\\EDITOR.EXE')]).toEqual(slots)
+  expect(data[appKey('editor2')]).toBeUndefined()
+  expect(Object.keys(data)).toEqual(['editor.exe'])
+  expect(mouseSettings(300, ['编辑器.exe', 'Blender', 'blender.exe'])).toEqual(
+    Buffer.from('\0编辑器.exe|blender.exe\n\x1e')
+  )
+  expect(mouseSettings(400, [])).toEqual(Buffer.from([0, 10, 40]))
+})
 it('resolves all eight directions regardless of travel distance and cancels near the press', () => {
   for (let i = 0; i < 8; i++)
     for (const distance of [42, 110, 2000])

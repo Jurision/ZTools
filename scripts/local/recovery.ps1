@@ -11,6 +11,20 @@ function Get-ManagedRelease([string]$Releases, [string]$Executable) {
     return $dir
 }
 
+# During first migration only, bind rollback to an independently verified local twin.
+function Get-LocalFallback([string]$Source,[string]$Releases) {
+    $path = Join-Path $Releases ((Split-Path $Source -Leaf)+'\win-unpacked\ZTools.exe')
+    $dest = Get-ManagedRelease $Releases $path
+    $manifest = Join-Path $Source 'manifest.json'
+    if ((Get-FileHash $manifest).Hash -ne (Get-FileHash (Join-Path $dest 'manifest.json')).Hash) {throw 'Fallback manifest mismatch'}
+    foreach ($entry in (Get-Content $manifest -Raw | ConvertFrom-Json)) {
+        $file = [IO.Path]::GetFullPath((Join-Path $dest $entry.path))
+        if (!$file.StartsWith($dest+'\',[StringComparison]::OrdinalIgnoreCase) -or
+            (Get-Item -LiteralPath $file).LinkType -or (Get-FileHash -LiteralPath $file).Hash -ne $entry.sha256) {throw 'Fallback bytes mismatch'}
+    }
+    return $path
+}
+
 # Require the intended host and a new readiness marker, not just a surviving GPU process.
 function Wait-ManagedReady([int]$HostId,[string]$Executable,[string]$Log,[long]$Since,[bool]$RequireReady) {
     for ($i=0;$i -lt 80;$i++) {
@@ -49,7 +63,7 @@ function Restore-ManagedRelease($Previous,[string]$Root,[string]$Releases,[strin
                 Copy-Item -LiteralPath $entry.backup -Destination $entry.path -Force
             }
         }
-        & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $old -ReleasesRoot $Releases
+        & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $old -ReleasesRoot $Releases -PreviousExe $FailedExe
         Set-ItemProperty -LiteralPath $RunKey -Name 'top.z-tools' -Value ('"'+$old+'"')
         Copy-Item -LiteralPath (Join-Path $Backup 'active-release.json') -Destination (Join-Path $Root '.local-work\active-release.json') -Force
         Set-Content -LiteralPath (Join-Path $Root '.local-work\latest-release.txt') -Value $dir

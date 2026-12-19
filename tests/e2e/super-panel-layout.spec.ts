@@ -575,6 +575,21 @@ test('panel saves only size, follows each summon point and stays hidden in backg
     await expect(folderGrid.locator('.grid-name')).toHaveText(['Entry 0', 'Entry 2'])
     await expect(panel.locator('.folder-rename-input')).toBeAttached()
 
+    await panel.locator('.folder-rename-input').press('Enter')
+    await panel.locator('.super-panel').press('Escape')
+    await expect(folderGrid).toHaveCount(0)
+    await application.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('show-context-menu')
+      ipcMain.handle('show-context-menu', (event, menu) => {
+        const action = menu.find((item: { id: string }) => item.id?.startsWith('delete-folder:'))
+        if (!action) throw Error('Missing group removal')
+        event.sender.send('context-menu-command', action.id)
+      })
+    })
+    await rootGrid.locator('.grid-item').first().click({ button: 'right' })
+    await panel.locator('.panel-undo button').click()
+    await rootGrid.locator('.grid-item').first().click()
+    await expect(folderGrid.locator('.grid-name')).toHaveText(['Entry 0', 'Entry 2'])
     // Emulate the native event rather than relying on setBounds, which intentionally does not save.
     await application.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows().find((item) =>
@@ -1131,6 +1146,33 @@ test('wheel saves independent directions and launches once on release without ta
     expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([
       'https://example.org/'
     ])
+    // Persist a private profile. Fake foreground process "test" must not change the global layout.
+    await btn.click()
+    await dialog.getByLabel('按应用切换轮盘').selectOption('+')
+    await dialog.getByLabel('程序文件名').fill('test.exe')
+    await dialog.getByRole('button', { name: '载入' }).click()
+    await expect(dialog.getByLabel('按应用切换轮盘')).toHaveValue('test.exe')
+    await slot(2).click()
+    await dialog.getByText('移出', { exact: true }).click()
+    await dialog.locator('header .save').click()
+    await expect(dialog).not.toBeAttached()
+    expect(
+      await host.evaluate(
+        async () =>
+          (await (window as any).ztools.dbGet('super-panel-wheel-profiles-v1'))['test.exe'][2]
+      )
+    ).toBeNull()
+    await gesture('begin')
+    await gesture('move', 780)
+    await expect(wheel.locator('.hub strong')).not.toHaveText('Wheel Docs')
+    await gesture('cancel')
+    await btn.click()
+    await dialog.getByLabel('按应用切换轮盘').selectOption('test.exe')
+    await dialog.getByRole('button', { name: '恢复默认', exact: true }).click()
+    await dialog.getByRole('button', { name: '确认移除', exact: true }).click()
+    await expect(dialog.getByLabel('按应用切换轮盘')).toHaveValue('')
+    await dialog.locator('header .save').click()
+    await expect(dialog).not.toBeAttached()
     // A dismissed editor must not become the first compositor frame of the next summon.
     await btn.click()
     await expect(slot(2)).toHaveAttribute('title', 'Wheel Docs')

@@ -1927,6 +1927,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
     // 状态
     history,
     applicationUsage,
+    searchPreference,
     pinnedCommands,
     commands,
     regexCommands,

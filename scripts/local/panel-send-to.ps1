@@ -2,6 +2,7 @@ param(
     [Parameter(Mandatory)] [ValidateSet('Install','Remove')] [string]$Action,
     [Parameter(Mandatory)] [string]$ReleaseExe,
     [Parameter(Mandatory)] [string]$ReleasesRoot,
+    [string]$PreviousExe,
     [string]$Directory = [Environment]::GetFolderPath('SendTo')
 )
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,7 @@ foreach ($name in '超级面板.lnk','超级面板 (ZTools).lnk') {
         continue
     }
     try { $link = [ZToolsLink]::Read($file) } catch { continue }
-    if ($link.Arguments -cne $flag -or !$link.TargetPath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($link.TargetPath) -ine 'ZTools.exe') { continue }
+    if ($link.Arguments -cne $flag -or (!$link.TargetPath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -and (!$PreviousExe -or $link.TargetPath -ine $PreviousExe)) -or [IO.Path]::GetFileName($link.TargetPath) -ine 'ZTools.exe') { continue }
     if ($Action -eq 'Remove') { Remove-Item -LiteralPath $file; continue }
     $available = $file
     break

@@ -50,15 +50,22 @@ if ($Action -eq 'Activate') {
     if ($ManagedUpdate) {
         . (Join-Path $PSScriptRoot 'managed-update.ps1')
         $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-        $previous = Get-Content (Join-Path $root '.local-work\active-release.json') -Raw | ConvertFrom-Json
+        $sourceRoot = $root
+        $migration = !$UseDevReleases -and !(Test-Path (Join-Path $root '.local-work\active-release.json'))
+        if ($migration) { $sourceRoot = (Resolve-Path (Join-Path $root '..\ZTools-dev')).Path }
+        $sourceReleases = Join-Path $sourceRoot '.local-work\releases\'
+        $sourceState = Join-Path $sourceRoot '.local-work\active-release.json'
+        $previous = Get-Content -LiteralPath $sourceState -Raw | ConvertFrom-Json
         $previousExe = [IO.Path]::GetFullPath($previous.releaseExe)
         $runTarget = Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools'
-        if (!$previousExe.StartsWith($releases,[StringComparison]::OrdinalIgnoreCase) -or
+        if (!$previousExe.StartsWith($sourceReleases,[StringComparison]::OrdinalIgnoreCase) -or
             $runTarget.Trim('"') -ne $previousExe -or $previousExe -eq $exe -or
             !($manifest.path -match '^win-unpacked[\\/]ZTools\.exe$') -or
             !($manifest.path -match '^win-unpacked[\\/]resources[\\/]app\.asar$') -or
             !($manifest.path -contains 'update-quit-v1.txt')) { throw 'Unexpected release or startup state' }
-        $oldDir = Get-ManagedRelease $releases $previousExe
+        $oldDir = Get-ManagedRelease $sourceReleases $previousExe
+        $fallback = $previousExe
+        if ($migration) { $fallback = Get-LocalFallback $oldDir $releases }
         $null = Get-ManagedRelease $releases $exe
         # Check fallback bytes before asking the current host to close.
         $priorFiles = Get-Content -LiteralPath (Join-Path $oldDir 'manifest.json') -Raw | ConvertFrom-Json
@@ -77,7 +84,7 @@ if ($Action -eq 'Activate') {
     if (Test-Path -LiteralPath $profile) { Copy-Item -LiteralPath $profile -Destination (Join-Path $backup 'profile') -Recurse }
     if ($ManagedUpdate) {
         Test-ClosedProfileBackup $profile (Join-Path $backup 'profile')
-        Copy-Item -LiteralPath (Join-Path $root '.local-work\active-release.json') -Destination $backup
+        Copy-Item -LiteralPath $sourceState -Destination $backup
         Set-Content -LiteralPath (Join-Path $backup 'run-target.txt') -Value $runTarget
         if (Get-Process ZTools -ErrorAction SilentlyContinue) { throw 'ZTools reopened during backup' }
     }
@@ -97,9 +104,9 @@ if ($Action -eq 'Activate') {
         (Join-Path ([Environment]::GetFolderPath('Programs')) 'ZTools.lnk')
     )
     $changed = $true
-    & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $exe -ReleasesRoot $releases
-    Set-ReleaseShortcuts -Links $links -ReleaseExe $exe -ReleasesRoot $releases -OriginalExe $InstalledExe -BackupDirectory $backup | Out-Null
-    @{previousExe=$previousExe;originalExe=$InstalledExe;releaseExe=$exe;backup=$backup;activatedAt=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Encoding utf8
+    & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $exe -ReleasesRoot $releases -PreviousExe $previousExe
+    Set-ReleaseShortcuts -PreviousExe $previousExe -Links $links -ReleaseExe $exe -ReleasesRoot $releases -OriginalExe $InstalledExe -BackupDirectory $backup | Out-Null
+    @{previousExe=$fallback;originalExe=$InstalledExe;releaseExe=$exe;backup=$backup;activatedAt=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Encoding utf8
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $newId = & (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $exe
     if ($ManagedUpdate) {
@@ -123,7 +130,13 @@ if ($Action -eq 'Activate') {
 } catch {
     $failure = $_
     if ($recover) {
-        Restore-ManagedRelease $previous $root $releases $exe $runKey $backup $changed
+        Restore-ManagedRelease $previous $sourceRoot $sourceReleases $exe $runKey $backup $changed
+        if ($migration -and $changed) {
+            $state = Join-Path $root '.local-work\active-release.json'
+            if ((Test-Path $state) -and (Get-Content $state -Raw | ConvertFrom-Json).releaseExe -eq $exe) {
+                Move-Item -LiteralPath $state -Destination (Join-Path $backup 'failed-state.json')
+            }
+        }
         Write-Warning 'Restored previous custom release, retained current profile.'
     }
     throw $failure

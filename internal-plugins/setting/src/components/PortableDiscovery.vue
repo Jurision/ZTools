@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 type Draft = {
   enabled: boolean
   roots: string[]
@@ -77,6 +77,114 @@ function review(row: Row, allow: boolean): void {
   choices.value = choices.value.filter((x) => x.path !== row.path)
   notice.value = '点击下方保存后生效'
 }
+const emit = defineEmits<{ paths: [paths: string[]] }>()
+type AppRow = {
+  name: string
+  path: string
+  target: string
+  duplicate: boolean
+  broken: boolean
+  hidden: boolean
+  filtered: boolean
+}
+const apps = ref<AppRow[]>([]),
+  checked = ref<string[]>([]),
+  pending = ref<string[]>([])
+const tab = ref<'all' | 'duplicate' | 'broken' | 'filtered'>('all'),
+  keyword = ref(''),
+  message = ref('')
+const password = ref(''),
+  archiveStatus = ref('')
+const matches = computed(() =>
+  apps.value.filter(
+    (x) =>
+      (tab.value === 'all' || x[tab.value]) &&
+      [x.name, x.path, x.target]
+        .join(' ')
+        .toLowerCase()
+        .includes(keyword.value.trim().toLowerCase())
+  )
+)
+const candidates = computed(() =>
+  choices.value.filter((x) => (x.name + x.path).toLowerCase().includes(filter.value.toLowerCase()))
+)
+watch([tab, keyword], () => (checked.value = []))
+watch([filter, choices], () => (pending.value = []))
+/**
+ * Load only when the user opens the inventory, not during startup or ordinary search.
+ * @returns Resolves once the index table is ready.
+ */
+async function inspect() {
+  checked.value = []
+  message.value = '正在核对…'
+  try {
+    apps.value = await window.ztools.internal.portableDiscovery('inventory')
+    message.value = '失效检查限 C、D 盘本地程序和快捷方式。同名可能是不同版本，请核对路径。'
+  } catch {
+    message.value = '暂时无法读取应用列表'
+  }
+}
+/**
+ * Merge with current exclusions to avoid overwriting changes made outside this page.
+ * @param hide Hide selected entries, or remove their exact path exclusions.
+ * @returns Resolves after the search renderer has been notified.
+ */
+async function visibility(hide: boolean) {
+  busy.value = true
+  try {
+    const data = await window.ztools.internal.dbGet('settings-general')
+    const existing = data?.searchSources || {}
+    const paths: string[] = existing.hiddenApplicationPaths || []
+    const selected = apps.value.filter((a) => checked.value.includes(a.path))
+    const keys = new Set(selected.flatMap((a) => [a.path, a.target]).map(key))
+    const next = hide
+      ? [...new Set([...paths, ...checked.value])]
+      : paths.filter((x) => !keys.has(key(x)))
+    if (next.length > 1000) {
+      message.value = '已达 1000 条路径上限，请先减少隐藏项'
+      return
+    }
+    await window.ztools.internal.updateSearchSources({ ...existing, hiddenApplicationPaths: next })
+    emit('paths', next)
+    await inspect()
+    if (!hide) message.value = '已恢复路径。按名称排除的应用还需在搜索范围中移除相应名称。'
+  } catch {
+    message.value = '无法更新，请刷新后重试'
+  } finally {
+    busy.value = false
+  }
+}
+const key = (path: string) => path.replaceAll('\\', '/').toLowerCase()
+/**
+ * Stage a batch using the same rules as individual decisions.
+ * @param accept Add to search rather than ignore.
+ * @returns Nothing.
+ */
+function batch(accept: boolean) {
+  for (const row of candidates.value.filter((x) => pending.value.includes(x.path)))
+    review(row, accept)
+  pending.value = []
+}
+/**
+ * Hand off the local archive to the main process without retaining a passphrase.
+ * @param action Selected operation.
+ * @returns Resolves with the inline operation status.
+ */
+async function archive(action: string) {
+  busy.value = true
+  archiveStatus.value = ''
+  try {
+    archiveStatus.value = await window.ztools.internal.portableDiscovery({
+      action,
+      password: password.value
+    })
+  } catch {
+    archiveStatus.value = '操作未完成'
+  } finally {
+    password.value = ''
+    busy.value = false
+  }
+}
 onMounted(() => load())
 </script>
 <template>
@@ -86,6 +194,58 @@ onMounted(() => load())
       <label><input v-model="config.enabled" type="checkbox" />启用</label>
     </div>
     <p>只检查指定的本地应用目录。首次发现的旧程序不会排到「最新安装」前面。</p>
+    <details @toggle="($event.target as HTMLDetailsElement).open && inspect()">
+      <summary>应用索引管理</summary>
+      <div class="toggles">
+        <select v-model="tab" aria-label="索引分类">
+          <option value="all">已收录 · {{ apps.length }}</option>
+          <option value="duplicate">疑似重复 · {{ apps.filter((x) => x.duplicate).length }}</option>
+          <option value="broken">可能失效 · {{ apps.filter((x) => x.broken).length }}</option>
+          <option value="filtered">已隐藏 · {{ apps.filter((x) => x.filtered).length }}</option>
+        </select>
+        <input v-model="keyword" type="search" placeholder="名称或路径" />
+        <button @click="inspect">刷新</button>
+      </div>
+      <small role="status">{{ message }}</small>
+      <div class="list">
+        <label class="line" v-for="row in matches" :key="row.path">
+          <input v-model="checked" type="checkbox" :value="row.path" />
+          <span
+            >{{ row.name }} {{ row.filtered ? ' · 已隐藏' : ''
+            }}{{ row.broken ? ' · 可能失效' : '' }} <small>{{ row.path }}</small
+            ><small v-if="row.path !== row.target">目标 {{ row.target }}</small>
+          </span>
+        </label>
+        <p v-if="!matches.length">没有符合条件的应用</p>
+      </div>
+      <div class="toggles">
+        <span>已选 {{ checked.length }}</span>
+        <button :disabled="busy || !checked.length" @click="visibility(true)">隐藏所选</button>
+        <button :disabled="busy || !checked.length" @click="visibility(false)">恢复所选路径</button>
+      </div>
+    </details>
+    <details>
+      <summary>配置备份与恢复</summary>
+      <p>
+        包含超级面板、轮盘、快捷键、应用发现、搜索及排除设置。不含服务密钥和使用历史。快捷方式可能包含私人路径，请妥善保管。密码遗失无法恢复。
+      </p>
+      <div class="toggles">
+        <input
+          v-model="password"
+          type="password"
+          autocomplete="new-password"
+          placeholder="备份密码，至少 8 位"
+          maxlength="256"
+        />
+        <button :disabled="busy || password.length < 8" @click="archive('export-settings')">
+          加密导出
+        </button>
+        <button :disabled="busy || password.length < 8" @click="archive('restore-settings')">
+          从文件恢复
+        </button>
+      </div>
+      <small role="status">{{ archiveStatus }}</small>
+    </details>
     <template v-if="config.enabled">
       <div v-for="(folder, i) in config.roots" :key="folder" class="line">
         <span>{{ folder }}</span
@@ -101,13 +261,12 @@ onMounted(() => load())
         <p>请核对来源和路径，尤其是脚本及快捷方式。添加不会立即运行。</p>
         <input type="search" v-model="filter" placeholder="筛选名称或路径" />
         <div class="list">
-          <div
-            v-for="item in choices.filter((c) =>
-              (c.name + c.path).toLowerCase().includes(filter.toLowerCase())
-            )"
-            :key="item.path"
-            class="line"
-          >
+          <div class="toggles">
+            <button :disabled="!pending.length" @click="batch(true)">加入所选</button
+            ><button :disabled="!pending.length" @click="batch(false)">忽略所选</button>
+          </div>
+          <div v-for="item in candidates" :key="item.path" class="line">
+            <input v-model="pending" type="checkbox" :value="item.path" />
             <span
               >{{ item.name }} · {{ item.reason }}<small>{{ item.path }}</small></span
             >
@@ -161,6 +320,8 @@ onMounted(() => load())
   margin: 10px 0;
 }
 button,
+input[type='password'],
+select,
 input[type='search'] {
   border: 1px solid #8884;
   background: transparent;
