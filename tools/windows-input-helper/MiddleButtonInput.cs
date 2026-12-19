@@ -160,6 +160,11 @@ sealed class MiddleButtonInput : IDisposable {
      */
     void NativeTick(){
         RefreshExclusions();
+        // A retained overlay never takes focus. Observe Escape only for this live session.
+        if(pipe.Retained&&(Held(27)||filter.Pressed||GetForegroundWindow()!=owner)){
+            pipe.Retained=false;
+            pipe.Send("cancel",0,0,owner);
+        }
         if(filter.Pressed){
             bool active=filter.Wheel;
             bool busy=Busy()||Held(27);

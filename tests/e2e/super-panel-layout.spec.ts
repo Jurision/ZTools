@@ -1022,7 +1022,7 @@ test('wheel saves independent directions and launches once on release without ta
     for (const [label, n] of [
       ['长按时间', 410],
       ['轮盘直径', 360],
-      ['取消半径', 52],
+      ['中心半径', 52],
       ['图标大小', 48]
     ] as const) {
       await dialog.getByRole('slider', { name: label }).evaluate((el, value) => {
@@ -1128,7 +1128,7 @@ test('wheel saves independent directions and launches once on release without ta
     await expect(wheel.locator('.dial')).toBeAttached()
     await wheel.waitForLoadState('load')
     await gesture('begin')
-    await gesture('move', 780)
+    await gesture('move', 414)
     await expect(wheel.locator('.hub strong')).toHaveText('Wheel Docs')
     await expect(wheel.locator('[data-wheel-slot="2"] img')).toHaveJSProperty('naturalWidth', 1)
     await expect(wheel.locator('.spoke.chosen')).toHaveCount(1)
@@ -1140,12 +1140,50 @@ test('wheel saves independent directions and launches once on release without ta
     await gesture('end', 300, 100)
     expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([])
     await gesture('begin')
-    await gesture('move', 500)
-    await gesture('end', 500, 190)
-    await gesture('end', 500)
+    await gesture('move', 414)
+    await gesture('end', 414, 290)
+    await gesture('end', 414)
     expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([
       'https://example.org/'
     ])
+    const launched = () => app.evaluate(() => (globalThis as any).wheelSeen.length)
+    await gesture('begin')
+    await gesture('end')
+    await expect(wheel.locator('.hub small')).toHaveText('移出关闭')
+    await gesture('move', 414)
+    await expect(wheel.locator('.dwell')).toHaveCount(1)
+    await gesture('move')
+    await expect(wheel.locator('.dwell')).toHaveCount(0)
+    await gesture('move', 414)
+    await gesture('move', 600)
+    await gesture('move', 414)
+    await wheel.waitForTimeout(420)
+    expect(await launched()).toBe(1)
+    await gesture('begin')
+    await gesture('end')
+    await gesture('move', 414)
+    await expect.poll(launched).toBe(2)
+    // Dispatch a direct click with no prior move. Do not move the desktop cursor.
+    await gesture('begin')
+    await gesture('end')
+    await expect(wheel.locator('.hub small')).toHaveText('移出关闭')
+    await wheel.locator('.dial').evaluate((el) => {
+      for (let i = 0; i < 2; i++)
+        el.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            button: 0,
+            clientX: innerWidth / 2 + 114,
+            clientY: innerHeight / 2,
+            bubbles: true
+          })
+        )
+    })
+    await expect.poll(launched).toBe(3)
+    await gesture('begin')
+    await gesture('move', 414)
+    await gesture('end', 600)
+    await gesture('end', 414)
+    expect(await launched()).toBe(3)
     // Persist a private profile. Fake foreground process "test" must not change the global layout.
     await btn.click()
     await dialog.getByLabel('按应用切换轮盘').selectOption('+')
@@ -1163,7 +1201,7 @@ test('wheel saves independent directions and launches once on release without ta
       )
     ).toBeNull()
     await gesture('begin')
-    await gesture('move', 780)
+    await gesture('move', 414)
     await expect(wheel.locator('.hub strong')).not.toHaveText('Wheel Docs')
     await gesture('cancel')
     await btn.click()

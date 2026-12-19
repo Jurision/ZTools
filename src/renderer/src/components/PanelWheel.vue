@@ -1,6 +1,7 @@
 <template>
   <main
     class="dial"
+    @pointerdown.left="clickWheel"
     :class="{ preview: !!preview }"
     aria-label="快捷轮盘"
     :style="{
@@ -50,9 +51,34 @@
     </button>
     <div v-if="current < 0 || preview" class="cancel-ring" />
     <div class="hub" aria-live="polite">
+      <svg
+        v-if="retained && selected"
+        :key="current"
+        class="dwell"
+        viewBox="0 0 100 100"
+        aria-hidden="true"
+      >
+        <circle
+          cx="50"
+          cy="50"
+          r="48"
+          pathLength="1"
+          :style="{ animationDuration: delay + 'ms' }"
+        />
+      </svg>
       <strong>{{ label }}</strong>
       <small>{{
-        preview ? directions[current] : selected ? '松开执行' : current >= 0 ? '未设置' : '松开取消'
+        preview
+          ? directions[current]
+          : current >= 0 && !selected
+            ? '未设置'
+            : retained
+              ? selected
+                ? '悬停或点击'
+                : '移出关闭'
+              : selected
+                ? '松开执行'
+                : '松开保留'
       }}</small>
     </div>
   </main>
@@ -67,6 +93,23 @@ const props = defineProps<{
 const emit = defineEmits<{ choose: [number]; menu: [number] }>()
 const directions = ['上', '右上', '右', '右下', '下', '左下', '左', '左上']
 const active = ref(-1)
+const retained = ref(false)
+const delay = ref(350)
+let session = 0
+/**
+ * Only the live overlay accepts direct clicks. The host resolves the sector from coordinates.
+ * @param event Primary pointer press inside the displayed wheel.
+ * @returns Nothing.
+ */
+function clickWheel(event: PointerEvent) {
+  if (props.preview || !retained.value || event.button !== 0) return
+  event.preventDefault()
+  window.ztools.wheelClick(
+    session,
+    event.clientX - window.innerWidth / 2,
+    event.clientY - window.innerHeight / 2
+  )
+}
 const prefs = ref(defaults)
 const settings = computed(() => props.preview?.prefs ?? prefs.value)
 const current = computed(() => props.preview?.selected ?? active.value)
@@ -83,8 +126,19 @@ const label = computed(
 )
 if (!props.preview)
   window.ztools.onSuperPanelData(
-    (data: { prefs?: WheelSettings; type: string; commands?: any[]; selected?: number }) => {
+    (data: {
+      prefs?: WheelSettings
+      type: string
+      commands?: any[]
+      selected?: number
+      id?: number
+      dwellMs?: number
+    }) => {
+      if (data.type === 'retain') retained.value = true
       if (data.type === 'wheel') {
+        session = data.id ?? 0
+        delay.value = data.dwellMs ?? 350
+        retained.value = false
         failed.value.clear()
         prefs.value = data.prefs ?? defaults
         live.value = data.commands ?? []
@@ -153,6 +207,28 @@ path {
   cursor: pointer;
   min-width: 12%;
   min-height: 12%;
+}
+.dwell {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: rotate(-90deg);
+}
+.dwell circle {
+  fill: none;
+  stroke: #9ad4ff;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  animation: fillDwell linear both;
+}
+@keyframes fillDwell {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 .preview .spoke:hover,
 .preview .spoke:focus-visible {

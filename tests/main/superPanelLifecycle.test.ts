@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   translate: vi.fn(),
   send: vi.fn(),
   simulate: vi.fn(),
+  ignoreHotkeys: vi.fn(() => false),
   active: vi.fn(),
   browserWindow: vi.fn()
 }))
@@ -49,7 +50,9 @@ vi.mock('../../src/main/core/commandLauncher/index.js', () => ({ launchApp: vi.f
 vi.mock('../../src/main/api/shared/database.js', () => ({
   default: { dbGet: mocks.dbGet, dbPut: mocks.dbPut }
 }))
-vi.mock('../../src/main/core/dndManager.js', () => ({ default: {} }))
+vi.mock('../../src/main/core/dndManager.js', () => ({
+  default: { shouldIgnoreHotkeys: mocks.ignoreHotkeys }
+}))
 vi.mock('../../src/main/api/renderer/plugins.js', () => ({
   default: { getDisabledPluginSet: () => new Set() }
 }))
@@ -184,13 +187,16 @@ it('dispatches wheel shortcuts once and rejects changed owners or a cancelled se
     origin: { x: 32, y: 200 },
     press: { x: 32, y: 200 },
     radius: 38,
+    outer: 140,
+    entered: true,
+    retained: false,
     selected: 0,
     owner: 42,
     started: Date.now(),
     slots: [{ type: 'panel-hotkey', name: 'test', path: 'Win+V', hotkeyMode: 'global' }],
     info: { hwnd: 42 }
   }
-  const release = { kind: 'end', x: 32, y: 20, owner: 42 }
+  const release = { kind: 'end', x: 32, y: 100, owner: 42 }
   mocks.active.mockReturnValue({ hwnd: 42 })
   mocks.simulate.mockReturnValue(true)
   wheel.wheelSession = s
@@ -198,6 +204,11 @@ it('dispatches wheel shortcuts once and rejects changed owners or a cancelled se
   wheel.wheelInput(release)
   wheel.wheelSession = s
   wheel.wheelInput({ ...release, owner: 88 })
+  wheel.wheelSession = { ...s }
+  wheel.wheelInput({ ...release, y: 20 })
+  wheel.wheelSession = { ...s }
+  mocks.ignoreHotkeys.mockReturnValueOnce(true)
+  wheel.wheelInput(release)
   expect(mocks.simulate).not.toHaveBeenCalled()
   wheel.wheelSession = s
   wheel.wheelInput(release)

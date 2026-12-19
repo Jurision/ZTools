@@ -140,7 +140,7 @@
       {{
         error ||
         (settings
-          ? '虚线为取消区域，缩小轮盘时会限制取消区域和图标大小。'
+          ? '虚线内松开保留轮盘，移出外圈关闭。缩小轮盘时会限制中心区域和图标大小。'
           : '拖动图标换位，或把面板收藏拖入轮盘。右键可编辑或移出。')
       }}
     </footer>
@@ -188,7 +188,7 @@ const controls = computed(() => {
   return [
     { key: 'holdMs', label: '长按时间', unit: 'ms', min: 150, max: 800, step: 10 },
     { key: 'diameter', label: '轮盘直径', unit: 'px', min: 200, max: 450, step: 2 },
-    { key: 'deadZone', label: '取消半径', unit: 'px', min: 15, max: cap.deadZone, step: 1 },
+    { key: 'deadZone', label: '中心半径', unit: 'px', min: 15, max: cap.deadZone, step: 1 },
     { key: 'iconSize', label: '图标大小', unit: 'px', min: 20, max: cap.iconSize, step: 1 }
   ] as const
 })
