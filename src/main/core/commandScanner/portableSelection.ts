@@ -1,7 +1,62 @@
 import path from 'node:path'
 import type { Command } from './types'
 const win = path.win32
+export const indexSource = '@indexed'
+/**
+ * Bound metadata work to plausible stand-alone products. The helper still checks PE, power and junctions.
+ * @param items Local index names only.
+ * @param roots Configured search roots.
+ * @param accepted Manually confirmed entries get first priority.
+ * @returns Bounded, distinct candidates for an off-thread metadata read.
+ */
+export function indexedCandidates(
+  items: { name: string; dir: string }[],
+  roots: string[],
+  accepted: string[]
+) {
+  const result = new Map<string, { path: string; external: boolean }>()
+  const configured = roots.map(key)
+  const approved = new Set(accepted.map(key))
+  /** Check one path before permitting local metadata inspection.
+   * @param file Candidate absolute path.
+   * @returns Nothing.
+   */
+  const add = (file: string) => {
+    if (
+      !/^[a-z]:\\[^\\]+\\.+\.exe$/i.test(file) ||
+      file.length > 255 ||
+      /[<>|"*?]/.test(file) ||
+      file.slice(2).includes(':') ||
+      /\\(?:\.([^\\]*)|windows|users\\public|windowsapps|programdata|appdata|temp|tmp|downloads?|desktop|documents|node_modules|plugins?|resources|drivers?|cache|logs?|backups?|installers?|sdk|libs?|system volume information|\$[^\\]+)\\/i.test(
+        file
+      )
+    )
+      return
+    const stem = win.parse(file).name
+    if (
+      stem.length < 3 ||
+      /setup|instal|helper|unins|update|service|crash|redist|debug|testhost|reporter|agent|plugin|daemon|bootstrap/i.test(
+        stem
+      )
+    )
+      return
+    const parent = win.basename(win.dirname(file))
+    const external = !configured.some((root) => key(file).startsWith(root + '\\'))
+    const match =
+      clean(parent) === clean(stem) ||
+      clean(win.basename(win.dirname(win.dirname(file)))) === clean(stem)
+    if (!match && !approved.has(key(file))) return
+    result.set(key(file), { path: file, external })
+  }
+  for (const a of accepted.slice(0, 80)) add(a)
+  for (const item of items) {
+    if (result.size >= 160) break
+    if (!item.name.includes('\\')) add(win.join(item.dir, item.name))
+  }
+  return [...result.values()]
+}
 export interface Entry {
+  external?: boolean
   root: string
   group: string
   path: string
@@ -219,7 +274,7 @@ export function selectApps(
       stem = win.parse(e.path).name,
       id = clean(stem)
     if (
-      !roots.has(key(e.root)) ||
+      (e.root !== indexSource && !roots.has(key(e.root))) ||
       inventory.issues.some((r) => key(r) === key(e.root)) ||
       paths.has(file) ||
       ignore.has(file) ||
@@ -299,31 +354,33 @@ export function selectApps(
       (/launcher/i.test(stem) ? 18 : 0)
     const reason = explicit
       ? ''
-      : script
-        ? '脚本入口'
-        : link
-          ? '快捷方式，确认后保留原参数'
-          : duplicate || names.has(clean(name))
-            ? '可能是其他安装副本'
-            : weak
-              ? '可能是附属工具'
-              : !e.gui &&
-                  !(match && label === id && companion.has(key(win.dirname(e.path)) + '|' + id))
-                ? '命令行或特殊入口'
-                : system && !match
-                  ? '系统目录中的工具'
-                  : !match &&
-                      (!label ||
-                        !product ||
-                        !e.gui ||
-                        !folder ||
-                        /srv$|single$|[._-]setup/i.test(stem))
-                    ? '需确认主程序'
-                    : !related && !product
-                      ? '缺少产品信息'
-                      : !match && !related && !label.startsWith(folder)
-                        ? '目录与程序名称不一致'
-                        : ''
+      : e.external
+        ? '应用目录外的索引入口，请确认来源'
+        : script
+          ? '脚本入口'
+          : link
+            ? '快捷方式，确认后保留原参数'
+            : duplicate || names.has(clean(name))
+              ? '可能是其他安装副本'
+              : weak
+                ? '可能是附属工具'
+                : !e.gui &&
+                    !(match && label === id && companion.has(key(win.dirname(e.path)) + '|' + id))
+                  ? '命令行或特殊入口'
+                  : system && !match
+                    ? '系统目录中的工具'
+                    : !match &&
+                        (!label ||
+                          !product ||
+                          !e.gui ||
+                          !folder ||
+                          /srv$|single$|[._-]setup/i.test(stem))
+                      ? '需确认主程序'
+                      : !related && !product
+                        ? '缺少产品信息'
+                        : !match && !related && !label.startsWith(folder)
+                          ? '目录与程序名称不一致'
+                          : ''
     const bucket = key(win.join(e.root, e.group || stem))
     const group = candidates.get(bucket) || []
     group.push({ entry: e, name, score, reason, weak })
@@ -374,7 +431,7 @@ export function selectApps(
         portableRoot: e.root,
         portableGroup: e.group,
         portableStamp: e.born,
-        ...(baseline.includes(key(e.root)) || (explicit && !previous)
+        ...(e.root === indexSource || baseline.includes(key(e.root)) || (explicit && !previous)
           ? { unknownOriginalDate: true }
           : {})
       })

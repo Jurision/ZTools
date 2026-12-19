@@ -52,6 +52,25 @@ try {
     $report=@(& "$PSScriptRoot/storage-preview.ps1" -Workspaces @($work))
     if($report.Count -ne 7 -or @($report|Where-Object Reason -eq 'review').Count -ne 2 -or
        !(Test-Path $old) -or !(Test-Path $new)){throw 'Bad preview'}
+    . "$PSScriptRoot/storage-maintain.ps1"
+    $oldFolder=Join-Path $work 'backups/20240101-000000'
+    $rows=@(
+        @{Reason='review';Kind='backups';Folder=$oldFolder}
+        @{Reason='reference';Kind='releases';Folder=(Join-Path $work 'releases/20240102-000000')}
+        @{Reason='review';Kind='backups';Folder=(Join-Path $testRoot 'backups/20240101-000000')}
+        @{Reason='review';Kind='releases';Folder=(Join-Path $work 'releases/20240130-000000')}
+    )
+    $eligible=@(Get-RetentionCandidates $rows $work ([datetime]'2024-02-01'))
+    if($eligible.Count -ne 1 -or $eligible[0] -ne $oldFolder){throw 'Retention scope regression'}
+    $cold=Join-Path $testRoot 'archive'
+    $synthetic=Join-Path $testRoot 'demo\backups\20240101-000000'
+    $null=New-Item -ItemType Directory -Path $cold,(Join-Path $synthetic 'profile') -Force
+    Set-Content -LiteralPath (Join-Path $synthetic 'profile\sample.txt') -Value 'sample'
+    Copy-VerifiedArchive $synthetic $cold
+    if((Get-Content (Join-Path $cold 'backups-20240101-000000\profile\sample.txt')) -ne 'sample'){throw 'archive missing'}
+    $refused=$false
+    try{Copy-VerifiedArchive $synthetic $cold}catch{$refused=$true}
+    if(!$refused -or !(Test-Path $synthetic)){throw 'archive overwrite'}
     Write-Output 'Recovery, launcher redirection and read-only retention checks passed'
 } finally {
     $resolved=(Resolve-Path -LiteralPath $testRoot).Path

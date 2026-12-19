@@ -36,6 +36,12 @@ const homeRoutes: MenuRouterItemType[] = [
     }
   },
   {
+    path: '/mouseControls',
+    name: 'MouseControls',
+    component: () => import('@/components/MouseControls.vue'),
+    meta: { menu: { label: '鼠标操作', icon: 'i-z-settings' } }
+  },
+  {
     path: '/shortcuts',
     name: 'Shortcuts',
     component: () => import('@/views/ShortcutsSetting/ShortcutsSetting.vue'),

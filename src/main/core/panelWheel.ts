@@ -1,3 +1,4 @@
+import type { MousePrefs } from '../../shared/mouseControls'
 import { createConnection, type Socket } from 'node:net'
 import type { PanelEntry } from './superPanelShortcuts'
 
@@ -37,17 +38,34 @@ export function wheelHit(state: WheelPointer, point: Point): number | null {
  * @param state Current gesture including the active sector.
  * @param sector Latest hit, -1 in the center.
  * @param now Monotonic timestamp.
+ * @param delay Required dwell in milliseconds, or zero for click-only mode.
  * @returns Whether the occupied sector can fire now.
  */
-export function dwellReady(state: WheelPointer, sector: number, now: number) {
+export function dwellReady(state: WheelPointer, sector: number, now: number, delay = dwellMs) {
   if (sector !== state.selected) {
     state.selected = sector
     state.since = now
   }
-  return state.retained && sector >= 0 && now - state.since >= dwellMs
+  return state.retained && sector >= 0 && delay > 0 && now - state.since >= delay
 }
 export type Point = { x: number; y: number }
-export type Edge = Point & { kind: 'begin' | 'end' | 'cancel'; owner: number }
+export type Edge = Point & { kind: 'begin' | 'end' | 'cancel' | 'next' | 'prev'; owner: number }
+/** Validate complete pages, including legacy single-page layouts.
+ * @param n Stored positions.
+ * @returns True for one to eight pages.
+ */
+export function validPageSize(n: number) {
+  return n >= 8 && n <= 64 && n % 8 === 0
+}
+/** Pad the trailing positions of a group without moving the original pins.
+ * @param entries Active favorites or group members.
+ * @returns Eight positions per page.
+ */
+export function wheelPages(entries: Slot[]): Slot[][] {
+  return Array.from({ length: Math.max(1, Math.ceil(entries.length / 8)) }, (_, p) =>
+    Array.from({ length: 8 }, (_, i) => entries[p * 8 + i] ?? null)
+  )
+}
 export const wheelKey = 'super-panel-wheel-v1'
 export const profileKey = 'super-panel-wheel-profiles-v1'
 
@@ -66,14 +84,15 @@ export function appKey(value?: string): string {
 }
 
 /**
- * Only persisted eight-slot arrays qualify as application-specific layouts.
+ * Require complete eight-direction pages for application-specific layouts.
  * @param data Saved local profiles.
  * @returns Validated application map.
  */
 export function wheelProfiles(data: unknown): Record<string, Slot[]> {
   return Object.fromEntries(
     Object.entries(data && typeof data === 'object' ? data : {}).filter(
-      ([key, slots]) => key && key === appKey(key) && Array.isArray(slots) && slots.length === 8
+      ([key, slots]) =>
+        key && key === appKey(key) && Array.isArray(slots) && validPageSize(slots.length)
     )
   )
 }
@@ -82,10 +101,14 @@ export function wheelProfiles(data: unknown): Record<string, Slot[]> {
  * Frame exclusions separately from the original delay byte. Repeat delay last for older helpers.
  * @param ms Hold delay.
  * @param names Excluded apps, never full paths.
+ * @param prefs Optional validated physical button behavior.
  * @returns Bounded wire data.
  */
-export function mouseSettings(ms: number, names: string[] = []) {
-  const list = [...new Set(names.map(appKey).filter(Boolean))].join('|')
+export function mouseSettings(ms: number, names: string[] = [], prefs?: MousePrefs) {
+  const flags = prefs
+    ? ['?' + [prefs.copyMs, +prefs.tapVoice, +prefs.holdWheel, +prefs.swap, prefs.voice].join(',')]
+    : []
+  const list = [...flags, ...new Set(names.map(appKey).filter(Boolean))].join('|')
   const delay = Buffer.from([Math.round(ms / 10)])
   return Buffer.byteLength(list) > 65535
     ? delay
@@ -144,17 +167,34 @@ export function wheelBounds(
  * @param pins Current panel shortcuts.
  * @param stored Independent wheel snapshot.
  * @param disabled Disabled plugin paths.
- * @returns Eight positions and the available import targets.
+ * @returns Complete pages and the available import targets.
  */
 export function wheelLayout(pins: PanelEntry[], stored: unknown, disabled: Set<string>) {
   const choices = (Array.isArray(pins) ? pins : [])
     .flatMap((p) => (p?.isFolder ? (p.items ?? []) : [p]))
     .filter((p) => p?.path && !p.isFolder && !(p.type === 'plugin' && disabled.has(p.path)))
   const saved = Array.isArray(stored) ? stored : choices
-  const slots: Slot[] = Array.from({ length: 8 }, (_, i) =>
-    saved[i]?.path && !saved[i].isFolder ? saved[i] : null
+  const folders = (Array.isArray(pins) ? pins : [])
+    .filter((p) => p?.isFolder && p.id && Array.isArray(p.items))
+    .map((p) => ({
+      name: p.name,
+      id: p.id,
+      isFolder: true,
+      path: 'wheel-group:' + p.id,
+      items: p.items!.filter(
+        (item) =>
+          item?.path && !item.isFolder && !(item.type === 'plugin' && disabled.has(item.path))
+      )
+    }))
+  const slots: Slot[] = Array.from(
+    { length: Array.isArray(stored) && validPageSize(saved.length) ? saved.length : 8 },
+    (_, i) => {
+      const item = saved[i]
+      if (item?.isFolder) return folders.find((f) => f.id === item.id) ?? null
+      return item?.path ? item : null
+    }
   )
-  return { slots, choices }
+  return { slots, choices: [...folders, ...choices] }
 }
 
 /**
@@ -164,7 +204,7 @@ export function wheelLayout(pins: PanelEntry[], stored: unknown, disabled: Set<s
  * @returns Physical coordinates and owner, or null for stale or malformed input.
  */
 export function parseEdge(line: string, now: number): Edge | null {
-  const m = /^(begin|end|cancel) (-?\d{1,6}) (-?\d{1,6}) (\d{1,10}) (\d{13})$/.exec(line)
+  const m = /^(begin|end|cancel|next|prev) (-?\d{1,6}) (-?\d{1,6}) (\d{1,10}) (\d{13})$/.exec(line)
   if (!m || !Number(m[4]) || Math.abs(now - Number(m[5])) > 1000) return null
   return { kind: m[1] as Edge['kind'], x: Number(m[2]), y: Number(m[3]), owner: Number(m[4]) }
 }
@@ -178,8 +218,9 @@ export function parseEdge(line: string, now: number): Edge | null {
  */
 export function listenWheel(
   ready: (
-    update: (ms: number, names?: string[]) => void,
-    retain: (active: boolean) => void
+    update: (ms: number, names?: string[], prefs?: MousePrefs) => void,
+    retain: (active: boolean) => void,
+    visible: (active: boolean) => void
   ) => void,
   receive: (edge: Edge) => void,
   cancel: () => void
@@ -199,12 +240,15 @@ export function listenWheel(
     stream.setEncoding('utf8')
     stream.on('connect', () =>
       ready(
-        (ms, names) => {
-          if (!stream.destroyed && stream.writable) stream.write(mouseSettings(ms, names))
+        (ms, names, prefs) => {
+          if (!stream.destroyed && stream.writable) stream.write(mouseSettings(ms, names, prefs))
         },
         (active) => {
           // Reserved control bytes outside the delay range and the UTF-8 settings frame.
           if (!stream.destroyed && stream.writable) stream.write(Buffer.from([active ? 254 : 255]))
+        },
+        (active) => {
+          if (!stream.destroyed && stream.writable) stream.write(Buffer.from([active ? 252 : 253]))
         }
       )
     )

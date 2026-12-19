@@ -1,3 +1,4 @@
+import { loadEverythingEndpoint, queryEverything } from '../fileSearch/everythingClient'
 import { app } from 'electron'
 import { stat } from 'node:fs/promises'
 import { watch, type FSWatcher } from 'node:fs'
@@ -8,6 +9,8 @@ import { toZToolsIconUrl } from '../../common/iconUtils'
 import { isBackgroundTest } from '../backgroundTestMode'
 import {
   key,
+  indexedCandidates,
+  indexSource,
   settings,
   reconcile,
   selectApps,
@@ -86,6 +89,7 @@ export class PortableDiscovery {
   private known?: () => Command[]
   private save?: (options: Options & { observed: string[] }) => void
   private observed: string[] = []
+  private lastIndexScan = 0
   private busy = false
   private failed = false
 
@@ -200,6 +204,50 @@ export class PortableDiscovery {
             'resources',
             'windows-portable-apps.ps1'
           )
+          // Use the running index on full scans and throttle directory notifications. No polling.
+          let indexed: ReturnType<typeof indexedCandidates> | undefined
+          if (!storeOnly && (!changes || Date.now() - this.lastIndexScan >= 60000)) {
+            this.lastIndexScan = Date.now()
+            try {
+              const endpoint = await loadEverythingEndpoint()
+              if (endpoint) {
+                const result = await queryEverything(
+                  endpoint,
+                  {
+                    search:
+                      'ext:exe !"\\Windows\\" !"\\AppData\\" !"\\Program Files\\" !"\\Program Files (x86)\\" !"\\node_modules\\" !"\\ProgramData\\" !"\\Downloads\\" !"\\.local-work\\"',
+                    count: 4096,
+                    recentFirst: false,
+                    namesOnly: true
+                  },
+                  undefined,
+                  3000
+                )
+                // Bound each turn of the UI process while filtering a large executable index.
+                const found = new Map<string, { path: string; external: boolean }>()
+                for (
+                  let offset = 0;
+                  offset < Math.max(1, result.items.length) && found.size < 160;
+                  offset += 256
+                ) {
+                  if (generation !== this.generation || !this.active) return
+                  const batch = result.items.slice(offset, offset + 256)
+                  for (const entry of indexedCandidates(
+                    batch,
+                    options.roots,
+                    offset === 0 ? options.accepted : []
+                  )) {
+                    found.set(key(entry.path), entry)
+                    if (found.size >= 160) break
+                  }
+                  await new Promise<void>((resolve) => setImmediate(resolve))
+                }
+                indexed = [...found.values()]
+              }
+            } catch {
+              /* A missing optional index must not affect ordinary discovery. */
+            }
+          }
           const cmd = run(
             path.join(
               process.env.SystemRoot || 'C:\\Windows',
@@ -215,6 +263,7 @@ export class PortableDiscovery {
           cmd.child.stdin?.end(
             JSON.stringify({
               roots,
+              indexed,
               store: !changes || storeOnly,
               known: this.known?.()
                 .filter((a) => a.path.startsWith('uwp:'))
@@ -225,10 +274,11 @@ export class PortableDiscovery {
           if (!this.active || generation !== this.generation) return
           const done: string[] = result.done
           this.observe(done)
+          if (indexed) done.push(indexSource)
           const before = this.inventory
           this.inventory = {
-            rows: reconcile(before.rows, result.rows, done, changes || new Map()).filter((e) =>
-              options.roots.includes(e.root)
+            rows: reconcile(before.rows, result.rows, done, changes || new Map()).filter(
+              (e) => e.root === indexSource || options.roots.includes(e.root)
             ),
             store:
               (!changes || storeOnly) && Array.isArray(result.store) ? result.store : before.store,

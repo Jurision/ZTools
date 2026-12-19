@@ -32,6 +32,10 @@ static class HelperSelfTest {
             using(var client=new System.IO.Pipes.NamedPipeClientStream(".",key,System.IO.Pipes.PipeDirection.InOut)){
                 client.Connect(2000);
                 if(!System.Threading.SpinWait.SpinUntil(()=>wheel.Connected,1000))throw new Exception("No wheel session");
+                var packet=System.Text.Encoding.UTF8.GetBytes("\0?450,0,1,0,Win+Ctrl+B|Game.exe\n");
+                client.Write(packet,0,packet.Length);client.WriteByte(252);client.Flush();
+                if(!System.Threading.SpinWait.SpinUntil(()=>wheel.Visible&&WheelPipe.CopyMs==450&&WheelPipe.VoiceKeys[2]==66&&!wheel.TapVoice&&wheel.Excluded.Length==1,1000))throw new Exception("Missing settings");
+                client.WriteByte(253);
                 client.WriteByte(254);client.Flush();
                 if(!System.Threading.SpinWait.SpinUntil(()=>wheel.Retained,1000))throw new Exception("Retained state missing");
                 client.WriteByte(255);client.Flush();

@@ -1277,6 +1277,7 @@ window.ztools = {
         showRecentInSearch
       ),
     // 通知主渲染进程更新匹配推荐配置
+    mouseControls: async (draft) => electron.ipcRenderer.invoke('internal:mouse-controls', draft),
     updateQuickSearchSettings: async (value) =>
       electron.ipcRenderer.invoke('internal:update-quick-search-settings', value),
     updateSearchSources: async (value) =>

@@ -8,6 +8,8 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
   selectApps,
+  indexedCandidates,
+  indexSource,
   previousPresence,
   settings,
   key,
@@ -68,6 +70,27 @@ function collect(
   return selectApps(existing, data, options, prior, (x) => x, baseline ? [key(root)] : [])
 }
 describe('directory discovery', () => {
+  it('supplements deep GUIs, isolates external paths, and suppresses tools and registered duplicates', () => {
+    const files = indexedCandidates(
+      [
+        'D:\\Apps\\Suite\\old\\deep\\Demo\\Demo.exe',
+        'E:\\Other\\Alpha\\Alpha.exe',
+        'D:\\Downloads\\Bad\\Bad.exe',
+        'D:\\Apps\\Setup\\Setup.exe',
+        'D:\\Apps\\Suite\\old\\deep\\Demo\\Demo.exe'
+      ].map((f) => ({ name: path.win32.basename(f), dir: path.win32.dirname(f) })),
+      [root],
+      []
+    )
+    expect(files.map((f) => f.external)).toEqual([false, true])
+    const entries = files.map((f) =>
+      entry(path.win32.parse(f.path).name, { ...f, root: indexSource })
+    )
+    const { added, pending } = collect(entries)
+    expect(added.map((a) => a.name)).toEqual(['Demo'])
+    expect(pending[0].name).toBe('Alpha')
+    expect(collect(entries, opts, added).added).toHaveLength(0)
+  })
   it('normalizes local subdirectories and refuses volumes, UNC and relative paths', () => {
     expect(
       settings(

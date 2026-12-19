@@ -21,6 +21,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test Windows mouse helper and wheel transport
+        shell: pwsh
+        run: ./tools/windows-input-helper/build.ps1 -Test -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ztools-helper-build')
       - uses: pnpm/action-setup@v4
         with:
           version: 10.33.0

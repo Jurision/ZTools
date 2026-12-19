@@ -62,6 +62,7 @@ function matchAtom(atom: string, item: FakeEverythingItem): boolean {
   if (!quoted) return lowerName.includes(atom.toLowerCase())
   const [, modifier, text] = quoted
   const value = text.toLowerCase()
+  if (modifier === 'parent') return path.win32.dirname(item.path).toLowerCase() === value
   if (modifier === 'filelist') return value.split('|').includes(item.path.toLowerCase())
   if (modifier === 'regex') return new RegExp(text, 'iu').test(name)
   if (modifier === 'wfn') return /[*?]/.test(text) ? wildcard(text).test(name) : lowerName === value

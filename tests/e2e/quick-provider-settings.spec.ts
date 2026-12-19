@@ -447,6 +447,20 @@ test('translation settings opens directly and saves isolated provider configurat
       await host.evaluate(async () => (await window.ztools.dbGet('settings-general')).quickSearch)
     ).toEqual(expectedQuick)
 
+    await inSettings(app, "location.hash='#/mouseControls'")
+    await expect
+      .poll(() => inSettings(app, "!!document.querySelector('.input-settings input[type=range]')"))
+      .toBe(true)
+    await inSettings(
+      app,
+      `(()=>{const slider=document.querySelector('.input-settings input[type=range]');slider.value=440;slider.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.input-settings .primary').click()})()`
+    )
+    await expect
+      .poll(() =>
+        host.evaluate(async () => (await window.ztools.dbGet('mouse-controls-v1'))?.copyMs)
+      )
+      .toBe(440)
+
     expect(
       await app.evaluate(({ BrowserWindow }) => ({
         requests: (globalThis as any).__providerFetchCount,

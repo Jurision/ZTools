@@ -236,7 +236,7 @@ sealed class VoiceSearch {
      * @param action Action name or deferred refresh callback.
      * @returns Virtual-key codes in press order.
      */
-    internal static ushort[] Chord(string action){return action=="stop"||action=="voice"?new ushort[]{0xa2,0x5b,0x41}:new ushort[]{0xa2,0x20};}
+    internal static ushort[] Chord(string action){return action=="stop"||action=="voice"?WheelPipe.VoiceKeys:new ushort[]{0xa2,0x20};}
     /**
      * Sends a shortcut and releases any partially injected key presses on failure.
      * @param keys Virtual-key codes in press order.
@@ -283,7 +283,7 @@ sealed class VoiceSearch {
             if(ending=="stop"){
                 // Toggle only a still-visible voice panel. Esc would clear/hide ZTools.
                 if(GetForegroundWindow()!=current||BusyKeys()||VoiceWindow()!=panel){log("voice-search: finish skipped (state changed)");return;}
-                log(SendChord(Chord("stop"))?"voice-search: sent stop (LeftCtrl+LeftWin+A)":"voice-search: stop input failed");
+                log(SendChord(Chord("stop"))?"voice-search: sent stop":"voice-search: stop input failed");
             }else log("voice-search: finish "+ending);
             return;
         }

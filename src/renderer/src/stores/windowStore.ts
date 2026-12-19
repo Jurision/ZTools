@@ -275,6 +275,27 @@ export const useWindowStore = defineStore('window', () => {
     )
   }
 
+  /** Retry only the explicitly selected failure without consuming another provider's quota.
+   * @param providerId Visible service identity.
+   * @returns Nothing.
+   */
+  function retryTranslation(providerId: string) {
+    const row = translations.value.find((t) => t.providerId === providerId)
+    if (
+      !row ||
+      row.status !== 'error' ||
+      row.reason ||
+      row.needsConfiguration ||
+      currentPlugin.value
+    )
+      return
+    const index = SEARCH_TRANSLATION_PROVIDERS.findIndex((t) => t.id === providerId)
+    translationControllers[index]?.updateInput(
+      row.source,
+      { hasAppMatches: false },
+      { explicit: true }
+    )
+  }
   /**
    * Invalidate in-memory translations when credentials or provider selection changes.
    * @returns No return value.
@@ -947,6 +968,7 @@ export const useWindowStore = defineStore('window', () => {
     scheduleSearchTranslation,
     invalidateSearchTranslation,
     translations,
+    retryTranslation,
     translateSearchInput,
     clearSearchTranslation,
     theme,
