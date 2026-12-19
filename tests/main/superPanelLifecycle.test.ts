@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { EventEmitter } from 'node:events'
+import { nativeMenuOwners } from '../../src/main/core/nativeMenuOwners.js'
 const mocks = vi.hoisted(() => ({
   on: vi.fn(),
   removeListener: vi.fn(),
@@ -8,10 +10,15 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   stop: vi.fn(),
   monitoring: false,
+  listen: vi.fn(),
+  acquire: vi.fn(() => true),
+  release: vi.fn(),
+  toDip: vi.fn((p: { x: number; y: number }) => p),
   cursor: vi.fn(() => ({ x: 10, y: 20 })),
   dbGet: vi.fn(),
   dbPut: vi.fn(),
   copied: vi.fn(),
+  manual: vi.fn(),
   translate: vi.fn(),
   send: vi.fn(),
   simulate: vi.fn(),
@@ -19,7 +26,14 @@ const mocks = vi.hoisted(() => ({
   active: vi.fn(),
   browserWindow: vi.fn()
 }))
-vi.mock('../../src/main/core/panelSelection', () => ({ readPanelSelection: mocks.copied }))
+vi.mock('../../src/main/core/panelSelection', () => ({
+  readPanelSelection: mocks.copied,
+  copyPanelSelection: mocks.manual
+}))
+vi.mock('uiohook-napi', () => ({ UiohookKey: { Escape: 1, Tab: 15 } }))
+vi.mock('../../src/main/core/globalInputManager.js', () => ({
+  default: { acquire: mocks.acquire, release: mocks.release, on: mocks.listen }
+}))
 vi.mock('electron', () => ({
   ipcMain: {
     on: mocks.on,
@@ -28,7 +42,7 @@ vi.mock('electron', () => ({
     removeHandler: mocks.removeHandler
   },
   BrowserWindow: mocks.browserWindow,
-  screen: { getCursorScreenPoint: mocks.cursor, screenToDipPoint: (p: unknown) => p }
+  screen: { getCursorScreenPoint: mocks.cursor, screenToDipPoint: mocks.toDip }
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 vi.mock('../../src/main/utils/appBundlePath', () => ({
@@ -58,7 +72,11 @@ vi.mock('../../src/main/api/renderer/plugins.js', () => ({
 }))
 vi.mock('../../src/main/managers/windowManager.js', () => ({ default: {} }))
 vi.mock('../../src/main/managers/clipboardManager.js', () => ({
-  default: { getLastCopiedSequence: () => 1, getLastCopiedContent: mocks.copied }
+  default: {
+    temporaryCancelWatch: vi.fn(),
+    getLastCopiedSequence: () => 1,
+    getLastCopiedContent: mocks.copied
+  }
 }))
 vi.mock('../../src/main/utils/windowUtils.js', () => ({
   applyWindowMaterial: vi.fn(),
@@ -76,6 +94,7 @@ let manager: SuperPanelManager
 beforeEach(() => {
   vi.stubEnv('ZTOOLS_BACKGROUND_TEST', '0')
   vi.clearAllMocks()
+  mocks.toDip.mockImplementation((p) => p)
   mocks.monitoring = false
   mocks.start.mockImplementation(() => {
     mocks.monitoring = true
@@ -92,7 +111,256 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+/**
+ * Stand in for a native topmost window, including cases where Windows never focuses it.
+ * @returns Inert window and the existing input dispatchers. No real hooks are started.
+ */
+function panelFixture() {
+  const model = manager as any
+  const panel = Object.assign(new EventEmitter(), {
+    webContents: { send: vi.fn(), isLoading: () => true },
+    isDestroyed: () => false,
+    isFocused: vi.fn(() => false),
+    isMinimized: () => false,
+    getNativeWindowHandle: () => Buffer.alloc(8),
+    getBounds: vi.fn(() => ({ x: -400, y: 40, width: 300, height: 220 })),
+    setBounds: vi.fn(),
+    setMinimumSize: vi.fn(),
+    show: vi.fn(),
+    focus: vi.fn(),
+    hide: vi.fn(),
+    destroy: vi.fn(),
+    loadFile: vi.fn()
+  })
+  model.superPanelWindow = panel
+  model.panelState = 'open'
+  model.windowReady = true
+  const press = mocks.listen.mock.calls.find(([_, kind]) => kind === 'mousedown')![2]
+  const key = mocks.listen.mock.calls.find(([_, kind]) => kind === 'keydown')![2]
+  return { model, panel, press, key }
+}
+
+describe.runIf(process.platform === 'win32')('super panel dismissal', () => {
+  it.each(['favorites', 'text', 'manual'])(
+    'dismisses unfocused %s on outside down in display units, never on drag release',
+    (kind) => {
+      const { model, panel, press } = panelFixture()
+      if (kind !== 'favorites') model.currentClipboardContent = { type: 'text', text: 'fixture' }
+      model.currentWindowInfo = { app: 'Demo.exe' }
+      mocks.toDip.mockImplementation(({ x, y }) => ({ x: x / 2, y: y / 2 }))
+      press({ x: -800, y: 80 })
+      press({ x: -202, y: 518 })
+      expect(mocks.listen.mock.calls.some(([, event]) => event === 'mouseup')).toBe(false)
+      panel.getBounds.mockReturnValue({ x: -400, y: 40, width: 440, height: 320 })
+      press({ x: 48, y: 600 })
+      expect(panel.hide).not.toHaveBeenCalled()
+      press({ x: 80, y: 600 })
+      expect(panel.hide).toHaveBeenCalledOnce()
+      expect(model.currentClipboardContent).toBeNull()
+      press({ x: 80, y: 600 })
+      expect(panel.hide).toHaveBeenCalledOnce()
+    }
+  )
+
+  it('protects popups, pickers and focused Escape for nested views', () => {
+    const { model, panel, press, key } = panelFixture()
+    model.pickingPanelAsset = true
+    press({ x: 200, y: 450 })
+    key({ keycode: 1 })
+    model.pickingPanelAsset = false
+    nativeMenuOwners.add(panel.webContents as any)
+    press({ x: 200, y: 450 })
+    nativeMenuOwners.delete(panel.webContents as any)
+    panel.isFocused.mockReturnValue(true)
+    key({ keycode: 1 })
+    expect(panel.hide).not.toHaveBeenCalled()
+    panel.isFocused.mockReturnValue(false)
+    key({ keycode: 1 })
+    expect(panel.hide).toHaveBeenCalledOnce()
+  })
+
+  it('cancels a first load even before the panel exists', async () => {
+    const { model, press } = panelFixture()
+    model.superPanelWindow = null
+    let finish!: (data: unknown) => void
+    mocks.copied.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const pending = model.onMouseTriggerAsync({ x: 1, y: 2 })
+    press({ x: 60, y: 60 })
+    finish({ type: 'text', text: 'fixture' })
+    await pending
+    expect(mocks.browserWindow).not.toHaveBeenCalled()
+    expect(mocks.translate).not.toHaveBeenCalled()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(model.panelState).toBe('idle')
+  })
+
+  it('discards the open wheel editor on blur even after the selection session ended', () => {
+    const { model, panel } = panelFixture()
+    model.superPanelWindow = null
+    mocks.browserWindow.mockImplementationOnce(function () {
+      return panel
+    })
+    model.resolveBounds = () => panel.getBounds()
+    model.showWindow(1, 2)
+    model.endSelection()
+    model.wheelOptions = []
+    model.pickingPanelAsset = true
+    panel.emit('blur')
+    expect(panel.destroy).not.toHaveBeenCalled()
+    model.pickingPanelAsset = false
+    panel.emit('blur')
+    expect(panel.destroy).toHaveBeenCalledOnce()
+    expect(model.superPanelWindow).toBeNull()
+    expect(model.wheelOptions).toBeUndefined()
+  })
+
+  it('ignores a first paint after blur and refocuses on the next real summon', () => {
+    const { model, panel, press } = panelFixture()
+    model.superPanelWindow = null
+    mocks.browserWindow.mockImplementationOnce(function () {
+      return panel
+    })
+    model.resolveBounds = () => panel.getBounds()
+    model.showWindow(1, 2)
+    panel.emit('blur')
+    expect(panel.hide).toHaveBeenCalledOnce()
+    panel.emit('ready-to-show')
+    expect(panel.show).not.toHaveBeenCalled()
+    model.panelState = 'open'
+    panel.isFocused.mockReturnValue(true)
+    model.presentPanel(panel)
+    expect(panel.focus).toHaveBeenCalledOnce()
+    press({ x: 800, y: 800 })
+    expect(panel.hide).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards the same text from an earlier search and translation after reopening', async () => {
+    const { model, panel, press } = panelFixture()
+    const old = model.selectionGeneration
+    let finish!: (data: unknown) => void
+    mocks.translate.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const pending = model.requestTranslation('fixture')
+    press({ x: 100, y: 200 })
+    model.panelState = 'open'
+    const content = { type: 'text', text: 'fixture' }
+    model.currentClipboardContent = content
+    const reply = mocks.on.mock.calls.find(([name]) => name === 'super-panel-search-result')![1]
+    reply({}, { requestId: old, clipboardContent: content, results: [] })
+    finish({ text: 'delayed' })
+    await pending
+    expect(panel.webContents.send).not.toHaveBeenCalled()
+    reply({}, { requestId: model.selectionGeneration, clipboardContent: content, results: [] })
+    expect(panel.webContents.send).toHaveBeenCalledOnce()
+  })
+
+  it('does not reshow a manually hidden panel after an outside dismissal', async () => {
+    const { model, panel, press } = panelFixture()
+    model.hotkeyTarget = { hwnd: 45, pid: 77 }
+    mocks.active.mockReturnValue({ hwnd: 45, pid: 77 })
+    panel.isFocused.mockReturnValue(true)
+    mocks.manual.mockImplementationOnce(async () => {
+      press({ x: 0, y: 1 })
+      return { text: 'late' }
+    })
+    await model.copySelectionFromPanel(panel.webContents)
+    expect(panel.show).not.toHaveBeenCalled()
+    expect(panel.webContents.send).not.toHaveBeenCalled()
+    expect(model.panelState).toBe('idle')
+  })
+
+  it('reacts to keyboard switches and a changed foreground when blur is missing', () => {
+    vi.useFakeTimers()
+    try {
+      const { model, panel, key } = panelFixture()
+      key({ altKey: true, keycode: 15 })
+      expect(panel.hide).toHaveBeenCalledOnce()
+      model.hotkeyTarget = { hwnd: 22, pid: 77 }
+      model.panelState = 'open'
+      mocks.active.mockReturnValue({ hwnd: 22 })
+      model.presentPanel(panel)
+      vi.advanceTimersByTime(250)
+      expect(panel.hide).toHaveBeenCalledOnce()
+      mocks.active.mockReturnValue({ hwnd: 33 })
+      vi.advanceTimersByTime(250)
+      expect(panel.hide).toHaveBeenCalledTimes(2)
+      expect(model.foregroundTimer).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('registers once, releases only the dismissal subscriber and ignores late clicks', () => {
+    const { panel, press } = panelFixture()
+    manager.updateConfig({ enabled: true, mouseButton: 'right', longPressMs: 500 })
+    expect(mocks.acquire).toHaveBeenCalledOnce()
+    expect(mocks.listen).toHaveBeenCalledTimes(2)
+    manager.cleanup()
+    manager.cleanup()
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith('super-panel-dismiss')
+    press({ x: 500, y: 0 })
+    expect(panel.hide).not.toHaveBeenCalled()
+  })
+})
+
 describe('super panel shutdown', () => {
+  it.runIf(process.platform === 'win32')(
+    'restricts explicit copies to the panel, returning actions locally without translation or plugin search',
+    async () => {
+      const model = manager as any
+      const sender = { send: vi.fn() }
+      const panel = {
+        webContents: sender,
+        isDestroyed: () => false,
+        isFocused: () => true,
+        isMinimized: () => false,
+        getBounds: () => ({ x: 1, y: 2, width: 300, height: 280 }),
+        hide: vi.fn(),
+        show: vi.fn(),
+        focus: vi.fn(),
+        setBounds: vi.fn(),
+        destroy: vi.fn()
+      }
+      model.hotkeyTarget = { hwnd: 45, pid: 77 }
+      model.superPanelWindow = panel
+      model.windowReady = true
+      const copy = mocks.handle.mock.calls.find(
+        ([name]) => name === 'super-panel:copy-selection'
+      )![1]
+      expect(await copy({ sender: {} })).toBeTruthy()
+      expect(mocks.manual).not.toHaveBeenCalled()
+      mocks.active.mockReturnValue({ hwnd: 45, pid: 77 })
+      mocks.manual.mockResolvedValueOnce({ text: 'fixture' })
+      expect(await copy({ sender })).toBe('')
+      expect(mocks.manual).toHaveBeenCalledTimes(1)
+      expect(sender.send).toHaveBeenCalledWith(
+        'super-panel-data',
+        expect.objectContaining({
+          type: 'search',
+          clipboardContent: { type: 'text', text: 'fixture' }
+        })
+      )
+      expect(mocks.translate).not.toHaveBeenCalled()
+      expect(mocks.send).not.toHaveBeenCalled()
+      mocks.manual.mockResolvedValueOnce({ error: 'no selection' })
+      expect(await copy({ sender })).toBe('no selection')
+      expect(model.currentClipboardContent).toBeNull()
+      mocks.manual.mockImplementationOnce(async () => {
+        model.selectionGeneration++
+        return { text: 'stale' }
+      })
+      expect(await copy({ sender })).toBeTruthy()
+      expect(sender.send).toHaveBeenCalledTimes(1)
+      model.superPanelWindow = null
+    }
+  )
   it('stops its mouse listener and removes exactly its owned IPC subscriptions once', () => {
     const ownedListeners = mocks.on.mock.calls.slice()
     const ownedHandlers = mocks.handle.mock.calls.map(([channel]) => channel)

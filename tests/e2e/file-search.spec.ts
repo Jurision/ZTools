@@ -654,6 +654,42 @@ test('isolated file search ranking, navigation, filters and safe actions', async
     await expect(host.locator('.search-input')).toHaveValue(explicitPath)
     await expect(rows.first()).toHaveAttribute('data-path', explicitPath)
 
+    await key(host, 'ArrowDown')
+    await key(host, ' ')
+    await expect(host.locator('.quick-file-view pre')).toHaveText('isolated fixture only')
+    await key(host, ' ')
+    await expect(host.locator('.quick-file-view')).toHaveCount(0)
+    if (process.platform === 'win32') {
+      const pdfPath = path.join(explicitDirectory, 'sample.pdf')
+      const data = await app.evaluate(async ({ BrowserWindow }) => {
+        const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } })
+        try {
+          await win.loadURL('data:text/html,<p>Isolated PDF</p>')
+          return (await win.webContents.printToPDF({})).toString('base64')
+        } finally {
+          win.destroy()
+        }
+      })
+      await fs.writeFile(pdfPath, Buffer.from(data, 'base64'))
+      await input(host, pdfPath)
+      await expect(rows.first()).toHaveAttribute('data-path', pdfPath)
+      await key(host, 'ArrowDown')
+      await key(host, ' ')
+      await expect
+        .poll(
+          () =>
+            host
+              .locator('.quick-file-view img')
+              .evaluateAll((images) => (images[0] as HTMLImageElement)?.naturalWidth || 0),
+          { timeout: 14000 }
+        )
+        .toBeGreaterThan(0)
+      await key(host, 'Escape')
+      await input(host, explicitPath)
+    }
+
+    await expect(host.locator('.search-input')).toHaveValue(explicitPath)
+
     // Entering file search replaces previous image/file matching badges as well as text.
     for (const attachment of [
       { type: 'image', data: 'data:image/png;base64,iVBORw0KGgo=' },

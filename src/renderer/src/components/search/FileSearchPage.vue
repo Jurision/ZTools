@@ -102,7 +102,7 @@
     </div>
     <div class="file-footer">
       回车 打开 · Ctrl+回车 打开所在文件夹 · Ctrl+Shift+C 复制路径 · 右键 更多操作 ·
-      用空格隔开多个词 · re: 开头按正则搜
+      方向键选中后空格预览 · 空格分词 · re: 开头按正则搜
     </div>
   </div>
 </template>

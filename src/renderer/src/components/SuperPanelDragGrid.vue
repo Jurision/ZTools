@@ -17,6 +17,7 @@ type Intent = { tile: HTMLElement; action: Drop }
 const emit = defineEmits<{
   dropItem: [source: string, target: string, action: Drop, originId?: string, inside?: boolean]
   dragging: [active: boolean]
+  movePage: [key: string, page: number, originId?: string]
   leaveFolder: []
   wheelOpen: []
   wheelDrop: [key: string, slot?: number]
@@ -255,6 +256,13 @@ function release(event: PointerEvent): void {
   const { originId } = pointer
   const inside = insideFolder
   const from = pointer.source.dataset.itemKey
+  const destination = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-panel-page]')
+    ?.dataset.panelPage
+  if (from && destination !== undefined) {
+    cancel()
+    emit('movePage', from, Number(destination), originId)
+    return
+  }
   if (overWheel && from) {
     const id = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-wheel-slot]')
       ?.dataset.wheelSlot

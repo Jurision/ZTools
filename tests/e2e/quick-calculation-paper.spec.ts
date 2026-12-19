@@ -119,6 +119,53 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
         )
       )
       .toContain('300,000')
+    // Replace the write boundary in this process. Verify the real PNG without touching the clipboard.
+    await app.evaluate(({ ipcMain, nativeImage }) => {
+      ipcMain.removeAllListeners('copy-image')
+      ipcMain.on('copy-image', (event, input) => {
+        ;(globalThis as any).paperSize = nativeImage.createFromDataURL(input).getSize()
+        event.returnValue = true
+      })
+    })
+    await inPaper(app!, `window.PaperHistory.active.flush();true`)
+    const menu = async (label: string) =>
+      inPaper(
+        app!,
+        `(()=>{
+      const row=document.querySelector('.history-row[aria-current=true]')
+      row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))
+      const btn=[...document.querySelectorAll('#paper-actions button')].find(x=>x.textContent===${JSON.stringify(label)})
+      btn.click()
+      return true
+    })()`
+      )
+    await menu('复制整份图片')
+    expect(
+      await inPaper(
+        app!,
+        `(()=>{
+      document.querySelector('.calc textarea').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))
+      const action=[...document.querySelectorAll('#paper-actions button')].find(btn=>btn.textContent==='复制本行图片')
+      action?.click()
+      return !!action
+    })()`
+      )
+    ).toBe(true)
+
+    await expect.poll(() => app!.evaluate(() => (globalThis as any).paperSize?.width)).toBe(960)
+    await menu('锁定稿纸')
+    await expect
+      .poll(() => inPaper(app!, 'document.querySelector(".calc textarea").readOnly'))
+      .toBe(true)
+    await menu('复制为新稿')
+    await expect
+      .poll(() => inPaper(app!, 'document.querySelector(".calc textarea").readOnly'))
+      .toBe(false)
+    expect(await inPaper(app!, 'document.querySelectorAll(".history-row.locked").length')).toBe(1)
+    await expect
+      .poll(() => inPaper(app!, 'document.querySelector(".calc .result").textContent'))
+      .toContain('300,000')
+
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((win) => win.isVisible())

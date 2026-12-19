@@ -17,7 +17,13 @@ export function normalizePanelFolders<T>(items: T[], remove?: (item: T) => boole
     if (folder?.isFolder && Array.isArray(folder.items)) {
       const children = normalizePanelFolders(folder.items, remove)
       if (children.length === 1) {
-        next.push(children[0])
+        // A released shortcut inherits the folder's page, including page zero.
+        next.push(
+          'panelPage' in folder ||
+            (children[0] && typeof children[0] === 'object' && 'panelPage' in children[0])
+            ? assignPanelPage({ ...children[0] }, panelPage(folder))
+            : children[0]
+        )
         changed = true
         continue
       }
@@ -48,4 +54,27 @@ export function undoPanelGroups<T>(
       restored.splice(index, 0, folder)
   }
   return restored
+}
+
+/**
+ * Legacy, malformed and out-of-range page numbers stay on the first page.
+ * @param item Stored command or folder.
+ * @returns Zero-based page index.
+ */
+export function panelPage(item: unknown): number {
+  const page = (item as { panelPage?: number })?.panelPage
+  return typeof page === 'number' && Number.isInteger(page) && page >= 0 && page < 8 ? page : 0
+}
+
+/**
+ * Assign an existing tile to a page without changing its identity or legacy first-page format.
+ * @param item Mutable tile or newly copied member.
+ * @param page Zero-based destination.
+ * @returns The same tile for insertion into a new position.
+ */
+export function assignPanelPage<T>(item: T, page: number): T {
+  const entry = item as T & { panelPage?: number }
+  if (page === 0) delete entry.panelPage
+  else entry.panelPage = page
+  return item
 }

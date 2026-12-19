@@ -62,6 +62,7 @@ export default defineConfig({
               ...['UIAutomationClient', 'UIAutomationTypes', 'WindowsBase'].map(
                 (name) => '/r:' + resolve(net, 'WPF', name + '.dll')
               ),
+              resolve(__dirname, 'scripts/local/PanelCopy.cs'),
               resolve(__dirname, 'scripts/local/PanelSelection.cs')
             ],
             { windowsHide: true, stdio: 'inherit' }

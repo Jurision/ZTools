@@ -263,15 +263,17 @@ export class ClipboardManager {
   }
 
   /**
-   * 暂停剪贴板监听 300ms，防止 paste API 写入剪贴板时自我触发
+   * Temporarily suppress self-generated clipboard events.
+   * @param duration Milliseconds to ignore, including explicit selection capture.
+   * @returns Nothing.
    */
-  public temporaryCancelWatch(): void {
+  public temporaryCancelWatch(duration = 300): void {
     if (this.cancelWatchTimeout) {
       clearTimeout(this.cancelWatchTimeout)
     }
     this.cancelWatchTimeout = setTimeout(() => {
       this.cancelWatchTimeout = null
-    }, 300)
+    }, duration)
   }
 
   // 更新配置

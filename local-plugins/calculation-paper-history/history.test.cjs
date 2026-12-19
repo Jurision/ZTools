@@ -731,3 +731,27 @@ test('new paper clears the query only after current changes have been saved', ()
   assert.equal(f.records.get(original).calcList[0].remark, '运费')
   assert.ok(f.history.visiblePapers().some((p) => p._id === f.store.currentId))
 })
+
+test('lock survives reopening and duplication preserves rows without inheriting protection', () => {
+  const { history, store, records, app, fail, recover } = fixture()
+  const id = store.currentId
+  app.state.calcList = [{ expression: '3×4', remark: '测试' }]
+  assert.ok(history.toggleLock(id))
+  assert.equal(fixture([...records.values()]).store.papers.find((x) => x._id === id).locked, true)
+  assert.equal(history.remove(id), false)
+  assert.equal(history.rename(id, 'change'), false)
+  assert.equal(history.save('change'), false)
+  assert.ok(history.duplicate(id))
+  assert.notEqual(store.currentId, id)
+  assert.ok(!store.current().locked)
+  assert.equal(store.current().calcList[0].remark, '测试')
+  app.state.calcList[0].expression = '7'
+  history.flush()
+  assert.equal(records.get(id).calcList[0].expression, '3×4')
+  fail()
+  assert.equal(history.toggleLock(id), false)
+  assert.equal(history.duplicate(id), false)
+  recover()
+  assert.ok(history.toggleLock(id))
+  assert.equal(records.get(id).locked, false)
+})
