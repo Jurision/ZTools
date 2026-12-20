@@ -331,3 +331,87 @@ describe('cross-source launch deduplication', () => {
     expect(result[0].aliases).toContain('NewProduct')
   })
 })
+
+describe('updater launch routes', () => {
+  const direct = {
+    name: 'Inbox',
+    path: 'C:/Menu/mail.lnk',
+    targetPath: 'C:/Mail/Inbox.exe',
+    launchSignature: 'default'
+  }
+  const via = { name: 'My Mail', path: 'C:/Menu/alias.lnk', targetPath: 'C:/Mail/Update.exe' }
+  const route = {
+    ...via,
+    targetExists: true,
+    launchSignature: 'update',
+    argumentSignature: 'mail',
+    processStartTarget: 'c:/MAIL/inbox.EXE'
+  }
+
+  it('folds different labels into one direct launch with both real links regardless of order', () => {
+    for (const input of [
+      [direct, via],
+      [via, direct]
+    ]) {
+      const rows = mergeInstalledApplications(input, [], [route])
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        ...direct,
+        aliases: ['My Mail'],
+        sourcePaths: [direct.path, via.path]
+      })
+      expect(rows[0].launchVariants?.map((x) => x.path)).toEqual([direct.path, via.path])
+      expect(rows[0].applicationId).toBe(
+        mergeInstalledApplications([via], [], [route])[0].applicationId
+      )
+      expect(mergeInstalledApplications(rows, [])).toEqual(rows)
+    }
+  })
+
+  it('keeps the original updater link when the independent shortcut is removed', () => {
+    const candidate: InstalledAppCandidate = {
+      ...utools,
+      path: direct.targetPath,
+      label: 'Inbox',
+      productName: 'Inbox',
+      description: 'Inbox'
+    }
+    const rows = mergeInstalledApplications([via], [candidate], [route])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].path).toBe(via.path)
+    expect(rows[0].launchVariants?.map((x) => x.path)).toEqual([via.path, candidate.path])
+  })
+
+  it('keeps distinct apps sharing the updater and separate versions in different installation roots', () => {
+    const other = { ...via, path: 'C:/Menu/work.lnk' }
+    const version = { ...direct, path: 'C:/Menu/v2.lnk', targetPath: 'D:/Mail/Inbox.exe' }
+    const entries = mergeInstalledApplications(
+      [direct, via, other, version],
+      [],
+      [
+        route,
+        {
+          ...route,
+          ...other,
+          argumentSignature: 'work',
+          launchSignature: 'work',
+          processStartTarget: 'C:/Mail/Work.exe'
+        }
+      ]
+    )
+    expect(entries.map((e) => e.path)).toEqual([direct.path, other.path, version.path])
+  })
+
+  it('does not guess from a name, an unrelated host, a mismatched root or a profile', () => {
+    for (const metadata of [
+      { ...route, processStartTarget: null },
+      { ...route, processStartTarget: 'D:/Mail/Inbox.exe' },
+      { ...route, targetPath: 'C:/Mail/Other.exe' }
+    ]) {
+      const link = { ...via, name: direct.name, targetPath: metadata.targetPath }
+      expect(mergeInstalledApplications([link, direct], [], [metadata])).toHaveLength(2)
+    }
+    const profile = { ...direct, argumentSignature: 'profile', launchSignature: 'profile' }
+    expect(mergeInstalledApplications([profile, via], [], [route])).toHaveLength(2)
+  })
+})

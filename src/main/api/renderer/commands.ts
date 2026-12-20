@@ -89,8 +89,8 @@ export class AppsAPI {
     this.catalogProvider = provider
     this.catalogInvalidator = invalidate
   }
-  // Existing indexes are compatible. The new registry fingerprint backfills dates in the background.
-  private static readonly APP_CACHE_VERSION = 17
+  // Version 17 cached only argument digests. Re-read shortcut targets once on upgrade.
+  private static readonly APP_CACHE_VERSION = 18
   private static readonly APP_CACHE_VERSION_KEY = 'cached-commands-version'
   private static readonly UWP_PACKAGE_SNAPSHOT_KEY = 'cached-uwp-package-snapshot'
   private static readonly INSTALLATION_SNAPSHOT_KEY = 'cached-installed-registration-snapshot'

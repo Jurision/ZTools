@@ -1312,9 +1312,7 @@ async function loadSettings(): Promise<void> {
     const currentShortcut = await window.ztools.internal.getCurrentShortcut()
     hotkey.value = currentShortcut || defaultHotkey.value
 
-    // 应用透明度设置
-    await window.ztools.internal.setWindowOpacity(opacity.value)
-
+    // 透明度由宿主启动时恢复，此处只读，避免打开页面时重新设置原生窗口图层。
     // 获取开机启动状态
     launchAtLogin.value = await window.ztools.internal.getLaunchAtLogin()
   } catch (error) {

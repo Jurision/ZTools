@@ -148,6 +148,17 @@ public static class ZToolsMsiInventory {
           if ($flags -band (0x1000 -bor 0x20000 -bor 0x400)) { $settings += [Convert]::ToBase64String([IO.File]::ReadAllBytes($linkPath)) }
           $signature = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($settings))).Replace('-', '').ToLowerInvariant()
         }
+        # Squirrel launchers can forward a default launch to a sibling executable.
+        # Only accept one literal basename. Never export command lines, follow paths or run anything.
+        $processStartTarget = $null
+        if ($targetExists -and [IO.Path]::GetFileName($target) -ieq 'Update.exe' -and
+            $link.Arguments.Trim() -match '^--processStart(?:AndWait)?(?:\s+|=)(?:"([^"\\/:*?<>|\x00-\x1f]+\.exe)"|([^\s"\\/:*?<>|\x00-\x1f]+\.exe))$') {
+          $leaf = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+          $child = [IO.Path]::Combine([IO.Path]::GetDirectoryName($target), $leaf)
+          if ($leaf -ine 'Update.exe' -and [IO.File]::Exists($child)) {
+            $processStartTarget = [ZToolsLink]::Canonical($child)
+          }
+        }
         # Only expose the public Android package identifier, never arbitrary shortcut arguments.
         $androwsPackage = $null
         if ([IO.Path]::GetFileName($target) -ieq 'AndrowsLauncher.exe' -and $link.Arguments -match '(?:^|\s)--launch-pkg-name\s+"?([a-zA-Z][\w]*(?:\.[\w]+)+)"?(?:\s|$)') { $androwsPackage = $Matches[1] }
@@ -164,7 +175,7 @@ public static class ZToolsMsiInventory {
             $childTargetExists = [IO.Directory]::Exists((Join-Path $browserRoot "$profile\Web Applications\_crx_$webAppId")) -or [IO.Directory]::Exists((Join-Path $browserRoot "$profile\Web Applications\Manifest Resources\$webAppId"))
           }
         }
-        $shortcutMetadata.Add([pscustomobject]@{path=$linkPath;targetPath=$target;launchSignature=$signature;argumentSignature=$argumentSignature;runAsAdmin=$runAs;targetExists=$targetExists;productName=[string]$productInfo.ProductName;productVersion=[string]$productInfo.ProductVersion;publisher=[string]$productInfo.CompanyName;description=[string]$productInfo.FileDescription;androwsPackage=$androwsPackage;childTargetExists=$childTargetExists})
+        $shortcutMetadata.Add([pscustomobject]@{path=$linkPath;targetPath=$target;launchSignature=$signature;argumentSignature=$argumentSignature;runAsAdmin=$runAs;targetExists=$targetExists;productName=[string]$productInfo.ProductName;productVersion=[string]$productInfo.ProductVersion;publisher=[string]$productInfo.CompanyName;description=[string]$productInfo.FileDescription;androwsPackage=$androwsPackage;childTargetExists=$childTargetExists;processStartTarget=$processStartTarget})
       } catch { }
     }
   } finally { $sha.Dispose() }

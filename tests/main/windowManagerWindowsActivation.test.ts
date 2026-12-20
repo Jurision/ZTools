@@ -257,6 +257,20 @@ describe('windowManager Windows first shortcut activation', () => {
     vi.useRealTimers()
   })
 
+  it('repaints an embedded plugin even when keyboard focus belongs to the host input', async () => {
+    const { default: windowManager } = await import('../../src/main/managers/windowManager')
+    const { default: plugins } = await import('../../src/main/managers/pluginManager')
+    windowManager.createWindow()
+    const win = mocks.latestWindow.current
+    windowManager.updateFocusTarget('mainWindow')
+    vi.mocked(plugins.getCurrentPluginView).mockReturnValueOnce({} as Electron.WebContentsView)
+    win.show()
+    expect(plugins.forceRepaintCurrentView).toHaveBeenCalledTimes(1)
+    expect(plugins.focusPluginView).not.toHaveBeenCalled()
+    win.focus()
+    expect(plugins.forceRepaintCurrentView).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the first Ctrl+Space activation visible through a transient Windows blur', async () => {
     const { default: windowManager } = await import('../../src/main/managers/windowManager')
     windowManager.createWindow()
