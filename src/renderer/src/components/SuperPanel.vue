@@ -234,6 +234,30 @@
         </div>
         <span class="header-text">{{ clipboardDescription }}</span>
         <div class="header-spacer" />
+        <button
+          v-if="scope"
+          class="edit-selection"
+          type="button"
+          :aria-pressed="editingSelection"
+          :aria-label="editingSelection ? '完成编辑' : '编辑选区操作'"
+          :title="editingSelection ? '完成编辑' : '编辑选区操作'"
+          @keydown.enter.stop
+          @click="editingSelection = !editingSelection"
+        >
+          <span v-if="editingSelection">完成</span>
+          <svg
+            v-else
+            width="16"
+            height="16"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linejoin="round"
+          >
+            <path d="M3 17l1-4L14 3a2.1 2.1 0 013 3L7 16zM12 5l3 3" />
+          </svg>
+        </button>
         <div class="header-actions">
           <button
             type="button"
@@ -290,63 +314,97 @@
         </div>
       </div>
 
-      <div
-        v-if="currentClipboardContent?.type === 'text' && currentClipboardContent.text?.trim()"
-        class="selection-ai"
-      >
-        <span>AI</span>
-        <button
-          v-for="action in ['翻译', '润色', '总结', '拟回复']"
-          :key="action"
-          :title="'将选中文字发送至 AI 助手' + action"
-          @click="sendSelection(action)"
-        >
-          {{ action }}
-        </button>
+      <div v-if="editingSelection" class="search-list selection-editor">
+        <div class="edit-caption">
+          <span>拖动排序 · 勾选显示</span>
+          <button type="button" @click="saveLayout(parseLayout(null))">恢复默认</button>
+        </div>
+        <span v-if="prefsError" role="status">设置仅本次生效</span>
+        <template v-for="(rows, section) in [aiRows, actions]" :key="section">
+          <label
+            v-for="row in rows"
+            :key="row.id"
+            class="list-item"
+            draggable="true"
+            @dragstart="movingId = row.id"
+            @dragend="movingId = ''"
+            @dragover.prevent
+            @drop.prevent.stop="
+              dropAction(
+                rows.map((r) => r.id),
+                row.id
+              )
+            "
+          >
+            <span class="handle" aria-hidden="true">⠿</span>
+            <span class="list-name">{{ section === 0 ? 'AI · ' : '' }}{{ row.label }}</span>
+            <input
+              type="checkbox"
+              :checked="!layout.hidden.includes(row.id)"
+              @change="toggleAction(row.id)"
+            />
+          </label>
+        </template>
+        <div v-if="!actions.length && !aiRows.length" class="empty-state">暂无适用操作</div>
       </div>
-      <!-- 翻译结果 -->
-      <div v-if="translationText" class="translation-bar">
-        <span class="translation-label">译</span>
-        <span class="translation-text">{{ translationText }}</span>
-      </div>
+      <template v-else>
+        <div v-if="aiActions.length" class="selection-ai">
+          <span>AI</span>
+          <button
+            v-for="action in aiActions"
+            :key="action"
+            :title="'将选中文字发送至 AI 助手' + action"
+            @click="sendSelection(action)"
+          >
+            {{ action }}
+          </button>
+        </div>
+        <!-- 翻译结果 -->
+        <div v-if="translationText" class="translation-bar">
+          <span class="translation-label">译</span>
+          <span class="translation-text">{{ translationText }}</span>
+        </div>
 
-      <!-- 搜索结果列表 -->
-      <div class="search-list">
-        <div
-          v-for="(result, index) in searchResults"
-          :key="`${result.name}|${result.path}-${result.featureCode || ''}`"
-          class="list-item"
-          :class="{ selected: index === selectedIndex }"
-          @click="launch(result)"
-          @mouseenter="selectedIndex = index"
-        >
-          <img
-            v-if="result.icon && !iconErrors.has(getItemKey(result))"
-            :src="result.icon"
-            class="list-icon"
-            draggable="false"
-            @error="iconErrors.add(getItemKey(result))"
-          />
-          <div v-else class="list-icon-placeholder">
-            {{ result.name.charAt(0).toUpperCase() }}
+        <!-- 搜索结果列表 -->
+        <div class="search-list">
+          <div
+            v-for="(result, index) in searchResults"
+            :key="`${result.name}|${result.path}-${result.featureCode || ''}`"
+            class="list-item"
+            :class="{ selected: index === selectedIndex }"
+            @click="launch(result)"
+            @mouseenter="selectedIndex = index"
+          >
+            <img
+              v-if="result.icon && !iconErrors.has(getItemKey(result))"
+              :src="result.icon"
+              class="list-icon"
+              draggable="false"
+              @error="iconErrors.add(getItemKey(result))"
+            />
+            <div v-else class="list-icon-placeholder">
+              {{ result.name.charAt(0).toUpperCase() }}
+            </div>
+            <div class="list-info">
+              <span class="list-name">{{ result.name }}</span>
+              <span v-if="result.pluginExplain" class="list-desc">{{ result.pluginExplain }}</span>
+            </div>
           </div>
-          <div class="list-info">
-            <span class="list-name">{{ result.name }}</span>
-            <span v-if="result.pluginExplain" class="list-desc">{{ result.pluginExplain }}</span>
+          <!-- 空状态 -->
+          <div
+            v-if="!searchResults.length && currentClipboardContent?.type === 'text'"
+            class="selection-preview"
+          >
+            {{ currentClipboardContent.text?.slice(0, 240)
+            }}{{ (currentClipboardContent.text?.length ?? 0) > 240 ? '…' : '' }}
+          </div>
+          <div v-else-if="searchResults.length === 0" class="empty-state">
+            <span class="empty-text">{{
+              actions.length ? '可在编辑中恢复操作' : '无匹配结果'
+            }}</span>
           </div>
         </div>
-        <!-- 空状态 -->
-        <div
-          v-if="!searchResults.length && currentClipboardContent?.type === 'text'"
-          class="selection-preview"
-        >
-          {{ currentClipboardContent.text?.slice(0, 240)
-          }}{{ (currentClipboardContent.text?.length ?? 0) > 240 ? '…' : '' }}
-        </div>
-        <div v-else-if="searchResults.length === 0" class="empty-state">
-          <span class="empty-text">无匹配结果</span>
-        </div>
-      </div>
+      </template>
     </template>
 
     <!-- 加载中 -->
@@ -549,6 +607,15 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import {
+  actionId,
+  matchingActions,
+  moveAction,
+  parseLayout,
+  ranked,
+  selectionScope,
+  type Layout
+} from '../../../shared/selectionLayout'
 import PanelWheelEditor from './PanelWheelEditor.vue'
 import SuperPanelShortcutEditor from './SuperPanelShortcutEditor.vue'
 import {
@@ -781,7 +848,99 @@ function folderPreview(folder: FolderItem): (CommandItem | undefined)[] {
   return Array.from({ length: 4 }, (_, index) => items[index])
 }
 
-const searchResults = ref<CommandItem[]>([])
+const rawResults = ref<CommandItem[]>([])
+const editingSelection = ref(false)
+const movingId = ref('')
+const scope = computed(() => selectionScope(currentClipboardContent.value))
+const layoutKey = computed(() => 'selection-layout-v1:' + scope.value)
+const layout = ref(parseLayout(null))
+const prefsError = ref(false)
+const actions = computed(() =>
+  ranked(
+    matchingActions(rawResults.value, scope.value).map((item) => ({
+      id: actionId(item),
+      label: item.name,
+      item
+    })),
+    layout.value.order
+  )
+)
+const aiRows = computed(() =>
+  scope.value === 'text'
+    ? ranked(
+        ['翻译', '润色', '总结', '拟回复'].map((label) => ({ id: 'ai:' + label, label })),
+        layout.value.order
+      )
+    : []
+)
+const aiActions = computed(() =>
+  aiRows.value.filter((row) => !layout.value.hidden.includes(row.id)).map((row) => row.label)
+)
+const searchResults = computed(() =>
+  actions.value.filter((row) => !layout.value.hidden.includes(row.id)).map((row) => row.item)
+)
+
+/**
+ * Reload preferences only when a fresh result set arrives.
+ * @returns No value.
+ */
+function loadLayout(): void {
+  // Discard stale preferences if the browser blocks storage.
+  prefsError.value = false
+  try {
+    layout.value = parseLayout(localStorage.getItem(layoutKey.value))
+  } catch {
+    layout.value = parseLayout(null)
+    prefsError.value = true
+  }
+}
+
+/**
+ * Save action IDs only, never selection data or plugin payloads.
+ * @param next Preferences for this selection kind.
+ * @returns No value.
+ */
+function saveLayout(next: Layout): void {
+  if (!scope.value) return
+  // Keep the active list and key navigation aligned after hiding an item.
+  layout.value = next
+  selectedIndex.value = 0
+  try {
+    localStorage.setItem(layoutKey.value, JSON.stringify(next))
+    prefsError.value = false
+  } catch {
+    prefsError.value = true
+  }
+}
+
+/**
+ * Change the visibility of a matched action.
+ * @param id Stable command identifier.
+ * @returns No value.
+ */
+function toggleAction(id: string): void {
+  const hidden = new Set(layout.value.hidden)
+  // Hidden actions remain available in this editor.
+  if (hidden.has(id)) hidden.delete(id)
+  else hidden.add(id)
+  saveLayout({ ...layout.value, hidden: [...hidden] })
+}
+
+/**
+ * Drag within a section without letting the browser navigate on drop.
+ * @param ids Ordered section IDs.
+ * @param target Drop target ID.
+ * @returns No value.
+ */
+function dropAction(ids: string[], target: string): void {
+  // Ignore external drops and cross-section drags.
+  if (ids.includes(movingId.value))
+    saveLayout({
+      ...layout.value,
+      order: moveAction(ids, movingId.value, target, layout.value.order)
+    })
+  movingId.value = ''
+}
 const selectedIndex = ref(0)
 const iconErrors = ref<Set<string>>(new Set())
 const shortcutEditor = ref<InstanceType<typeof SuperPanelShortcutEditor> | null>(null)
@@ -952,7 +1111,7 @@ const clipboardDescription = computed(() => {
   } else if (content.type === 'image') {
     return '选中的图片'
   } else if (content.type === 'file' && content.files) {
-    return `选中的文件 ${content.files.length} 个`
+    return `选中的${scope.value === 'folder' ? '文件夹' : '文件'} ${content.files.length} 个`
   }
   return ''
 })
@@ -1273,6 +1432,7 @@ async function handleFolderItemContextMenu(cmd: CommandItem, indexInFolder: numb
 
 // 返回固定列表
 function showPinned(): void {
+  editingSelection.value = false
   window.ztools.superPanelShowPinned()
 }
 
@@ -1608,7 +1768,7 @@ async function launch(cmd: CommandItem): Promise<void> {
       if (!result.success) websiteLaunchError.value = result.error || '无法打开快捷方式'
       return
     }
-    console.log('启动指令:', cmd, '剪贴板内容:', currentClipboardContent.value?.type)
+    if (cmd.pluginName === 'fileshare' && !matchingActions([cmd], scope.value).length) return
     // 将命令和剪贴板内容一起发送给主进程，由主进程转发给主渲染进程处理
     const launchData = JSON.parse(
       JSON.stringify({
@@ -1629,6 +1789,10 @@ async function launch(cmd: CommandItem): Promise<void> {
  * @returns No value.
  */
 function handleKeydown(event: KeyboardEvent): void {
+  if (editingSelection.value) {
+    if (event.key === 'Escape') editingSelection.value = false
+    return
+  }
   if (editingWheel.value) {
     if (event.key === 'Escape') editingWheel.value = false
     return
@@ -1787,6 +1951,9 @@ let cleanupContextMenuListener: (() => void) | null = null
 onMounted(() => {
   // 监听超级面板数据（从主进程发送）
   window.ztools.onSuperPanelData((data) => {
+    editingSelection.value = false
+    movingId.value = ''
+    rawResults.value = []
     dragGrid.value?.cancel()
     shortcutEditor.value?.close()
     iconErrors.value.clear()
@@ -1841,10 +2008,11 @@ onMounted(() => {
       scrollToTop()
     } else if (data.type === 'search') {
       mode.value = 'search'
-      searchResults.value = data.results || []
+      rawResults.value = data.results || []
       selectedIndex.value = 0
       // 保存搜索结果携带的剪贴板内容
       currentClipboardContent.value = data.clipboardContent || null
+      loadLayout()
       syncTranslationForClipboardContent(currentClipboardContent.value)
       scrollToTop()
     }
@@ -2420,6 +2588,43 @@ onUnmounted(() => {
 }
 
 /* ========== 列表模式 ========== */
+.edit-selection,
+.edit-caption button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  min-height: 24px;
+  padding: 0 5px;
+}
+.edit-selection:hover,
+.edit-caption button:hover {
+  background: var(--divider-color);
+}
+.edit-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  padding: 0 10px;
+  opacity: 0.8;
+}
+.selection-editor .handle {
+  cursor: grab;
+  opacity: 0.55;
+}
+.selection-editor input {
+  margin-left: auto;
+}
+.selection-editor label {
+  flex-shrink: 0;
+}
 .search-list {
   display: flex;
   flex-direction: column;
