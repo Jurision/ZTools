@@ -325,6 +325,25 @@ export function advanceInstallHistory(
         delete event.after
       }
     }
+    // Repair observation-only events from older scanners too. Temporary index gaps
+    // could look like a reinstall of the same file. Never overwrite dated evidence.
+    if (
+      event.detected &&
+      event.after &&
+      !event.installed &&
+      !event.estimated &&
+      !store &&
+      !app.installOwner &&
+      'portableStamp' in app &&
+      typeof app.portableStamp === 'string'
+    ) {
+      const born = Date.parse(app.portableStamp)
+      if (born > 0 && born < event.after) {
+        delete event.detected
+        delete event.after
+        delete event.reinstalled
+      }
+    }
     if (version) {
       event.version = version
       event.registryOnly = registryOnly

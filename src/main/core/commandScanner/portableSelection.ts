@@ -198,7 +198,7 @@ export function reconcile(
   groups: Map<string, Set<string>>
 ): Entry[] {
   const good = new Set(done.map(key))
-  return old
+  const merged = old
     .filter(
       (e) =>
         !good.has(key(e.root)) ||
@@ -206,6 +206,10 @@ export function reconcile(
           !groups.get(key(e.root))!.has((e.group || win.basename(e.path)).toLowerCase()))
     )
     .concat(incoming.filter((e) => good.has(key(e.root))))
+  // Incremental walks pass only the dirty folders to PowerShell. An index hit for
+  // an untouched sibling must not duplicate or override its authoritative directory row.
+  const direct = new Set(merged.filter((e) => e.root !== indexSource).map((e) => key(e.path)))
+  return merged.filter((e) => e.root !== indexSource || !direct.has(key(e.path)))
 }
 
 /**
@@ -256,12 +260,18 @@ export function selectApps(
   const roots = new Set(options.roots.map(key))
   // Index only directory components below a configured root, not the whole executable tree per candidate.
   const coveredGroups = new Set<string>()
+  const coveredChildren = new Set<string>()
+  const longestFirst = [...roots].sort((a, b) => b.length - a.length)
   const installedFolders = new Set<string>()
   for (const dir of directories) {
     installedFolders.add(clean(win.basename(dir)))
-    for (const root of roots)
-      if (dir.startsWith(root + '\\'))
-        coveredGroups.add(dir.slice(0, root.length + 1) + dir.slice(root.length + 1).split('\\')[0])
+    for (const root of roots) {
+      if (!dir.startsWith(root + '\\')) continue
+      const [top, child] = dir.slice(root.length + 1).split('\\')
+      const group = win.join(root, top)
+      coveredGroups.add(group)
+      if (child) coveredChildren.add(win.join(group, child))
+    }
   }
   const companion = new Set(
     inventory.rows
@@ -310,7 +320,22 @@ export function selectApps(
       (folder === id ||
         parent === id ||
         (folder.startsWith(id) && /^\d/.test(folder.slice(id.length))))
-    const system = /\\Program Files(?: \(x86\))?$|\\Local\\Programs$/i.test(e.root)
+    // Resolve indexed rows against the same physical root as a directory scan.
+    const owner =
+      e.root === indexSource ? longestFirst.find((r) => file.startsWith(r + '\\')) : key(e.root)
+    const parts = owner ? file.slice(owner.length + 1).split('\\') : []
+    // Only impose directory ownership on paths the bounded directory walk can visit.
+    // Deeper index-only entries retain their own product ranking and review policy.
+    const systemRoot = /\\Program Files(?: \(x86\))?$|\\Local\\Programs$/i
+    const walkable =
+      parts.length === 2 ||
+      (parts.length >= 3 &&
+        (!systemRoot.test(owner || '') ||
+          /^(bin|win64|x64|app|application|program|.*portable)$/i.test(parts[1])) &&
+        (parts.length === 3 ||
+          (parts.length === 4 && /^(bin|win64|x64|app|application|browser)$/i.test(parts[2]))))
+    const container = owner && walkable ? win.join(owner, parts[0]) : ''
+    const system = systemRoot.test(walkable && owner ? owner : e.root)
     const weak =
       aux.test(stem) ||
       /srv$|single$|_setup/i.test(stem) ||
@@ -318,8 +343,23 @@ export function selectApps(
         e.group
       ) &&
         !match)
-    const covered = !!e.group && coveredGroups.has(key(win.join(e.root, e.group)))
-    if (!explicit && covered && options.hideTools) continue
+    // Only a self-identifying GUI product can split a collection into independent
+    // children. A registered root or registered child still owns its support tools.
+    const child = container && parts.length >= 3 ? win.join(container, parts[1]) : ''
+    const separate =
+      !!child &&
+      !system &&
+      !e.external &&
+      !weak &&
+      e.gui &&
+      ext === '.exe' &&
+      id.length >= 3 &&
+      clean(parts[1]) === id &&
+      label === id &&
+      !/(?:helper|launcher|(?:^|[ ._-])tools?)$/i.test(stem) &&
+      !directories.has(container) &&
+      !coveredChildren.has(child)
+    if (!explicit && !separate && coveredGroups.has(container) && options.hideTools) continue
     if (
       !explicit &&
       /plugin-container|hpatchz|deleteself|crashpad|WerFault|vc_update|^unins\d/i.test(stem)
@@ -381,7 +421,8 @@ export function selectApps(
                         : !match && !related && !label.startsWith(folder)
                           ? '目录与程序名称不一致'
                           : ''
-    const bucket = key(win.join(e.root, e.group || stem))
+    // Preserve architecture and alternative launch ranking within the product.
+    const bucket = separate ? child : key(win.join(e.root, e.group || stem))
     const group = candidates.get(bucket) || []
     group.push({ entry: e, name, score, reason, weak })
     candidates.set(bucket, group)

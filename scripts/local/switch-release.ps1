@@ -107,8 +107,12 @@ if ($Action -eq 'Activate') {
     )
     $changed = $true
     & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $exe -ReleasesRoot $releases -PreviousExe $previousExe
-    Set-ReleaseShortcuts -PreviousExe $previousExe -Links $links -ReleaseExe $exe -ReleasesRoot $releases -OriginalExe $InstalledExe -BackupDirectory $backup | Out-Null
-    @{previousExe=$fallback;originalExe=$InstalledExe;releaseExe=$exe;backup=$backup;activatedAt=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Encoding utf8
+    $managedLinks = @(Set-ReleaseShortcuts -PreviousExe $previousExe -Links $links -ReleaseExe $exe -ReleasesRoot $releases -OriginalExe $InstalledExe -BackupDirectory $backup)
+    $retired = @()
+    if ($ManagedUpdate) {
+        $retired = @(Get-PreviousReleaseExecutables (Join-Path $root '.local-work') $exe $previous)
+    }
+    @{previousExe=$fallback;originalExe=$InstalledExe;releaseExe=$exe;backup=$backup;managedLinks=$managedLinks;retiredExecutables=$retired;activatedAt=(Get-Date).ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root '.local-work\active-release.json') -Encoding utf8
     $since = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $newId = & (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $exe
     if ($ManagedUpdate) {

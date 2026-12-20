@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => {
   const store = new Map<string, unknown>()
   return {
     store,
+    launch: vi.fn(),
     scanApplications: vi.fn(),
     getUwpApps: vi.fn(),
     readPackagedWebAppIdentities: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('electron', () => ({
   shell: {}
 }))
 
-vi.mock('../../src/main/core/commandLauncher', () => ({ launchApp: vi.fn() }))
+vi.mock('../../src/main/core/commandLauncher', () => ({ launchApp: mocks.launch }))
 vi.mock('../../src/main/core/commandScanner', () => ({
   scanApplications: mocks.scanApplications
 }))
@@ -55,6 +56,79 @@ vi.mock('../../src/main/api/renderer/systemSettings', () => ({ systemSettingsAPI
 import { AppsAPI } from '../../src/main/api/renderer/commands'
 
 describe('AppsAPI 应用缓存刷新', () => {
+  it('hides a removed provider package before a pending full scan, rejects stale clicks and keeps usage untouched', async () => {
+    const path = 'D:/managed/fixture.lnk'
+    const app = {
+      name: 'Example',
+      path,
+      sourcePaths: ['C:/Desktop/A.lnk'],
+      applicationId: JSON.stringify(['androws', 'engine', 'VBox', 'org.example.first'])
+    }
+    const keep = {
+      ...app,
+      path: 'D:/managed/sibling.lnk',
+      sourcePaths: [],
+      applicationId: JSON.stringify(['androws', 'engine', 'VBox', 'org.example.second'])
+    }
+    mocks.store.set('cached-commands', [app, keep])
+    mocks.store.set('cached-commands-version', 17)
+    mocks.store.set('cached-uwp-package-snapshot', [])
+    const api = new AppsAPI()
+    const invalidate = vi.fn()
+    api.setCatalogProvider(vi.fn(), invalidate)
+    const available = {
+      package_name: 'org.example.second',
+      engine_name: 'VBox',
+      state: 1003,
+      name: 'Example',
+      version_name: '1'
+    }
+    vi.spyOn(api['presenceSources'], 'android').mockResolvedValue([available])
+    let finish!: (value: any) => void
+    mocks.scanApplications.mockReturnValueOnce(
+      new Promise((done) => {
+        finish = done
+      })
+    )
+    const slow = api.refreshAppsCache()
+    await Promise.resolve()
+    expect(await api.checkRemovedApps(['c:/desktop/a.lnk'])).toBe(true)
+    expect(invalidate).toHaveBeenCalledOnce()
+    expect(await api.getApps()).toEqual([keep])
+    expect(mocks.store.get('cached-commands')).toEqual([app, keep])
+    await expect(api.launch({ path, type: 'direct', name: 'Example' })).rejects.toThrow('卸载')
+    expect(mocks.launch).not.toHaveBeenCalled()
+    expect(mocks.store.has('command-history')).toBe(false)
+    expect(mocks.store.has('command-usage-stats')).toBe(false)
+    finish({ apps: [keep], complete: true, errors: [] })
+    await slow
+    expect((await api.getApps()).map((x) => x.path)).toEqual([keep.path])
+  })
+  it('keeps a launchable app and its usage when only its external shortcut disappears', async () => {
+    const api = new AppsAPI()
+    const path = 'D:/managed/reader.lnk'
+    const row = {
+      name: 'Reader',
+      path,
+      sourcePaths: ['C:/Start/Reader.lnk'],
+      targetPath: 'D:/reader/Reader.exe'
+    }
+    mocks.store.set('cached-commands', [row])
+    api['presenceSources'].executable = async () => 'present'
+    expect(await api.checkRemovedApps(row.sourcePaths)).toBe(false)
+    await api.launch({ path, type: 'direct', name: row.name })
+    expect(mocks.launch).toHaveBeenCalledWith(path, undefined)
+    expect(mocks.store.get('command-history')).toEqual([expect.objectContaining({ path })])
+  })
+  it('validates the selected app before dispatch even if no deletion notification arrived', async () => {
+    const api = new AppsAPI()
+    const path = 'D:/Example.exe'
+    mocks.store.set('cached-commands', [{ name: 'Example', path }])
+    api['presenceSources'].executable = async () => 'missing'
+    await expect(api.launch({ path, type: 'direct' })).rejects.toThrow('卸载')
+    expect(mocks.launch).not.toHaveBeenCalled()
+    expect(mocks.store.has('command-history')).toBe(false)
+  })
   it('persists registration fingerprints only with complete inventories and notices later installs', async () => {
     mocks.store.set('cached-installed-registration-snapshot', 'previous')
     mocks.readInstalledRegistrationSnapshot.mockResolvedValue('current')

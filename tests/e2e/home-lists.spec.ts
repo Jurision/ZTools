@@ -120,6 +120,22 @@ test('home title cycles independent row limits and works even without any histor
     await expect(items.first()).toHaveAttribute('title', 'Sample 0')
     await title.dispatchEvent('click')
     await expect(title).toHaveText('最近使用')
+    // A catalog-only update must remove a recent app even when its history entry survives.
+    await expect(items.first()).toHaveAttribute('title', 'Sample 0')
+    await app.evaluate(({ BrowserWindow, ipcMain }, apps) => {
+      ipcMain.removeHandler('get-apps')
+      ipcMain.handle('get-apps', () => apps.slice(1, 30))
+      BrowserWindow.getAllWindows()[0].webContents.send('apps-changed')
+    }, fixtures)
+    await expect(items.first()).toHaveAttribute('title', 'Sample 1')
+    await expect(grid.locator('[title="Sample 0"]')).toHaveCount(0)
+    await title.dispatchEvent('click')
+    await expect(title).toHaveText('最新安装')
+    await expect(items.first()).toHaveAttribute('title', 'Sample 29')
+    await title.dispatchEvent('click')
+    await expect(title).toHaveText('最常使用')
+    await expect(items.first()).toHaveAttribute('title', 'Sample 1')
+    await expect(grid.locator('[title="Sample 0"]')).toHaveCount(0)
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((w) => w.isVisible())

@@ -1,5 +1,9 @@
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/recovery.ps1"
+if ($IsWindows) {
+    & node (Join-Path $PSScriptRoot 'runtime-guard.test.cjs')
+    if ($LASTEXITCODE) { throw 'Isolated Windows runtime guard checks failed' }
+}
 # All mutable targets are isolated fixtures. Never consult the user profile or real startup.
 $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('zt-recovery-'+[guid]::NewGuid())
 $work=Join-Path $testRoot '.local-work'
@@ -26,6 +30,17 @@ try {
     Set-Content $old stub
     $previous=@{releaseExe=$old;backup=$backup}
     $previous|ConvertTo-Json|Set-Content (Join-Path $backup 'active-release.json')
+    . "$PSScriptRoot/release-shortcuts.ps1"
+    $runFile=Join-Path $backup 'run-target.txt'
+    $other=Join-Path $releases '20260101-010102\win-unpacked\ZTools.exe'
+    Set-Content $runFile ('"'+$old+'"')
+    $history=@(Get-PreviousReleaseExecutables $work $new @{releaseExe=$other})
+    if ($history.Count -ne 2 -or $old -notin $history -or $other -notin $history){throw 'Lost verified activation'}
+    Set-Content $runFile $new
+    $history=@(Get-PreviousReleaseExecutables $work $new @{releaseExe=$other})
+    if ($history.Count -ne 1 -or $old -in $history){throw 'Unconfirmed historical entry accepted'}
+    $history=@(Get-PreviousReleaseExecutables $work $new @{releaseExe=$other;retiredExecutables=@($new,$old,$old,'C:\Other\ZTools.exe')})
+    if ($history.Count -ne 2 -or $old -notin $history -or $new -in $history){throw 'Bad rollback history'}
     $link=Join-Path $testRoot 'link.txt'
     Set-Content $link $new
     $copy=Join-Path $backup 'copy.txt'

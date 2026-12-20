@@ -5,11 +5,12 @@ import { app } from 'electron'
 import { extendInstallationSnapshot } from './installedLaunchers'
 
 /**
- * Check public registrations, provider database stamps and retained executable existence.
+ * Check public registrations, provider package metadata and retained executable existence.
+ * @param previous Last confirmed fingerprint, indicating whether an engine was present.
  * @returns Opaque fingerprint; failure rejects so it cannot be mistaken for an empty inventory.
  * @throws Helper timeout, registry failure or malformed response.
  */
-export async function readInstalledRegistrationSnapshot(): Promise<string> {
+export async function readInstalledRegistrationSnapshot(previous?: string): Promise<string> {
   const script = app.isPackaged
     ? path.join(
         process.resourcesPath,
@@ -39,5 +40,5 @@ export async function readInstalledRegistrationSnapshot(): Promise<string> {
   )
   const digest = stdout.replace(/^\uFEFF/, '').trim()
   if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid installed registration snapshot')
-  return extendInstallationSnapshot(digest)
+  return extendInstallationSnapshot(digest, {}, previous?.startsWith('native:') ? null : undefined)
 }

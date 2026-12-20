@@ -1707,19 +1707,25 @@ export const useCommandDataStore = defineStore('commandData', () => {
 
   // ==================== 历史记录相关 ====================
 
-  // 获取最近使用（自动同步最新数据）
+  /**
+   * 从当前可用的应用中提取最近使用项，保留非应用指令的回退规则。
+   * @param limit 过滤后的最大展示数量。
+   * @returns 最近可用的指令。
+   */
   function getRecentCommands(limit?: number): Command[] {
-    // 同步历史记录数据，确保使用最新的路径和图标
-    const syncedHistory = history.value.map((historyItem) => {
+    // The app catalog can change without a history event. Never revive a retired app from history.
+    const syncedHistory: Command[] = []
+    for (const historyItem of history.value) {
       const currentCommand = findCurrentCommandMatch(historyItem)
+      if (!currentCommand && isDirectAppRecord(historyItem)) continue
 
       // 如果找到了最新数据，使用最新的；否则使用历史记录
       const command =
         attachPersistedName(currentCommand, historyItem) || currentCommand || historyItem
 
       // 应用特殊指令配置（统一处理）
-      return applySpecialConfig(command)
-    })
+      syncedHistory.push(applySpecialConfig(command))
+    }
 
     if (limit) {
       return syncedHistory.slice(0, limit)

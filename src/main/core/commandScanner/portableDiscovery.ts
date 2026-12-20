@@ -81,6 +81,7 @@ export class PortableDiscovery {
   private watchers = new Map<string, FSWatcher>()
   private changed = new Map<string, Set<string>>()
   private timer?: NodeJS.Timeout
+  private onRename?: (file: string) => void
   private startup?: NodeJS.Timeout
   private running: Promise<void> = Promise.resolve()
   private generation = 0
@@ -99,13 +100,15 @@ export class PortableDiscovery {
    * @param known Current inventory excluding previous supplements.
    * @param save Local preference writer.
    * @param refresh Serialized catalog writer.
+   * @param onRename Fast validation of a changed route before the delayed inventory walk.
    * @returns No value.
    */
   start(
     stored: (Partial<Options> & { observed?: string[] }) | null,
     known: () => Command[],
     save: (config: Options) => void,
-    refresh: () => Promise<void>
+    refresh: () => Promise<void>,
+    onRename?: (file: string) => void
   ): void {
     if (!supported()) return
     this.stop()
@@ -113,6 +116,7 @@ export class PortableDiscovery {
     this.active = true
     this.options = settings(stored, defaults)
     this.observed = Array.isArray(stored?.observed) ? stored.observed : []
+    this.onRename = onRename
     this.refresh = refresh
     this.save = save
     this.known = known
@@ -123,6 +127,7 @@ export class PortableDiscovery {
    * @returns No value.
    */
   stop(): void {
+    this.onRename = undefined
     clearTimeout(this.startup)
     this.active = false
     this.generation++
@@ -143,6 +148,7 @@ export class PortableDiscovery {
         const watcher = watch(root, { recursive: true, persistent: false }, (event, file) => {
           const g = changedGroup(event, file || '')
           if (!g) return
+          if (event === 'rename' && file) this.onRename?.(path.join(root, file))
           const groups = this.changed.get(key(root)) || new Set<string>()
           groups.add(g)
           this.changed.set(key(root), groups)

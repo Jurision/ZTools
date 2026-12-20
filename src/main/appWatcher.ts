@@ -1,4 +1,5 @@
 import { portableDiscovery } from './core/commandScanner/portableDiscovery'
+import { androidInventoryPath } from './core/commandScanner/installedLaunchers'
 import chokidar, { FSWatcher } from 'chokidar'
 import { BrowserWindow } from 'electron'
 import fs from 'fs'
@@ -35,6 +36,58 @@ class AppWatcher {
   private mainWindow: BrowserWindow | null = null
   private debounceTimer: NodeJS.Timeout | null = null
   private pendingRefreshType: 'full' | 'uwp' | null = null
+  private androidWatcher?: fs.FSWatcher
+  private removalTimer?: NodeJS.Timeout
+  private removalPaths = new Set<string>()
+  private changedProviders = new Set<'android' | 'store'>()
+
+  /**
+   * Coalesce shortcut bursts separately from the slow serialized inventory refresh.
+   * @param source A local path or a package provider identifier.
+   * @returns No value.
+   */
+  private queueRemovalCheck(source: string): void {
+    if (!this.started || process.platform !== 'win32') return
+    if (source === 'android' || source === 'store') this.changedProviders.add(source)
+    else this.removalPaths.add(source)
+    if (this.removalTimer) return
+    const generation = this.generation
+    this.removalTimer = setTimeout(() => {
+      this.removalTimer = undefined
+      const paths = [...this.removalPaths]
+      const providers = [...this.changedProviders]
+      this.removalPaths.clear()
+      this.changedProviders.clear()
+      // A shortcut-only deletion and a package removal can arrive in the same burst.
+      void appsAPI
+        .checkRemovedApps(paths, providers)
+        .then((changed) => {
+          if (generation !== this.generation || !this.started) return
+          if (providers.includes('android') && changed && this.pendingRefreshType !== 'full')
+            this.notifyChange('reconcile', 'provider')
+        })
+        .catch(() => console.warn('[AppWatcher] 局部核验失败，保留原列表并等待完整刷新'))
+    }, 160)
+    this.removalTimer.unref?.()
+  }
+
+  /**
+   * Observe only installation metadata, including removals without a desktop shortcut.
+   * @returns No value. A missing provider uses the existing periodic reconciliation.
+   */
+  private watchAndroidInventory(): void {
+    try {
+      const db = androidInventoryPath()
+      if (!db || !fs.existsSync(db)) return
+      this.androidWatcher = fs.watch(path.dirname(db), { persistent: false }, (_, file) => {
+        // Ignore SQLite shared-memory and read-lock noise.
+        if (file && /^InstalledApp\.db(?:-wal)?$/i.test(file)) this.queueRemovalCheck('android')
+      })
+      this.androidWatcher.on('error', () => this.androidWatcher?.close())
+    } catch {
+      /* Optional provider may not be installed. */
+    }
+  }
   private started = false
   private refreshing = false
   private generation = 0
@@ -174,7 +227,8 @@ class AppWatcher {
     // UWP 不一定创建或更新 .lnk，需要单独监听当前用户的包注册完成事件。
     this.startUwpPackageMonitor()
     if (isWindows) {
-      appsAPI.startPortableDiscovery?.()
+      this.watchAndroidInventory()
+      appsAPI.startPortableDiscovery?.((file: string) => this.queueRemovalCheck(file))
       // Unchanged registrations must not rescan application files or repeatedly wake other disks.
       this.reconciliationTimer = setInterval(() => {
         void this.reconcileInstallations()
@@ -195,6 +249,7 @@ class AppWatcher {
     try {
       startUwpPackageMonitor((event: UwpPackageChangeEvent) => {
         console.log('[AppWatcher] 检测到 UWP 包变化完成:', event)
+        if (event.type === 'uninstall') this.queueRemovalCheck('store')
         this.notifyChange('package', event.packageFullName)
         portableDiscovery.packages()
       })
@@ -306,6 +361,7 @@ class AppWatcher {
     type: 'add' | 'remove' | 'change' | 'reconcile' | 'package',
     sourcePath: string
   ): void {
+    if (type === 'remove') this.queueRemovalCheck(sourcePath)
     // 同一防抖窗口内只要出现快捷方式变化，就必须执行覆盖面更完整的 Win32 扫描。
     if (type !== 'package' || this.pendingRefreshType === 'full') {
       this.pendingRefreshType = 'full'
@@ -395,6 +451,12 @@ class AppWatcher {
    * @returns 无返回值。
    */
   public stop(): void {
+    clearTimeout(this.removalTimer)
+    this.removalTimer = undefined
+    this.removalPaths.clear()
+    this.changedProviders.clear()
+    this.androidWatcher?.close()
+    this.androidWatcher = undefined
     portableDiscovery.stop()
     this.generation++
     this.refreshing = false

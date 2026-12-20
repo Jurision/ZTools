@@ -31,12 +31,26 @@ import { isBackgroundTest } from './core/backgroundTestMode'
 import clipboardManager from './managers/clipboardManager'
 import superPanelManager from './core/superPanelManager'
 import { createRuntimeCleanup } from './core/runtimeCleanup'
+import { startRuntimeGuard } from './core/runtimeGuard'
 import { createRuntimeLifecycleRecorder } from './core/runtimeLifecycle'
 
 const isE2ETest = process.env.ZTOOLS_E2E === '1'
 let runtimeShuttingDown = false
 const recordRuntimePhase = createRuntimeLifecycleRecorder(getLogsPath(), process.pid)
 recordRuntimePhase('started')
+let stopGuard: (() => void) | undefined
+let sessionEnding = false
+// Only a confirmed session end disarms recovery. Windows may cancel a query-session-end.
+if (process.platform === 'win32') {
+  app.on('browser-window-created', (_, win) => {
+    win.once('session-end', () => {
+      if (sessionEnding) return
+      sessionEnding = true
+      stopGuard?.()
+      recordRuntimePhase('session-end')
+    })
+  })
+}
 // Keep native error handling intact. Never serialize exceptions, URLs or process arguments.
 process.on('uncaughtExceptionMonitor', () => recordRuntimePhase('main-exception'))
 app.on('render-process-gone', (_, _contents, details) => {
@@ -308,6 +322,17 @@ app.whenReady().then(async () => {
 
   applicationInitialized = true
   recordRuntimePhase('ready')
+  // Development, test instances and failed startup must never relaunch themselves.
+  if (
+    process.platform === 'win32' &&
+    app.isPackaged &&
+    !isE2ETest &&
+    !isBackgroundTest() &&
+    !runtimeShuttingDown &&
+    !sessionEnding
+  ) {
+    stopGuard = startRuntimeGuard(getLogsPath(), () => recordRuntimePhase('guard-failed'))
+  }
   if (pendingPanelPaths.length) receivePanelPaths(pendingPanelPaths.splice(0))
 
   // 处理文件关联打开：macOS pending 文件 / Windows 命令行参数
@@ -335,6 +360,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('will-quit', () => {
+  stopGuard?.()
   cleanupRuntime()
   recordRuntimePhase('will-quit')
 })
@@ -346,6 +372,8 @@ process.once('exit', (code) => {
 })
 
 app.on('before-quit', (event) => {
+  // Disarm before teardown so even an error during an accepted update cannot reopen the old version.
+  if (windowManager.getQuitting()) stopGuard?.()
   recordRuntimePhase('quit-requested')
   // 自动化关闭应用时不拦截退出流程，避免测试进程残留。
   if (isE2ETest && !windowManager.getQuitting()) {

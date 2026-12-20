@@ -41,9 +41,9 @@ export default defineConfig({
         name: 'windows-read-only-selection',
         apply: 'build',
         /**
-         * Build the isolated UI Automation reader alongside the Windows host.
+         * Build the isolated UI Automation reader and runtime observer alongside the Windows host.
          * @returns No value.
-         * @throws When the installed framework cannot compile the reader.
+         * @throws When the installed framework cannot compile either helper.
          */
         writeBundle() {
           if (process.platform !== 'win32') return
@@ -64,6 +64,18 @@ export default defineConfig({
               ),
               resolve(__dirname, 'scripts/local/PanelCopy.cs'),
               resolve(__dirname, 'scripts/local/PanelSelection.cs')
+            ],
+            { windowsHide: true, stdio: 'inherit' }
+          )
+          // Keep crash recovery available even if the Electron process cannot run cleanup.
+          execFileSync(
+            resolve(net, 'csc.exe'),
+            [
+              '/nologo',
+              '/optimize+',
+              '/target:winexe',
+              '/out:out/main/RuntimeGuard.exe',
+              resolve(__dirname, 'scripts/local/RuntimeGuard.cs')
             ],
             { windowsHide: true, stdio: 'inherit' }
           )
