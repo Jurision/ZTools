@@ -164,6 +164,57 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
     await expect(dialog.getByLabel('网址')).toHaveValue('https://example.edu/test')
     await dialog.getByLabel('网址').press('Escape')
     await expect(dialog).toHaveCount(0)
+    const editor = page.getByRole('button', { name: '编辑选区操作' })
+    const done = page.getByRole('button', { name: '完成编辑' })
+    await editor.click()
+    await page.getByRole('checkbox', { name: /拟回复/ }).uncheck()
+    await done.click()
+    await expect(page.locator('.selection-ai button')).toHaveCount(3)
+    // Only use synthetic commands. No plugin code or real files enter this test.
+    let firstFile = true
+    for (const kind of ['text', 'image', 'file', 'folder', 'file', 'folder']) {
+      await app.evaluate(({ BrowserWindow }, kind) => {
+        BrowserWindow.getAllWindows()
+          .find((w) => w.webContents.getURL().includes('super-panel.html'))!
+          .webContents.send('super-panel-data', {
+            type: 'search',
+            results: [
+              {
+                name: '共享文件',
+                pluginName: 'fileshare',
+                featureCode: 'share',
+                path: 'fake-plugin'
+              },
+              { name: '测试', pluginName: 'fixture', featureCode: 'test', path: 'other' }
+            ],
+            clipboardContent:
+              kind === 'text'
+                ? { type: 'text', text: 'fixture' }
+                : kind === 'image'
+                  ? { type: 'image', image: 'fixture' }
+                  : {
+                      type: 'file',
+                      files: [{ path: 'example', name: 'example', isDirectory: kind === 'folder' }]
+                    }
+          })
+      }, kind)
+      await expect(page.locator('.search-list .list-name').last()).toHaveText('测试')
+      if (kind === 'text') await expect(page.locator('.selection-ai button')).toHaveCount(3)
+      if (kind === 'folder') {
+        await expect(page.getByText('选中的文件夹 1 个')).toBeVisible()
+        await expect(page.getByText('文件共享', { exact: true })).toBeVisible()
+      } else if (kind === 'file') {
+        await expect(page.getByText('选中的文件 1 个')).toBeVisible()
+        await editor.click()
+        const item = page.getByRole('checkbox', { name: /文件共享/ })
+        if (firstFile) {
+          await item.uncheck()
+          firstFile = false
+        } else await expect(item).not.toBeChecked()
+        await done.click()
+        await expect(page.getByText('文件共享', { exact: true })).toHaveCount(0)
+      } else await expect(page.getByText('文件共享', { exact: true })).toHaveCount(0)
+    }
     expect(
       await page.evaluate(
         async () =>
