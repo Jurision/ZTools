@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { fork, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -89,6 +90,22 @@ describe.runIf(process.platform === 'win32')('Windows shortcut scanner runner', 
       // 临时样本必须精确限定在本测试创建的目录内。
       await fs.rm(testRoot, { recursive: true, force: true })
     }
+  })
+
+  it('keeps the response channel alive until the parent acknowledges it', async () => {
+    const child = fork(runnerPath, [addonPath], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })
+    children.add(child)
+    const reply = once(child, 'message')
+    const closed = once(child, 'exit')
+    child.send({ type: 'scan', scanPaths: [], rootScanPaths: [], skipFolders: [] })
+    expect((await reply)[0]).toMatchObject({ type: 'result' })
+    // Model a busy parent that cannot perform final cleanup in the message callback.
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(child.exitCode).toBeNull()
+    expect(child.connected).toBe(true)
+    child.disconnect()
+    expect((await closed)[0]).toBe(0)
+    children.delete(child)
   })
 
   it('拒绝非法 IPC 请求而不崩溃', async () => {

@@ -1,4 +1,14 @@
 import type { CommandCatalog } from '../../../shared/commandService'
+import {
+  RouteAvailability,
+  androidIdentity,
+  affectedBy,
+  type PresenceSources
+} from '../../core/commandScanner/appAvailability'
+import {
+  androidInventoryPath,
+  readAndrowsInventory
+} from '../../core/commandScanner/installedLaunchers'
 import { portableDiscovery, configKey } from '../../core/commandScanner/portableDiscovery'
 import { ipcMain, shell } from 'electron'
 import { getZToolsRoot } from '../../core/appData/appDataPaths'
@@ -10,6 +20,7 @@ import {
   type InstallHistory
 } from '../../core/commandScanner/installHistory'
 import { foldReleaseCopies } from '../../core/commandScanner/releaseCopies'
+import { projectManagedRelease, runningRelease } from '../../core/commandScanner/managedRelease'
 import { withInstallTimes } from '../../core/commandScanner/appInstallTime'
 import { execFile } from 'child_process'
 import type { PluginManager } from '../../managers/pluginManager'
@@ -91,13 +102,85 @@ export class AppsAPI {
   private isLocalAppSearchEnabled = true
   private afterFirstAppsReadyCallback: (() => void) | null = null
   private hasNotifiedFirstAppsReady = false
+  private readonly availability = new RouteAvailability()
+  private readonly presenceSources: PresenceSources = {
+    android: async () => {
+      const db = androidInventoryPath()
+      if (!db) throw new Error('No installation provider')
+      return readAndrowsInventory(db)
+    },
+    packages: () => UwpManager.getPackageSnapshot()
+  }
+
+  /**
+   * Check only the affected launch routes outside the slow full-scan queue.
+   * @param paths Shortcut or portable path changes, already debounced.
+   * @param providers Public package sources whose metadata changed.
+   * @returns Whether availability changed and caused a catalog reload.
+   */
+  public async checkRemovedApps(
+    paths: string[],
+    providers: ('android' | 'store')[] = []
+  ): Promise<boolean> {
+    if (process.platform !== 'win32' || !this.isLocalAppSearchEnabled) return false
+    const catalog: Command[] = databaseAPI.dbGet('cached-commands') || []
+    const changes = new Set(paths.map(normalizeApplicationPath))
+    const rows = catalog.filter(
+      (a) =>
+        (providers.includes('android') && !!androidIdentity(a)) ||
+        (providers.includes('store') && a.path.startsWith('uwp:')) ||
+        (changes.size > 0 && affectedBy(a, changes))
+    )
+    if (!rows.length || !(await this.availability.check(rows, this.presenceSources)).changed)
+      return false
+    // Never mark the whole inventory complete from a partial removal observation.
+    this.invalidateCommandsCache(true)
+    return true
+  }
+
+  /**
+   * Block stale selections, including a retained .lnk whose emulator is still installed.
+   * @param requested Original launch route, not the visible name.
+   * @returns Completion before shell dispatch and any history writes.
+   * @throws When this particular destination is confirmed gone.
+   */
+  private async validateLaunch(requested: string): Promise<void> {
+    if (process.platform !== 'win32' || isBackgroundTest()) return
+    const key = normalizeApplicationPath(requested)
+    if (!/^(?:[a-z]:\\|uwp:)/i.test(key)) return
+    const catalog: Command[] = databaseAPI.dbGet('cached-commands') || []
+    const row = catalog.find((a) => normalizeApplicationPath(a.path) === key)
+    const variant =
+      !row &&
+      catalog
+        .flatMap((a) => a.launchVariants || [])
+        .find((v) => normalizeApplicationPath(v.path) === key)
+    const managed = /\\application-launchers\\[a-f0-9]{64}\.lnk$/i.test(key)
+    // Private launchers outlive their source installation. Never execute an orphan.
+    if (
+      !row &&
+      !variant &&
+      managed &&
+      normalizeApplicationPath(path.dirname(requested)) ===
+        normalizeApplicationPath(path.join(getZToolsRoot(), 'application-launchers'))
+    )
+      throw new Error('该应用已不在当前应用列表中')
+    const target = row || variant || { path: requested, name: '' }
+    const decision = await this.availability.check([target], this.presenceSources)
+    if (decision.changed) this.invalidateCommandsCache(true)
+    if (decision.unavailable) throw new Error('应用已卸载或启动目标已不存在')
+  }
+
+  private onPortableRename?: (file: string) => void
   private seed?: Promise<InstallHistory | undefined>
   private pendingSeed?: { file: string; source: string }
   /**
    * Attach the supplemental scan after startup and serialize only its final catalog write.
+   * @param onRename Notify the removal queue without waiting for a directory walk.
    * @returns No value.
    */
-  public startPortableDiscovery(): void {
+  public startPortableDiscovery(onRename?: (file: string) => void): void {
+    if (onRename) this.onPortableRename = onRename
     if (!this.isLocalAppSearchEnabled) return
     /**
      * Resolve the latest launch inventory inside the refresh queue.
@@ -127,11 +210,13 @@ export class AppsAPI {
             databaseAPI.dbGet(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY) || [],
             presence
           )
+          await this.availability.reconcile(dated, this.presenceSources)
           if (corrected || JSON.stringify(previous) !== JSON.stringify(dated)) {
             databaseAPI.dbPut('cached-commands', dated)
             this.invalidateCommandsCache(true)
           }
-        })
+        }),
+      this.onPortableRename
     )
   }
   private coldScan?: Promise<AppsCacheRefreshResult>
@@ -425,6 +510,19 @@ export class AppsAPI {
    * @returns 系统应用列表；有效缓存存在时直接返回缓存。
    */
   public async getApps(): Promise<any[]> {
+    const rows = await this.readApps()
+    // Keep the durable baseline intact until all sources have been reconciled.
+    return projectManagedRelease(rows, runningRelease, true).filter(
+      (row) => !this.availability.blocked(row.path)
+    )
+  }
+
+  /**
+   * Load the durable application snapshot or scan when it is invalid.
+   * @returns Unfiltered application rows.
+   * @throws When no usable snapshot can be loaded.
+   */
+  private async readApps(): Promise<any[]> {
     console.log('[Commands] 收到获取应用列表请求')
 
     // 如果本地应用搜索被禁用，直接返回空列表
@@ -483,6 +581,13 @@ export class AppsAPI {
           console.log('[Commands] 检测到旧版应用缓存，将重新扫描以刷新应用名称和启动身份...')
         } else if (hasOldFormat) {
           console.log('[Commands] 检测到旧格式图标缓存，将重新扫描并更新为 ztools-icon 协议...')
+        } else if (
+          hasUwpPackageChanges &&
+          cachedApps.some((a) => a.path.startsWith('uwp:') && this.availability.blocked(a.path))
+        ) {
+          // The watcher owns this refresh. Do not wait behind an unrelated full scan.
+          this.notifyFirstAppsReady()
+          return cachedApps
         } else if (hasStaleUwpIcons || hasUwpPackageChanges) {
           try {
             // Win32 缓存仍然有效时只替换 UWP 条目，避免包变化触发快捷方式全量扫描。
@@ -588,6 +693,7 @@ export class AppsAPI {
         cachedApps,
         databaseAPI.dbGet('local-shortcuts') || []
       )
+      await this.availability.reconcile(apps, this.presenceSources)
       databaseAPI.dbPut('cached-commands', apps)
       await this.recordInstallHistory(apps, cachedApps, 'store', uwpScan.packageSnapshot)
       if (uwpScan.packageSnapshot) {
@@ -719,6 +825,7 @@ export class AppsAPI {
 
     // 保存到数据库缓存
     try {
+      await this.availability.reconcile(datedApps, this.presenceSources)
       databaseAPI.dbPut('cached-commands', datedApps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
@@ -829,7 +936,11 @@ export class AppsAPI {
     if (!isInstallHistory(history) || !history.native) return true
     const previous = databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)
     // A pending repair must still run if the lightweight probe itself is unavailable.
-    return !previous || previous !== (await readInstalledRegistrationSnapshot())
+    return (
+      typeof previous !== 'string' ||
+      !previous ||
+      previous !== (await readInstalledRegistrationSnapshot(previous))
+    )
   }
 
   /**
@@ -1063,6 +1174,7 @@ export class AppsAPI {
           }
         } else {
           // 统一走 launchApp（内部处理 uwp: / 协议链接 / 普通应用等）
+          await this.validateLaunch(appPath)
           await launchApp(appPath, confirmDialog)
         }
 
@@ -1083,14 +1195,19 @@ export class AppsAPI {
   }
 
   /**
-   * 以管理员身份启动应用（仅 Windows）
+   * 以管理员身份启动应用，校验失效入口后再请求系统。
+   * @param appPath 启动路径。
+   * @param name 显示名称。
+   * @returns 完成启动请求后结束。
+   * @throws 平台不支持、已卸载或启动失败。
    */
-  private launchAsAdmin(appPath: string, name?: string): void {
+  private async launchAsAdmin(appPath: string, name?: string): Promise<void> {
     if (process.platform !== 'win32') {
       throw new Error('仅支持 Windows 平台')
     }
 
     try {
+      await this.validateLaunch(appPath)
       const escapedPath = appPath.replace(/'/g, "''")
       let psCommand: string
 

@@ -9,6 +9,7 @@ import type { ApplicationRegistration } from '@shared/applicationInstallation'
 import type { Command } from './types'
 import type { ShortcutLaunchMetadata } from './windowsInstalledApps'
 import { foldReleaseCopies } from './releaseCopies'
+import { projectManagedRelease, runningRelease, type ManagedRelease } from './managedRelease'
 import { toZToolsIconUrl } from '../../common/iconUtils'
 
 export interface AndroidInstallation {
@@ -25,6 +26,7 @@ interface SavedLauncher {
   registrations: string[]
 }
 export interface LauncherInventoryOptions {
+  managedRelease?: ManagedRelease
   directory?: string
   androwsRoot?: string
   readInventory?: (filename: string) => Promise<AndroidInstallation[]>
@@ -48,6 +50,15 @@ function locations(options: LauncherInventoryOptions = {}): {
         ? ''
         : path.join(app.getPath('appData'), 'Tencent', 'Androws'))
   }
+}
+
+/**
+ * Resolve the provider inventory for production monitoring without starting the engine.
+ * @returns Empty in isolated tests, otherwise the Windows application database path.
+ */
+export function androidInventoryPath(): string {
+  if (process.env.ZTOOLS_BACKGROUND_TEST === '1') return ''
+  return path.join(app.getPath('appData'), 'Tencent', 'Androws', 'db', 'InstalledApp.db')
 }
 
 /**
@@ -146,22 +157,45 @@ export async function getRetainedLauncherCommands(
 }
 
 /**
- * Hash public inventory changes, including WAL updates and retained executable removal.
+ * Hash launch metadata, independent of WAL housekeeping and row order.
  * @param base Current registry fingerprint.
  * @param options Optional isolated paths.
+ * @param providerRows Exact rows used for a full scan, null for an absent engine, omitted for a live probe.
  * @returns Combined installation snapshot; no app names or user text are logged.
  */
 export async function extendInstallationSnapshot(
   base: string,
-  options: LauncherInventoryOptions = {}
+  options: LauncherInventoryOptions = {},
+  providerRows?: AndroidInstallation[] | null
 ): Promise<string> {
   const loc = locations(options)
   const saved = await readSaved(loc.directory)
-  const files = [...new Set(saved.map((x) => x.metadata.targetPath))]
-  if (loc.androwsRoot)
-    files.push(
-      ...['InstalledApp.db', 'InstalledApp.db-wal'].map((x) => path.join(loc.androwsRoot, 'db', x))
-    )
+  // The old executable can remain byte-for-byte identical after a release switch.
+  // Include external versioned source links, never generated private copies or network paths.
+  const watch = new Set(saved.map((x) => x.metadata.targetPath))
+  for (const { command, metadata } of saved) {
+    if (!/\\(?:(?:releases?|versions?|builds?)\\|app-\d)/i.test(metadata.targetPath)) continue
+    for (const source of command.sourcePaths || []) {
+      if (
+        /^[a-z]:\\.+\.lnk$/i.test(source) &&
+        normalizeApplicationPath(source) !== normalizeApplicationPath(command.path)
+      )
+        watch.add(source)
+    }
+  }
+  const files = [...watch].sort()
+  const db = loc.androwsRoot && path.join(loc.androwsRoot, 'db', 'InstalledApp.db')
+  // Reuse the scan's exact rows. Reading twice could acknowledge an install we never indexed.
+  const rows =
+    providerRows === undefined
+      ? db && (await exists(db))
+        ? await (options.readInventory || readAndrowsInventory)(db)
+        : []
+      : providerRows
+  // Match only fields used to resolve launches, not counters, cache writes or provider activity.
+  const packages = rows
+    ?.map((x) => JSON.stringify([x.package_name, x.name, x.version_name, x.engine_name, x.state]))
+    .sort()
   const stamps = await Promise.all(
     files.map(async (file) => {
       try {
@@ -176,9 +210,19 @@ export async function extendInstallationSnapshot(
       }
     })
   )
-  return createHash('sha256')
-    .update(JSON.stringify(['release-lineage-v2', base, stamps]))
+  const hash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        'release-lineage-v4',
+        base,
+        stamps,
+        packages,
+        (options.managedRelease ?? runningRelease)?.current
+      ])
+    )
     .digest('hex')
+  // Ignore a stale database left by an uninstalled engine until registrations change.
+  return rows === null ? 'native:' + hash : hash
 }
 
 /**
@@ -187,7 +231,7 @@ export async function extendInstallationSnapshot(
  * @param metadata Verified shortcut identities.
  * @param registrations Current Windows installation registrations.
  * @param options Fixture paths and injectable I/O only for isolated tests.
- * @returns Commands plus metadata suitable for the existing identity/alias reconciliation.
+ * @returns Launch routes, identity metadata and the exact package rows used to build them.
  * @throws Incomplete provider or filesystem reads; callers must retain the previous complete cache.
  */
 export async function reconcileInstalledLaunchers(
@@ -195,7 +239,11 @@ export async function reconcileInstalledLaunchers(
   metadata: ShortcutLaunchMetadata[],
   registrations: ApplicationRegistration[],
   options: LauncherInventoryOptions = {}
-): Promise<{ commands: Command[]; metadata: ShortcutLaunchMetadata[] }> {
+): Promise<{
+  commands: Command[]
+  metadata: ShortcutLaunchMetadata[]
+  providerRows: AndroidInstallation[] | null
+}> {
   const loc = locations(options)
   const saved = await readSaved(loc.directory)
   const byPath = new Map(metadata.map((x) => [normalizeApplicationPath(x.path), x]))
@@ -433,7 +481,10 @@ export async function reconcileInstalledLaunchers(
       installationIdentity: owners.length === 1 ? owners[0] : undefined
     })
   )
-  const active = foldReleaseCopies(routes)
+  const active = projectManagedRelease(
+    foldReleaseCopies(routes),
+    options.managedRelease ?? runningRelease
+  )
   const kept = new Set(active.map((route) => path.basename(route.path)))
   for (const file of current.keys()) if (!kept.has(file)) current.delete(file)
   for (const route of active) {
@@ -447,5 +498,5 @@ export async function reconcileInstalledLaunchers(
   const temporary = path.join(loc.directory, 'inventory.json.tmp')
   await fs.writeFile(temporary, JSON.stringify([...current.values()]))
   await fs.rename(temporary, path.join(loc.directory, 'inventory.json'))
-  return { commands: result, metadata: details }
+  return { commands: result, metadata: details, providerRows: uniqueEngines.length ? rows : null }
 }

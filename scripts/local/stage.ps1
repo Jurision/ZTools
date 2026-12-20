@@ -23,6 +23,7 @@ try {
     & node scripts/local/package-plugin.cjs $release
     if ($LASTEXITCODE) { throw 'Plugin packaging failed' }
     if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\out\main\PanelSelection.exe'))) { throw 'Missing selection reader' }
+    if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\out\main\RuntimeGuard.exe'))) { throw 'Missing Windows runtime observer' }
     Set-Content -LiteralPath (Join-Path $release 'ready-v1.txt') -Value '1' -Encoding ascii
     if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\resources\WindowsLink.cs'))) { throw 'Missing Unicode shortcut reader' }
     # Signal only releases that understand the single-instance update request.

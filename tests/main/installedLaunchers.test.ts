@@ -224,6 +224,29 @@ describe.runIf(process.platform === 'win32')('shortcut-independent application i
     expect(await fs.stat(previousTarget)).toBeTruthy()
   })
 
+  it('invalidates an unchanged installation snapshot after a versioned shortcut is retargeted offline', async () => {
+    const targetPath = path.join(
+      root,
+      'Suite',
+      'releases',
+      '20261201-120000',
+      'win-unpacked',
+      'Editor.exe'
+    )
+    await put(targetPath)
+    await reconcileInstalledLaunchers(
+      [{ ...command, targetPath }],
+      [{ ...metadata, targetPath }],
+      [],
+      options
+    )
+    const before = await extendInstallationSnapshot('registry', options)
+    expect(await extendInstallationSnapshot('registry', options)).toBe(before)
+    await put(command.path, 'retargeted')
+    expect(await extendInstallationSnapshot('registry', options)).not.toBe(before)
+    expect(await fs.stat(targetPath)).toBeTruthy()
+  })
+
   it('retires a replaced private release across rescans and preserves the new route after removing the live link', async () => {
     const makeTarget = (stamp: string) =>
       path.join(root, 'Suite', 'releases', stamp, 'win-unpacked', 'Editor.exe')
@@ -430,12 +453,32 @@ describe.runIf(process.platform === 'win32')('shortcut-independent application i
     )
   })
 
-  it('fingerprints WAL changes and executable removal even when registry stays unchanged', async () => {
+  it('ignores WAL housekeeping and row order but detects package and executable changes', async () => {
+    await android()
     await reconcileInstalledLaunchers([command], [metadata], [registration], options)
     const before = await extendInstallationSnapshot('same-registry', options)
     expect(await extendInstallationSnapshot('same-registry', options)).toBe(before)
     await put(path.join(options.androwsRoot!, 'db', 'InstalledApp.db-wal'), 'new app')
+    rows.reverse()
+    expect(await extendInstallationSnapshot('same-registry', options)).toBe(before)
+    const original = rows.map((x) => ({ ...x }))
+    rows[0].state = 2003
+    expect(await extendInstallationSnapshot('same-registry', options)).not.toBe(before)
+    rows[0].state = 1003
+    rows[0].version_name = '2'
+    expect(await extendInstallationSnapshot('same-registry', options)).not.toBe(before)
+    rows.pop()
     const changed = await extendInstallationSnapshot('same-registry', options)
+    expect(await extendInstallationSnapshot('same-registry', options, original)).toBe(before)
+    expect(await extendInstallationSnapshot('same-registry', options, null)).toMatch(/^native:/)
+    await expect(
+      extendInstallationSnapshot('same-registry', {
+        ...options,
+        readInventory: async () => {
+          throw new Error('busy')
+        }
+      })
+    ).rejects.toThrow('busy')
     expect(changed).not.toBe(before)
     await fs.unlink(command.targetPath!)
     expect(await extendInstallationSnapshot('same-registry', options)).not.toBe(changed)

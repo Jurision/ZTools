@@ -34,3 +34,29 @@ function Set-ReleaseShortcuts {
         throw
     }
 }
+
+# Record exact earlier managed executables, not names or version patterns from unrelated apps.
+# Prior startup receipts also survive project moves and directory junctions.
+function Get-PreviousReleaseExecutables([string]$WorkRoot,[string]$Active,[object]$Previous) {
+    $found = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $suffix = '\\\.local-work\\releases\\\d{8}-\d{6}\\win-unpacked\\' + [regex]::Escape([IO.Path]::GetFileName($Active)) + '$'
+    $paths = @($Previous.releaseExe) + @($Previous.retiredExecutables)
+    # Bootstrap pre-lineage installations from small state files only. Never open backup profiles.
+    if (!$Previous.retiredExecutables) {
+        $backups = Join-Path $WorkRoot 'backups'
+        foreach ($dir in (Get-ChildItem -LiteralPath $backups -Directory -ErrorAction SilentlyContinue)) {
+            if ($dir.Name -notmatch '^\d{8}-\d{6}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            try {
+                $state = Get-Content -LiteralPath (Join-Path $dir.FullName 'active-release.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                $run = (Get-Content -LiteralPath (Join-Path $dir.FullName 'run-target.txt') -Raw -ErrorAction Stop).Trim().Trim('"')
+                if ($state.releaseExe -eq $run) { $paths += $run }
+            } catch { continue }
+        }
+    }
+    foreach ($p in $paths) {
+        if ($p -is [string] -and $p -ne $Active -and $p -match '^[a-z]:\\' -and $p -match $suffix) {
+            $null = $found.Add($p)
+        }
+    }
+    return @($found | Sort-Object)
+}

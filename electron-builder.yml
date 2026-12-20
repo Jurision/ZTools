@@ -38,6 +38,7 @@ files:
   - '!**/node_modules/uiohook-napi/{libuiohook,src}/**'
 asarUnpack:
   - out/main/PanelSelection.exe
+  - out/main/RuntimeGuard.exe
   - resources/**
   - '**/node_modules/sharp/**/*'
   - '**/node_modules/@img/**/*'

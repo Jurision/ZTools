@@ -253,7 +253,11 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
     const installed = await discoverInstalledApplications(scanEntries)
     // Preserve the previous full cache when any discovery source is partial or unavailable.
     if (!installed.complete) errors.push(`installed:${installed.error || 'Incomplete discovery'}`)
-    let independent = { commands: apps as Command[], metadata: installed.shortcuts || [] }
+    let independent: Awaited<ReturnType<typeof reconcileInstalledLaunchers>> = {
+      commands: apps as Command[],
+      metadata: installed.shortcuts || [],
+      providerRows: null
+    }
     if (!errors.length) {
       try {
         independent = await reconcileInstalledLaunchers(
@@ -282,8 +286,14 @@ export async function scanApplications(): Promise<ApplicationScanResult> {
 
     return {
       apps: deduplicatedApps,
-      ...(installed.registrationSnapshot
-        ? { registrationSnapshot: await extendInstallationSnapshot(installed.registrationSnapshot) }
+      ...(installed.registrationSnapshot && !errors.length
+        ? {
+            registrationSnapshot: await extendInstallationSnapshot(
+              installed.registrationSnapshot,
+              {},
+              independent.providerRows
+            )
+          }
         : {}),
       complete: errors.length === 0,
       errors

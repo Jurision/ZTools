@@ -37,6 +37,7 @@ vi.mock('electron', () => ({
 // notifyChange -> appsAPI.refreshAppsCache；mock 避免加载重量级 commands.ts（LMDB 等依赖）
 vi.mock('../../src/main/api/renderer/commands', () => ({
   default: {
+    checkRemovedApps: vi.fn(async () => false),
     refreshAppsCache: vi.fn(),
     haveInstalledRegistrationsChanged: vi.fn(),
     refreshUwpAppsCache: vi.fn(),
@@ -214,10 +215,26 @@ describe('AppWatcher 双 watcher 接线', () => {
 
     // unlink 事件同样触发刷新
     flatWatcher.__emit('unlink', lnkPath)
-    await vi.advanceTimersByTimeAsync(1000)
+    flatWatcher.__emit('unlink', lnkPath)
+    await vi.advanceTimersByTimeAsync(180)
+    expect(appsAPI.checkRemovedApps).toHaveBeenCalledExactlyOnceWith([lnkPath], [])
+    expect(appsAPI.refreshAppsCache).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(820)
     expect(appsAPI.refreshAppsCache).toHaveBeenCalledTimes(2)
   })
 
+  it('checks an uninstall before store refresh and cancels scheduled checks on stop', async () => {
+    appWatcher.init({} as never)
+    const removal = { type: 'uninstall', packageFullName: 'Fixture_1.0.0.0_x64__fixture' }
+    uwpMonitorMock.emit(removal)
+    await vi.advanceTimersByTimeAsync(175)
+    expect(appsAPI.checkRemovedApps).toHaveBeenCalledExactlyOnceWith([], ['store'])
+    expect(appsAPI.refreshUwpAppsCache).not.toHaveBeenCalled()
+    uwpMonitorMock.emit(removal)
+    appWatcher.stop()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(appsAPI.checkRemovedApps).toHaveBeenCalledTimes(1)
+  })
   it('UWP 包变化完成事件经过防抖后刷新应用缓存', () => {
     appWatcher.init({} as never)
 

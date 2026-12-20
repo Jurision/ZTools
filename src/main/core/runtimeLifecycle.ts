@@ -2,6 +2,8 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } f
 import path from 'node:path'
 
 export type RuntimePhase =
+  | 'guard-failed'
+  | 'session-end'
   | 'main-exception'
   | 'renderer-gone'
   | 'child-gone'

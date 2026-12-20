@@ -91,6 +91,142 @@ describe('directory discovery', () => {
     expect(pending[0].name).toBe('Alpha')
     expect(collect(entries, opts, added).added).toHaveLength(0)
   })
+  it('keeps independent sibling products through full, indexed and partial scans', () => {
+    const registered = {
+      name: 'Folder Editor',
+      path: 'first.lnk',
+      targetPath: root + '\\Collection\\Editor\\Editor.exe'
+    }
+    const item = entry('Viewer', {
+      group: 'Collection',
+      path: root + '\\Collection\\Viewer\\Viewer.exe'
+    })
+    const indexed = { ...item, root: indexSource, group: 'Viewer' }
+    const full = collect([item], opts, [registered]).added
+    expect(full.map((x) => x.path)).toEqual([item.path])
+    expect(collect([indexed], opts, [registered]).added.map((x) => x.path)).toEqual([item.path])
+    const dirty = new Map([[key(root), new Set(['other'])]])
+    const merged = reconcile([item], [indexed], [root, indexSource], dirty)
+    expect(merged).toEqual([item])
+    expect(collect(merged, opts, [registered]).added).toEqual(full)
+    const removed = reconcile(merged, [], [root], new Map([[key(root), new Set(['collection'])]]))
+    expect(removed).toEqual([])
+    expect(
+      collect([item], { ...opts, ignored: [item.path.toUpperCase()] }, [registered]).added
+    ).toEqual([])
+    expect(
+      collect([item], opts, [
+        registered,
+        { name: 'Viewer', path: 'new.lnk', targetPath: item.path }
+      ]).added
+    ).toEqual([])
+  })
+  it('ranks standalone sibling folders separately without exposing suite internals', () => {
+    const v = entry('Viewer', {
+      group: 'Collection',
+      path: root + '\\Collection\\Viewer\\Viewer.exe',
+      machine: 332
+    })
+    const e = entry('Editor', {
+      group: 'Collection',
+      path: root + '\\Collection\\Editor\\Editor.exe'
+    })
+    const old = {
+      name: 'Existing',
+      path: 'existing.lnk',
+      targetPath: root + '\\Collection\\Existing\\bin\\App.exe'
+    }
+    expect(
+      collect([v, e])
+        .added.map((x) => x.name)
+        .sort()
+    ).toEqual(['Editor', 'Viewer'])
+    const bin = { ...e, path: root + '\\Collection\\Editor\\bin\\Editor.exe' }
+    expect(
+      collect([bin, v], opts, [old])
+        .added.map((x) => x.name)
+        .sort()
+    ).toEqual(['Editor', 'Viewer'])
+    const helpers = [
+      { ...v, product: 'Editor' },
+      { ...v, gui: false },
+      { ...v, path: root + '\\Collection\\Existing\\Viewer.exe' },
+      entry('Checker', { group: 'Collection', path: root + '\\Collection\\Checker\\Checker.exe' }),
+      entry('ViewerHelper', {
+        group: 'Collection',
+        path: root + '\\Collection\\ViewerHelper\\ViewerHelper.exe'
+      })
+    ]
+    expect(collect(helpers, opts, [old]).added).toEqual([])
+    expect(
+      collect([v], opts, [{ ...old, targetPath: root + '\\Collection\\Main.exe' }]).added
+    ).toEqual([])
+    const x86 = { ...v, path: v.path.replace('.exe', 'X86.exe'), machine: 332 }
+    const x64 = { ...v, machine: 34404 }
+    expect(collect([x86], opts, [old]).added.map((a) => a.path)).toEqual([x86.path])
+    expect(collect([x86, x64], opts, [old]).added.map((a) => a.path)).toEqual([x64.path])
+    expect(collect([x64, x86], opts, [old]).added.map((a) => a.path)).toEqual([x64.path])
+    expect(
+      collect([{ ...v, root: indexSource, group: 'Viewer' }], opts, [
+        { ...old, targetPath: root + '\\Collection\\Main.exe' }
+      ]).added
+    ).toEqual([])
+  })
+  it('retains independent index-only products below the directory walk depth', () => {
+    const registered = {
+      name: 'Editor',
+      path: 'Editor.lnk',
+      targetPath: root + '\\Suite\\Editor.exe'
+    }
+    const deep = entry('Viewer', {
+      root: indexSource,
+      path: root + '\\Suite\\Version\\Viewers\\Viewer\\Viewer.exe'
+    })
+    const sibling = entry('Reader', {
+      root: indexSource,
+      path: root + '\\Suite\\Other\\Reader\\Reader.exe'
+    })
+    expect(
+      collect([deep, sibling], opts, [registered])
+        .added.map((x) => x.name)
+        .sort()
+    ).toEqual(['Reader', 'Viewer'])
+  })
+  it('repairs a false reinstall carried forward by an earlier scanner without changing proven dates', () => {
+    const now = Date.now()
+    const [item] = collect([
+      entry('Legacy', { born: new Date(now - 86400000).toISOString() })
+    ]).added
+    const previous = advanceInstallHistory(undefined, [item], { now: now - 600000 })
+    const missing = advanceInstallHistory(previous, [], { now: now - 450000 })
+    const removed = advanceInstallHistory(missing, [], { now: now - 180000 })
+    const observed = advanceInstallHistory(removed, [{ ...item, portableStamp: '' }], {
+      now: now - 60000
+    })
+    expect(observed.records[0].reinstalled).toBe(true)
+    const corrected = advanceInstallHistory(observed, [item], { now })
+    expect(corrected.records[0].detected).toBeUndefined()
+    expect(corrected.records[0].reinstalled).toBeUndefined()
+    const proven = { ...observed, records: [{ ...observed.records[0], estimated: now - 120000 }] }
+    expect(advanceInstallHistory(proven, [item], { now }).records[0].estimated).toBe(now - 120000)
+  })
+  it('does not date a rediscovered portable executable as a fresh install', () => {
+    const now = Date.now()
+    const item = entry('Legacy', {
+      group: 'Collection',
+      path: root + '\\Collection\\Legacy\\Legacy.exe',
+      born: new Date(now - 86400000).toISOString()
+    })
+    const apps = collect([item]).added
+    const prior = advanceInstallHistory(undefined, [], { now: now - 60000 })
+    const detected = (items: Command[]) =>
+      applyInstallHistory(items, advanceInstallHistory(prior, items, { now }))[0].installActivity
+        .detected
+    expect(detected(apps)).toBeUndefined()
+    expect(detected(collect([{ ...item, born: new Date(now - 10000).toISOString() }]).added)).toBe(
+      now
+    )
+  })
   it('normalizes local subdirectories and refuses volumes, UNC and relative paths', () => {
     expect(
       settings(

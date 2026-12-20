@@ -50,7 +50,6 @@ function handleMessage(message) {
     )
     const nativeElapsedMs = Number(process.hrtime.bigint() - scanStartedAt) / 1_000_000
     process.send?.({ type: 'result', entries, nativeElapsedMs })
-    console.error(`[scanWindowsShortcuts] native 扫描 lnk 耗时 ${nativeElapsedMs.toFixed(2)} ms`)
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
     const nativeElapsedMs = Number(process.hrtime.bigint() - scanStartedAt) / 1_000_000
@@ -61,4 +60,8 @@ function handleMessage(message) {
   }
 }
 
+// The parent disconnects after consuming the response. Keep IPC referenced until then:
+// on Windows the process exit event can otherwise overtake an already queued result.
+const deadline = setTimeout(() => process.disconnect?.(), 25_000)
+process.once('disconnect', () => clearTimeout(deadline))
 process.once('message', handleMessage)
