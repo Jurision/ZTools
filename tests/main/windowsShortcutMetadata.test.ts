@@ -25,6 +25,65 @@ function powershell(args: string[], input = ''): Promise<string> {
 describe.skipIf(process.platform !== 'win32')(
   'actual Windows shortcut metadata with temporary fixtures',
   () => {
+    it('resolves only local, existing, argument-free updater destinations without launching them', async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), 'ztools-forward-'))
+      try {
+        for (const file of ['Update.exe', 'Mail Client.exe', 'Second.exe', 'other.exe'])
+          await writeFile(path.join(root, file), 'fixture only')
+        const script = path.join(root, 'links.ps1')
+        await writeFile(
+          script,
+          `param([string]$Root,[string]$Reader)
+$ErrorActionPreference = 'Stop'
+Add-Type -LiteralPath $Reader
+$entries = @{
+  quoted = '--processStart "Mail Client.exe"'
+  plain = '--processStart Second.exe'
+  wait = '--processStartAndWait=Second.exe'
+  missing = '--processStart missing.exe'
+  self = '--processStart Update.exe'
+  foreign = '--processStart Second.exe'
+  path = '--processStart ..\Second.exe'
+  profile = '--processStart Second.exe --process-start-args=private-profile'
+  unquoted = '--processStart Mail Client.exe'
+  maintenance = '--update Second.exe'
+}
+foreach ($name in $entries.Keys) {
+  $hostExe = if ($name -eq 'foreign') { 'other.exe' } else { 'Update.exe' }
+  [ZToolsLink]::Save((Join-Path $Root ($name + '.lnk')),(Join-Path $Root $hostExe),$Root,$entries[$name],1,$null)
+}
+`
+        )
+        await powershell(['-File', script, root, path.resolve('resources/WindowsLink.cs')])
+        const names = [
+          'quoted',
+          'plain',
+          'wait',
+          'missing',
+          'self',
+          'foreign',
+          'path',
+          'profile',
+          'unquoted',
+          'maintenance'
+        ]
+        const output = await powershell(
+          ['-File', path.resolve('resources/windows-installed-apps.ps1'), '-ShortcutMetadataOnly'],
+          JSON.stringify(names.map((name) => ({ path: path.join(root, name + '.lnk') })))
+        )
+        expect(output).not.toContain('private-profile')
+        const rows = JSON.parse(output).shortcuts
+        expect(rows).toHaveLength(names.length)
+        const mail = await realpath(path.join(root, 'Mail Client.exe'))
+        const second = await realpath(path.join(root, 'Second.exe'))
+        expect(
+          rows.map((row: { processStartTarget: string | null }) => row.processStartTarget)
+        ).toEqual([mail, second, second, null, null, null, null, null, null, null])
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    }, 30000)
+
     it('distinguishes arguments, working directory, window style and elevation without exposing arguments', async () => {
       const tempParent = await mkdtemp(path.join(os.tmpdir(), 'ztools-link-identity-'))
       const root = path.join(tempParent, '中文 应用')

@@ -42,7 +42,11 @@ vi.mock('electron', () => ({
     removeHandler: mocks.removeHandler
   },
   BrowserWindow: mocks.browserWindow,
-  screen: { getCursorScreenPoint: mocks.cursor, screenToDipPoint: mocks.toDip }
+  screen: {
+    getCursorScreenPoint: mocks.cursor,
+    screenToDipPoint: mocks.toDip,
+    getDisplayMatching: () => ({ id: 1, workArea: { x: -1200, y: 0, width: 1200, height: 900 } })
+  }
 }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 vi.mock('../../src/main/utils/appBundlePath', () => ({
@@ -196,6 +200,40 @@ describe.runIf(process.platform === 'win32')('super panel dismissal', () => {
     expect(mocks.translate).not.toHaveBeenCalled()
     expect(mocks.send).not.toHaveBeenCalled()
     expect(model.panelState).toBe('idle')
+  })
+
+  it('writes once per manual panel gesture and ignores programmatic moves and the wheel editor', () => {
+    const { model, panel } = panelFixture()
+    model.superPanelWindow = null
+    mocks.browserWindow.mockImplementationOnce(function () {
+      return panel
+    })
+    model.resolveBounds = () => panel.getBounds()
+    model.showWindow(1, 2)
+    mocks.dbPut.mockClear()
+    panel.emit('moved')
+    panel.emit('resized')
+    const bounds = { x: -780, y: 100, width: 420, height: 360 }
+    for (let x = -800; x <= bounds.x; x++) panel.emit('will-move', {}, { ...bounds, x })
+    expect(mocks.dbPut).not.toHaveBeenCalled()
+    panel.emit('moved')
+    panel.emit('moved')
+    expect(mocks.dbPut).toHaveBeenCalledExactlyOnceWith(
+      'super-panel-window-size',
+      expect.objectContaining({ ...bounds, displayId: 1 })
+    )
+    panel.emit('will-resize', {}, { ...bounds, width: 500 })
+    panel.emit('blur')
+    panel.emit('resized')
+    expect(mocks.dbPut).toHaveBeenCalledTimes(2)
+    expect(mocks.dbPut).toHaveBeenLastCalledWith(
+      'super-panel-window-size',
+      expect.objectContaining({ ...bounds, width: 500 })
+    )
+    model.wheelOptions = []
+    panel.emit('will-move', {}, bounds)
+    panel.emit('moved')
+    expect(mocks.dbPut).toHaveBeenCalledTimes(2)
   })
 
   it('discards the open wheel editor on blur even after the selection session ended', () => {

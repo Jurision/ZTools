@@ -540,7 +540,7 @@ async function preparePanel(application: ElectronApplication, edge = false) {
   }, edge)
 }
 
-test('panel saves only size, follows each summon point and stays hidden in background tests', async ({}, testInfo) => {
+test('hidden panel restores manual movement and resize across summons and restarts', async ({}, testInfo) => {
   test.setTimeout(90_000)
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-panel-layout-'))
   const legacyRoot = path.join(dataRoot, 'legacy')
@@ -674,20 +674,43 @@ test('panel saves only size, follows each summon point and stays hidden in backg
     await panel.locator('.panel-undo button').click()
     await rootGrid.locator('.grid-item').first().click()
     await expect(folderGrid.locator('.grid-name')).toHaveText(['Entry 0', 'Entry 2'])
-    // Emulate the native event rather than relying on setBounds, which intentionally does not save.
-    await application.evaluate(({ BrowserWindow }) => {
+    // Upgrade a size-only profile and verify a second summon cannot move it.
+    await host.evaluate(() =>
+      (window as any).ztools.dbPut('super-panel-window-size', { width: 519, height: 440 })
+    )
+    const first = await preparePanel(application)
+    await preparePanel(application, true)
+    expect(
+      await host.evaluate(() => (window as any).ztools.dbGet('super-panel-window-size'))
+    ).toMatchObject({ ...first.point, width: 519, height: 440 })
+
+    // Use native gesture events with an actual hidden BrowserWindow. Programmatic
+    // bounds changes alone must not update the stored user placement.
+    const placement = await application.evaluate(({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows().find((item) =>
         item.webContents.getURL().includes('super-panel.html')
       )!
-      const bounds = { ...win.getBounds(), width: 360, height: 480 }
-      win.emit('will-resize', { preventDefault() {} }, bounds, { edge: 'bottom-right' })
-      win.setBounds(bounds)
+      const { workArea } = screen.getPrimaryDisplay()
+      const size = { width: Math.min(360, workArea.width), height: Math.min(480, workArea.height) }
+      const resized = { ...win.getBounds(), ...size }
+      win.emit('will-resize', { preventDefault() {} }, resized, { edge: 'bottom-right' })
+      win.setBounds(resized)
+      win.emit('resized')
+      const moved = {
+        ...size,
+        x: workArea.x + Math.min(80, workArea.width - size.width),
+        y: workArea.y + Math.min(65, workArea.height - size.height)
+      }
+      win.emit('will-move', { preventDefault() {} }, moved)
+      win.setBounds(moved)
+      win.emit('moved')
       win.emit('blur')
+      return moved
     })
     await expect
       .poll(() => host.evaluate(() => (window as any).ztools.dbGet('super-panel-window-size')))
-      .toEqual({ width: 360, height: 480 })
-    const { workArea } = await preparePanel(application, true)
+      .toMatchObject(placement)
+    await preparePanel(application, true)
     const state = await application.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows().find((item) =>
         item.webContents.getURL().includes('super-panel.html')
@@ -700,12 +723,7 @@ test('panel saves only size, follows each summon point and stays hidden in backg
       }
     })
     expect(state).toEqual({
-      bounds: {
-        x: workArea.x + workArea.width - Math.min(360, workArea.width),
-        y: workArea.y + workArea.height - Math.min(480, workArea.height),
-        width: Math.min(360, workArea.width),
-        height: Math.min(480, workArea.height)
-      },
+      bounds: placement,
       resizable: true,
       visible: false,
       focused: false
@@ -718,20 +736,18 @@ test('panel saves only size, follows each summon point and stays hidden in backg
     await expect(host.locator('.search-input')).toBeAttached()
     expect(
       await host.evaluate(() => (window as any).ztools.dbGet('super-panel-window-size'))
-    ).toEqual({ width: 360, height: 480 })
-    const { point } = await preparePanel(application)
+    ).toMatchObject(placement)
+    await preparePanel(application)
     await expect
       .poll(async () =>
         application!.evaluate(({ BrowserWindow }) => {
           const win = BrowserWindow.getAllWindows().find((item) =>
             item.webContents.getURL().includes('super-panel.html')
           )
-          return win
-            ? { x: win.getBounds().x, y: win.getBounds().y, visible: win.isVisible() }
-            : null
+          return win ? { ...win.getBounds(), visible: win.isVisible() } : null
         })
       )
-      .toEqual({ x: point.x, y: point.y, visible: false })
+      .toEqual({ ...placement, visible: false })
   } finally {
     await application?.close()
   }

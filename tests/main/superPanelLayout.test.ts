@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   normalizeSuperPanelSize,
+  panelPlacement,
+  restorePanelPlacement,
   resolveSuperPanelBounds
 } from '../../src/main/core/superPanelLayout'
 
 describe('super panel layout in Electron DIP coordinates', () => {
-  it('rejects corrupt stored sizes and never retains position', () => {
+  it('validates the dimension portion independently of position', () => {
     expect(normalizeSuperPanelSize({ width: NaN, height: -5, x: 900 })).toEqual({
       width: 250,
       height: 400
@@ -45,5 +47,63 @@ describe('super panel layout in Electron DIP coordinates', () => {
     expect(
       resolveSuperPanelBounds({ x: 50, y: 60 }, size, { x: 0, y: 0, width: 1920, height: 1080 })
     ).toEqual({ x: 50, y: 60, width: 700, height: 900 })
+  })
+})
+
+describe('super panel placement memory', () => {
+  const main = { id: 3, workArea: { x: 0, y: 0, width: 1600, height: 960 } }
+  const left = { id: 7, workArea: { x: -1200, y: -100, width: 1200, height: 900 } }
+  const point = { x: 420, y: 240 }
+  const saved = panelPlacement({ x: -850, y: 36, width: 460, height: 440 }, left)
+
+  it('upgrades a legacy size once and ignores later cursor movement', () => {
+    const first = restorePanelPlacement(point, { width: 450, height: 450 }, main, [main])
+    expect(first.initial).toMatchObject({ ...point, width: 450, height: 450, displayId: 3 })
+    expect(restorePanelPlacement({ x: -860, y: 20 }, first.initial, left, [main, left])).toEqual({
+      bounds: first.bounds
+    })
+  })
+
+  it('restores a negative location on its own display, including after a desktop rearrangement', () => {
+    expect(restorePanelPlacement(point, saved, main, [main, left]).bounds).toEqual({
+      x: -850,
+      y: 36,
+      width: 460,
+      height: 440
+    })
+    const moved = { id: left.id, workArea: { x: 1600, y: 30, width: 1200, height: 900 } }
+    expect(restorePanelPlacement(point, saved, main, [main, moved]).bounds).toEqual({
+      x: 1950,
+      y: 166,
+      width: 460,
+      height: 440
+    })
+  })
+
+  it('keeps the preferred location and size on monitor loss, then fits the reconnected screen', () => {
+    const small = { id: 7, workArea: { x: -640, y: 0, width: 640, height: 400 } }
+    expect(restorePanelPlacement(point, saved, main, [main])).toEqual({
+      bounds: { ...point, width: 460, height: 440 }
+    })
+    expect(restorePanelPlacement(point, saved, main, [main, small])).toEqual({
+      bounds: { x: -460, y: 0, width: 460, height: 400 }
+    })
+    expect(restorePanelPlacement(point, saved, main, [main, left]).bounds).toEqual({
+      x: -850,
+      y: 36,
+      width: 460,
+      height: 440
+    })
+  })
+
+  it('rejects invalid locations without losing valid dimensions or saving a temporary size cap', () => {
+    for (const bad of [null, NaN, Number.POSITIVE_INFINITY, '0']) {
+      const state = restorePanelPlacement(point, { ...saved, x: bad, width: 1900 }, main, [
+        main,
+        left
+      ])
+      expect(state.bounds).toEqual({ x: 0, y: point.y, width: 1600, height: 440 })
+      expect(state.initial?.width).toBe(1900)
+    }
   })
 })

@@ -12,7 +12,7 @@ interface Rectangle extends Size {
 }
 
 /**
- * Validate stored dimensions without retaining any saved screen position.
+ * Validate the dimension portion of a saved placement or legacy size.
  * @param value Untrusted persisted panel size.
  * @returns Rounded positive dimensions with the minimum usable size applied.
  */
@@ -51,4 +51,64 @@ export function resolveSuperPanelBounds(
     width,
     height
   }
+}
+
+interface PanelDisplay {
+  id: number
+  workArea: Rectangle
+}
+
+interface PanelPlacement extends Rectangle {
+  displayId: number
+  workX: number
+  workY: number
+}
+
+/**
+ * Keep the user's preferred size and the monitor origin together, in logical pixels.
+ * @param bounds Last user-selected rectangle, before any temporary fitting.
+ * @param display Monitor containing the largest part of the panel.
+ * @returns A snapshot compatible with older readers that use only width and height.
+ */
+export function panelPlacement(bounds: Rectangle, display: PanelDisplay): PanelPlacement {
+  return {
+    ...normalizeSuperPanelSize(bounds),
+    x: Math.round(bounds.x),
+    y: Math.round(bounds.y),
+    displayId: display.id,
+    workX: display.workArea.x,
+    workY: display.workArea.y
+  }
+}
+
+/**
+ * Restore the last monitor-relative position without overwriting a disconnected display's placement.
+ * @param point Current summon location, used only before the first placement or on monitor loss.
+ * @param saved Legacy size or saved placement in DIP.
+ * @param current Display containing the summon point.
+ * @param displays Connected displays with current usable work areas.
+ * @returns Safe visible bounds plus a one-time migration for a missing or invalid position.
+ */
+export function restorePanelPlacement(
+  point: { x: number; y: number },
+  saved: unknown,
+  current: PanelDisplay,
+  displays: PanelDisplay[]
+): { bounds: Rectangle; initial?: PanelPlacement } {
+  const p = saved as PanelPlacement | null
+  if (!p || ![p.x, p.y, p.workX, p.workY, p.displayId].every(Number.isSafeInteger)) {
+    // Old profiles store size alone. Anchor once without persisting a small monitor's width cap.
+    const bounds = resolveSuperPanelBounds(point, saved, current.workArea)
+    return {
+      bounds,
+      initial: panelPlacement({ ...bounds, ...normalizeSuperPanelSize(saved) }, current)
+    }
+  }
+  const previous = displays.find((display) => display.id === p.displayId)
+  if (!previous) return { bounds: resolveSuperPanelBounds(point, saved, current.workArea) }
+
+  // Respect changes to the desktop origin, DPI and the space occupied by the taskbar.
+  const area = previous.workArea
+  const anchor = { x: area.x + (p.x - p.workX), y: area.y + (p.y - p.workY) }
+  return { bounds: resolveSuperPanelBounds(anchor, saved, area) }
 }

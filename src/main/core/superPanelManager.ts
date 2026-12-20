@@ -59,11 +59,7 @@ import { decodeFileUrlToPath } from '../utils/common'
 import { shouldKeepMainWindowHiddenForLaunch } from '../../shared/pluginLaunch'
 import { isBackgroundTest } from './backgroundTestMode'
 
-import {
-  MIN_SUPER_PANEL_SIZE,
-  normalizeSuperPanelSize,
-  resolveSuperPanelBounds
-} from './superPanelLayout'
+import { MIN_SUPER_PANEL_SIZE, panelPlacement, restorePanelPlacement } from './superPanelLayout'
 
 const SUPER_PANEL_SIZE_KEY = 'super-panel-window-size'
 
@@ -1200,11 +1196,38 @@ export class SuperPanelManager {
       this.presentPanel(win)
     })
 
-    // Only native user resizing persists size; setBounds during summon never saves position or clamping.
-    win.on('will-resize', (_event, nextBounds) => {
-      if (this.disposed) return
-      databaseAPI.dbPut(SUPER_PANEL_SIZE_KEY, normalizeSuperPanelSize(nextBounds))
-    })
+    // Only manual gestures arm persistence. The native frame corrections in applyBounds
+    // and a temporary fit on a smaller monitor must never overwrite the preference.
+    let pending: Electron.Rectangle | undefined
+    /**
+     * Stage just the latest user rectangle until the native drag or resize ends.
+     * @param _event Electron's cancellable input event.
+     * @param next Proposed panel rectangle in DIP.
+     * @returns No value.
+     */
+    const remember = (_event: Electron.Event, next: Electron.Rectangle): void => {
+      if (this.disposed || win !== this.superPanelWindow || win.isDestroyed() || this.wheelOptions)
+        return
+      pending = { ...next }
+    }
+    /**
+     * Commit one placement per gesture, including blur before the final native notification.
+     * @returns No value.
+     */
+    const commit = (): void => {
+      const bounds = pending
+      pending = undefined
+      if (!bounds || this.disposed || win !== this.superPanelWindow || win.isDestroyed()) return
+      const display = screen.getDisplayMatching(bounds)
+      databaseAPI.dbPut(SUPER_PANEL_SIZE_KEY, panelPlacement(bounds, display))
+    }
+    win.on('will-move', remember)
+    win.on('will-resize', remember)
+    win.on('moved', commit)
+    win.on('resized', commit)
+    win.on('blur', commit)
+    win.on('hide', commit)
+    win.on('close', commit)
 
     // 失去焦点时关闭
     win.on('blur', () => {
@@ -1231,14 +1254,22 @@ export class SuperPanelManager {
   }
 
   /**
-   * Resolve the saved size against the current cursor display, never a saved position.
+   * Restore a saved panel on its monitor or start from the summon point on first use.
    * @param x Cursor DIP horizontal coordinate.
    * @param y Cursor DIP vertical coordinate.
-   * @returns A rectangle contained in the nearest display work area.
+   * @returns A panel rectangle fitted to the current desktop.
    */
   private resolveBounds(x: number, y: number): Electron.Rectangle {
-    const { workArea } = screen.getDisplayNearestPoint({ x, y })
-    return resolveSuperPanelBounds({ x, y }, databaseAPI.dbGet(SUPER_PANEL_SIZE_KEY), workArea)
+    const point = { x, y }
+    const { bounds, initial } = restorePanelPlacement(
+      point,
+      databaseAPI.dbGet(SUPER_PANEL_SIZE_KEY),
+      screen.getDisplayNearestPoint(point),
+      screen.getAllDisplays()
+    )
+    // A legacy size becomes a complete placement once, never on every invocation.
+    if (initial) databaseAPI.dbPut(SUPER_PANEL_SIZE_KEY, initial)
+    return bounds
   }
 
   /**
@@ -1292,7 +1323,7 @@ export class SuperPanelManager {
   }
 
   /**
-   * Show the panel at the current summon point with the user's preferred dimensions.
+   * Show the panel at its remembered placement, falling back to the summon point.
    * @param x Summon DIP horizontal coordinate.
    * @param y Summon DIP vertical coordinate.
    * @returns Nothing; background mode does not show or activate windows.

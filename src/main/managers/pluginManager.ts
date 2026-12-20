@@ -1429,30 +1429,48 @@ export class PluginManager {
     }
   }
 
+  private repaintTimer?: ReturnType<typeof setTimeout>
+
   /**
-   * 强制重绘 WebContentsView（修复部分 Windows 系统白屏问题）
-   * 通过 bounds 微调迫使 Chromium compositor 重新合成 surface。
-   *
-   * 关键：两次 setBounds 必须跨 event loop tick 执行。
-   * 若在同一 tick 内同步调用，Chromium compositor 会合并两次操作，
-   * 只取最终值在下次 vsync 渲染，+1px 中间状态从未触达 GPU 合成阶段，修复失效。
-   * 用 setImmediate 将第二次调用推入下一 tick，使两次变化各自落在不同 vsync 周期，
-   * 从而确保第一次 +1px 真正触发 compositor 重绘。
+   * 在插件挂载或窗口恢复时让宿主和插件分别提交画面，不通过改变尺寸触发重绘。
+   * @param view 当前嵌入的插件视图
+   * @returns 无返回值
    */
   private forceRepaintView(view: WebContentsView): void {
-    if (view.webContents.isDestroyed()) return
-    const bounds = view.getBounds()
-    if (bounds.height <= 0) return
-    view.setBounds({ ...bounds, height: bounds.height + 1 })
-    setImmediate(() => {
-      if (!view.webContents.isDestroyed()) {
-        view.setBounds(bounds)
-      }
-    })
+    const host = this.mainWindow
+    if (!host || view !== this.pluginView) return
+    clearTimeout(this.repaintTimer)
+
+    /**
+     * 只刷新当前宿主持有的正文，避免异步回调干扰已经分离、关闭或替换的插件。
+     * @returns 无返回值
+     */
+    const repaint = (): void => {
+      if (
+        this.mainWindow !== host ||
+        this.pluginView !== view ||
+        host.isDestroyed() ||
+        !host.webContents ||
+        host.webContents.isDestroyed() ||
+        !view.webContents ||
+        view.webContents.isDestroyed() ||
+        view.getBounds().height <= 0
+      )
+        return
+
+      if (!view.getVisible()) view.setVisible(true)
+      view.webContents.invalidate()
+      host.webContents.invalidate()
+    }
+
+    repaint()
+    // Windows 重新激活的首帧可能尚未合成完成。合并连续的 show / focus，最多补绘一次。
+    if (process.platform === 'win32') this.repaintTimer = setTimeout(repaint, 64)
   }
 
   /**
-   * 强制重绘当前插件视图（供外部调用，如窗口唤醒时）
+   * 窗口唤醒时刷新当前正文，与键盘焦点在搜索框还是插件无关。
+   * @returns 无返回值
    */
   public forceRepaintCurrentView(): void {
     if (this.pluginView) {

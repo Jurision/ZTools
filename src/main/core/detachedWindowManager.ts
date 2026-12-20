@@ -227,8 +227,10 @@ class DetachedWindowManager {
       ) => { success: boolean; error?: string }
     }
   ): BrowserWindow | null {
-    // 后台测试只验证嵌入视图，不创建可抢占桌面的独立窗口。
-    if (process.env.ZTOOLS_BACKGROUND_TEST === '1') return null
+    // 普通后台用例仍禁止创建额外窗口；共存用例仅允许不可见且无法获取桌面焦点的宿主。
+    const hidden = process.env.ZTOOLS_BACKGROUND_TEST === '1'
+    if (hidden && (process.env.ZTOOLS_E2E !== '1' || process.env.ZTOOLS_TEST_DETACHED !== '1'))
+      return null
     try {
       const initialContents = liveContents(pluginView)
       if (!initialContents) return null
@@ -287,6 +289,7 @@ class DetachedWindowManager {
         }
       }
 
+      if (hidden) Object.assign(windowConfig, { show: false, focusable: false, skipTaskbar: true })
       const win = new BrowserWindow(windowConfig)
 
       // Windows 11 应用窗口材质（与主窗口保持一致）
@@ -339,6 +342,7 @@ class DetachedWindowManager {
           height: bounds.height - currentTitlebarHeight
         })
         win.contentView.addChildView(pluginView)
+        if (hidden) return
 
         // 如果需要自动聚焦子输入框，延迟聚焦搜索框（等待 DOM 渲染完成）
         clearTimeout(focusTimer)
@@ -416,8 +420,8 @@ class DetachedWindowManager {
       // 设置 IPC 通信（标题栏控制窗口）
       this.setupTitlebarIPC(windowId)
 
-      // 显示窗口
-      win.show()
+      // 隔离测试只挂载视图，不显示窗口。
+      if (!hidden) win.show()
 
       // 焦点跟踪：实时记录焦点在标题栏还是插件视图
       win.webContents.on('focus', () => {
@@ -621,6 +625,7 @@ class DetachedWindowManager {
         !windowInfo.window.isDestroyed() &&
         liveContents(windowInfo.view)
       ) {
+        if (process.env.ZTOOLS_BACKGROUND_TEST === '1') return true
         if (windowInfo.window.isMinimized()) windowInfo.window.restore()
         // fix: macOS 上分离窗口即使已经是显示状态，也可能被其他 App/window 完全盖住，
         // 单独 focus() 不一定能提升窗口层级，所以先 show() 再 focus()，确保重入插件时窗口前置。
@@ -722,8 +727,10 @@ class DetachedWindowManager {
       width: snapshot.width,
       height: snapshot.viewHeight
     })
-    info.window.show()
-    info.window.focus()
+    if (process.env.ZTOOLS_BACKGROUND_TEST !== '1') {
+      info.window.show()
+      info.window.focus()
+    }
     return true
   }
 

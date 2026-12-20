@@ -602,17 +602,21 @@ class WindowManager {
       } else {
         // 如果有插件在显示（且上次不是主窗口），聚焦插件
         pluginManager.focusPluginView()
-        // 修复部分 Windows 系统窗口隐藏再显示后插件白屏：
-        // 延迟到下一 tick 执行，避免与窗口 show 动画在同一 vsync 合并导致重绘失效
-        setImmediate(() => pluginManager.forceRepaintCurrentView())
       }
+
+      // 子搜索框持有焦点时也要刷新下方插件，不能依赖焦点分支。
+      pluginManager.forceRepaintCurrentView()
 
       // 恢复完成，清除标志位
       this.isRestoringFocus = false
     })
 
     this.mainWindow.on('focus', () => {
-      if (platform.isWindows) this.clipboardHistoryFocus.handleHostFocus()
+      if (platform.isWindows) {
+        this.clipboardHistoryFocus.handleHostFocus()
+        // 在独立窗口和主窗口间切换可能只触发 focus，不触发 show。
+        pluginManager.forceRepaintCurrentView()
+      }
     })
     this.mainWindow.on('hide', () => this.clipboardHistoryFocus.reset())
     this.mainWindow.on('closed', () => this.clipboardHistoryFocus.reset())
@@ -1110,7 +1114,7 @@ class WindowManager {
     // 加载占位不代表已有可聚焦的视图，必须保留宿主作为键盘目标。
     if (pluginManager.getCurrentPluginView() !== null && this.lastFocusTarget !== 'mainWindow') {
       pluginManager.focusPluginView()
-      setImmediate(() => pluginManager.forceRepaintCurrentView())
+      pluginManager.forceRepaintCurrentView()
       return
     }
 

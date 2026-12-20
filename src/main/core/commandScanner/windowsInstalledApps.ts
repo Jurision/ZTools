@@ -12,6 +12,7 @@ import {
   type ApplicationRegistration
 } from '@shared/applicationInstallation'
 import {
+  applicationResultKey,
   applicationTargetKey,
   deduplicateApplications,
   normalizeApplicationPath
@@ -19,6 +20,8 @@ import {
 
 export interface ShortcutLaunchMetadata {
   childTargetExists?: boolean
+  /** Existing sibling selected by an updater with no forwarded application arguments. */
+  processStartTarget?: string | null
   androwsPackage?: string
   path: string
   targetPath: string
@@ -113,6 +116,31 @@ export function isInstalledGuiApplication(candidate: InstalledAppCandidate): boo
 }
 
 /**
+ * Give a verified updater route the same identity as its ordinary destination.
+ * @param detail Shortcut metadata from the fixed-drive scan, never raw arguments.
+ * @returns The default executable identity, or undefined for unverified or unrelated targets.
+ */
+function forwardedApplicationId(detail: ShortcutLaunchMetadata): string | undefined {
+  const target = detail.processStartTarget
+  // A persisted link must not bridge different installation roots, versions or hosts.
+  if (
+    typeof target !== 'string' ||
+    detail.targetExists !== true ||
+    !detail.argumentSignature ||
+    detail.argumentSignature === 'default' ||
+    !/^[a-z]:[\\/].*[\\/]update\.exe$/i.test(detail.targetPath) ||
+    !/\.exe$/i.test(target) ||
+    path.win32.basename(target).toLowerCase() === 'update.exe' ||
+    normalizeApplicationPath(path.win32.dirname(target)) !==
+      normalizeApplicationPath(path.win32.dirname(detail.targetPath))
+  )
+    return undefined
+
+  // Keep the actual .lnk, launch settings and argument digest for the alternate launch menu.
+  return applicationResultKey({ name: '', path: target })
+}
+
+/**
  * Merge fallback entry points while preserving existing shortcut names, targets and arguments.
  * @param shortcuts Existing shortcut scan results.
  * @param candidates Bounded registry and installation metadata.
@@ -145,6 +173,7 @@ export function mergeInstalledApplications(
           normalizeApplicationPath(detail.targetPath) === normalizeApplicationPath(item.targetPath)
           ? {
               ...item,
+              applicationId: forwardedApplicationId(detail) ?? item.applicationId,
               installationIdentity: installationIdentity(
                 detail.targetPath,
                 detail.productName,
