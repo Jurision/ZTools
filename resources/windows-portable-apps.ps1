@@ -30,7 +30,7 @@ $issues=@()
 $skip='^(?:node_modules|cache|logs?|temp|tmp|data|user data|userdata|appdata|config|\.git|backup[s]?|installer[s]?|redist|assets|plugins?|driver[s]?|support|documentation|doc[s]?|example[s]?|sample[s]?|sdk[s]?|WindowsApps|ModifiableWindowsApps|Common Files|Microsoft SDKs|Windows Kits|runtime|lib[s]?|resources|__pycache__|venv|\.venv|locales|updates?|jre.*|WebView2.*|python\d*|Windows Defender.*|Windows NT|WindowsPowerShell|Windows Mail|Windows Photo Viewer|_|\..+)$'
 $ignore='^(?:unins(?:[0-9].*|t|tall|taller|tall[ ._-].*)|setup.*|install(?:er)?|update.*|.*(?:crash|helper|reporter|service|updater|uninstaller|_setup|notification|_proxy|redist|browsercore|webview|repair|uninst$|_install|windbg|squirrel|cefsharp|qtwebengine|feedback|proxyhost|telemetry|elevate).*|7z.*|ffmpeg|ffprobe|createdump|rundll32|regsvr32|wscript|cscript|powershell|cmd|msiexec|javaw?|pythonw?|node|conhost|explorer|mshta|dllhost|WerFault|vshost|dotnet|curl|adb|pip|setup|.*[-_]setup)$'
 function Read-EntryFolder([IO.DirectoryInfo]$dir,[int]$depth,[string]$group){
- if($depth -gt 3 -or ($dir.Attributes -band 1024) -or $dir.Name -match $skip){return}
+ if($depth -gt 3 -or ($dir.Attributes -band 1024) -or (!$manual -and $dir.Name -match $skip)){return}
  if(++$script:visited -gt 3500){throw 'limit'}
  try{if($single){$entries=@($single)}else{$entries=$dir.GetFileSystemInfos()}}catch [UnauthorizedAccessException]{if($depth -eq 0){throw};return}
  foreach($e in $entries){
@@ -45,7 +45,7 @@ function Read-EntryFolder([IO.DirectoryInfo]$dir,[int]$depth,[string]$group){
   }
   if(!$depth -and $selection -and $selection -notcontains $e.Name){continue}
 
-  if($e.Extension -notmatch '^\.(exe|cmd|bat|lnk)$' -or $e.BaseName -match $ignore -or $e.Length -eq 0){continue}
+  if(!$manual -and ($e.Extension -notmatch '^\.(exe|cmd|bat|lnk)$' -or $e.BaseName -match $ignore -or $e.Length -eq 0)){continue}
   if($rows.Count -ge 3500){throw 'limit'}
   $f=$e.FullName
   $product=$description=$version=$company=$target=''
@@ -76,7 +76,7 @@ function Read-EntryFolder([IO.DirectoryInfo]$dir,[int]$depth,[string]$group){
     if(!$target.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase) -or $target -notmatch '\.exe$' -or ![IO.File]::Exists($target)){continue}
    }catch{continue}
   }elseif($system){continue}
-  if($single -and (!$gui -or !$product)){continue}
+  if($single -and !$manual -and (!$gui -or !$product)){continue}
   $rows.Add(@{external=[bool]$outside;root=$root;group=$group;path=$f;gui=$gui;machine=$machine;target=$target;product=$product;description=$description;version=$version;company=$company;born=$e.CreationTimeUtc.ToString('o')})
  }
 }
@@ -101,6 +101,7 @@ $script:visited=0
 $seen=@{}
 foreach($row in $rows){$seen[$row.path]=$true}
 foreach($candidate in $request.indexed){
+ $manual=[bool]$candidate.manual
  try{
   $f=$candidate.path
   if(!$f -or $seen[$f] -or $f -notmatch '^[a-z]:\\[^:]+\.exe$' -or [IO.Path]::GetFullPath($f) -ne $f){continue}
@@ -109,7 +110,7 @@ foreach($candidate in $request.indexed){
   $single=[IO.FileInfo]::new($f)
   $stack=[Collections.Generic.Stack[IO.DirectoryInfo]]::new()
   for($d=$single.Directory;$d.Parent;$d=$d.Parent){$stack.Push($d)}
-  foreach($dir in $stack){if($dir.Name -match $skip -or !$dir.Exists -or ($dir.Attributes -band 0x1400)){throw 'unsafe'}}
+  foreach($dir in $stack){if((!$manual -and $dir.Name -match $skip) -or !$dir.Exists -or ($dir.Attributes -band 0x1400)){throw 'unsafe'}}
   if(!$single.Exists -or ($single.Attributes -band 0x1400)){continue}
   $outside=$candidate.external
   Read-EntryFolder $single.Directory 1 $single.Directory.Name

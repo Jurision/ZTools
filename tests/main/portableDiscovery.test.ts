@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
+  manualExecutable,
   selectApps,
   indexedCandidates,
   indexSource,
@@ -84,12 +85,63 @@ describe('directory discovery', () => {
     )
     expect(files.map((f) => f.external)).toEqual([false, true])
     const entries = files.map((f) =>
-      entry(path.win32.parse(f.path).name, { ...f, root: indexSource })
+      entry(path.win32.parse(f.path).name, {
+        ...f,
+        root: indexSource,
+        company: f.external ? '' : 'Example'
+      })
     )
     const { added, pending } = collect(entries)
     expect(added.map((a) => a.name)).toEqual(['Demo'])
     expect(pending[0].name).toBe('Alpha')
     expect(collect(entries, opts, added).added).toHaveLength(0)
+  })
+  it('uses an agreeing folder and filename while retaining the product alias', () => {
+    const [app] = collect([entry('Orbit', { product: 'framework' })]).added
+    expect(app.name).toBe('Orbit')
+    expect(app.aliases).toContain('framework')
+  })
+  it('admits corroborated external GUIs but not builds, helpers or ignored entries', () => {
+    const a = entry('Compass', {
+      root: indexSource,
+      external: true,
+      path: 'F:\\Suite\\Compass\\Compass.exe'
+    })
+    expect(collect([a]).added).toHaveLength(1)
+    expect(collect([a], { ...opts, ignored: [a.path] }).added).toHaveLength(0)
+    for (const x of [
+      { ...a, gui: false },
+      { ...a, path: 'F:\\build\\Compass\\Compass.exe' },
+      { ...a, product: 'unknown' }
+    ])
+      expect(collect([x]).added).toHaveLength(0)
+  })
+  it('retains manual selections beyond the old limit without index hits or product metadata', () => {
+    const paths = Array.from({ length: 165 }, (_, i) => 'F:\\Custom\\p' + i + '.exe')
+    expect(indexedCandidates([], [], paths)).toHaveLength(165)
+    const row = entry('p164', {
+      path: paths[164],
+      root: indexSource,
+      external: true,
+      product: '',
+      gui: false
+    })
+    expect(collect([row, row], { ...opts, accepted: paths }).added).toHaveLength(1)
+    for (const file of [
+      '\\\\server\\a.exe',
+      'C:\\Windows\\a.exe',
+      'F:\\demo\\..\\p.exe',
+      'D:\\run.cmd',
+      'D:\\a.exe:other.exe'
+    ])
+      expect(manualExecutable(file)).toBe(false)
+  })
+  it('separates self-identifying GUI monitors from updaters', () => {
+    expect(
+      collect([entry('OrbitMonitor'), entry('OrbitUpgrade'), entry('升级工具')]).added.map(
+        (x) => x.name
+      )
+    ).toEqual(['OrbitMonitor'])
   })
   it('keeps independent sibling products through full, indexed and partial scans', () => {
     const registered = {
@@ -171,6 +223,16 @@ describe('directory discovery', () => {
         { ...old, targetPath: root + '\\Collection\\Main.exe' }
       ]).added
     ).toEqual([])
+  })
+  it('does not promote nested components or inner portable implementations, but allows explicit imports', () => {
+    for (const folder of ['components', 'App', 'Source', 'runtime']) {
+      const component = entry('Orbit', {
+        root: indexSource,
+        path: root + '\\Collection\\' + folder + '\\Orbit\\Orbit.exe'
+      })
+      expect(collect([component]).added).toHaveLength(0)
+      expect(collect([component], { ...opts, accepted: [component.path] }).added).toHaveLength(1)
+    }
   })
   it('retains independent index-only products below the directory walk depth', () => {
     const registered = {
@@ -288,10 +350,10 @@ describe('directory discovery', () => {
     expect(changedGroup('rename', 'Alpha')).toBe('alpha')
   })
   it('preserves independent products when the executable shares a name with a filtered term', () => {
-    expect(shouldSkipShortcut('Example Website Copier', 'D:\\App\\Example.exe')).toBe(false)
+    expect(shouldSkipShortcut('Example Website Copier', 'F:\\Demo\\Example.exe')).toBe(false)
     expect(shouldSkipShortcut('Uninstall Wizard', 'C:\\Programs\\UninstallWizard.exe')).toBe(false)
-    expect(shouldSkipShortcut('Uninstall Example', 'D:\\App\\uninstall.exe')).toBe(true)
-    expect(shouldSkipShortcut('Example Website', 'D:\\App\\Example.exe')).toBe(true)
+    expect(shouldSkipShortcut('Uninstall Example', 'F:\\Demo\\uninstall.exe')).toBe(true)
+    expect(shouldSkipShortcut('Example Website', 'F:\\Demo\\Example.exe')).toBe(true)
   })
   it('backfills without promotion, records a new app and separates version changes and moves', () => {
     const a = entry('First'),

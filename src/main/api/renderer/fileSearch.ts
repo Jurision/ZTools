@@ -1,3 +1,4 @@
+import { portableDiscovery } from '../../core/commandScanner/portableDiscovery'
 import { ipcMain, shell } from 'electron'
 import { previewFile } from '../../core/fileSearch/previewFile'
 import fs from 'node:fs/promises'
@@ -100,6 +101,14 @@ export class FileSearchAPI {
       if (event.sender.id !== this.mainWindow?.webContents.id)
         throw new Error('Invalid file search sender')
       return this.open(target, reveal === true)
+    })
+    ipcMain.handle('file-search:add-app', async (event, target: unknown) => {
+      if (
+        event.sender !== this.mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame
+      )
+        throw new Error('Invalid file search sender')
+      return portableDiscovery.addApplication(target)
     })
     ipcMain.handle('file-search:copy', async (event, target: unknown) => {
       if (event.sender.id !== this.mainWindow?.webContents.id)

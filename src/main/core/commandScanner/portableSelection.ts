@@ -3,6 +3,20 @@ import type { Command } from './types'
 const win = path.win32
 export const indexSource = '@indexed'
 /**
+ * Limit explicit imports to absolute local executables. The worker also checks PE headers and reparse points.
+ * @param file Untrusted path from the launcher.
+ * @returns Whether the path can be checked without shell expansion.
+ */
+export function manualExecutable(file: unknown): file is string {
+  return (
+    typeof file === 'string' &&
+    file.length < 1024 &&
+    /^[a-z]:\\[^:*?"<>|\x00-\x1f/]+\.exe$/i.test(file) &&
+    win.normalize(file) === file &&
+    !/\\(?:windows|windowsapps|system volume information|\$recycle.bin)\\/i.test(file)
+  )
+}
+/**
  * Bound metadata work to plausible stand-alone products. The helper still checks PE, power and junctions.
  * @param items Local index names only.
  * @param roots Configured search roots.
@@ -48,7 +62,9 @@ export function indexedCandidates(
     if (!match && !approved.has(key(file))) return
     result.set(key(file), { path: file, external })
   }
-  for (const a of accepted.slice(0, 80)) add(a)
+  for (const a of accepted.slice(0, 1000)) {
+    if (manualExecutable(a)) result.set(key(a), { path: a, external: true })
+  }
   for (const item of items) {
     if (result.size >= 160) break
     if (!item.name.includes('\\')) add(win.join(item.dir, item.name))
@@ -105,6 +121,7 @@ export async function previousPresence(
   return bounds
 }
 export interface Options {
+  rootsVersion?: number
   enabled: boolean
   roots: string[]
   launchers: boolean
@@ -174,6 +191,7 @@ export function settings(data: Partial<Options> | null, defaults: string[]): Opt
       roots.set(key(r), r)
   }
   return {
+    rootsVersion: 2,
     enabled: data?.enabled !== false,
     roots: [...roots.values()].slice(0, 16),
     launchers: data?.launchers !== false,
@@ -334,10 +352,35 @@ export function selectApps(
           /^(bin|win64|x64|app|application|program|.*portable)$/i.test(parts[1])) &&
         (parts.length === 3 ||
           (parts.length === 4 && /^(bin|win64|x64|app|application|browser)$/i.test(parts[2]))))
+    // Deep index hits bypass the directory walk. Require an independent product
+    // identity and keep packaged implementations behind their portable launchers.
+    const nestedIndex = e.root === indexSource && !walkable
+    const internalRoute =
+      /\\(?:components?|source|src|internal|extensions?|modules?|helpers?|vendor|support|assets|resources|redist|runtime|app|runicon)\\/i.test(
+        file
+      )
+    if (
+      !explicit &&
+      nestedIndex &&
+      options.hideTools &&
+      (internalRoute ||
+        label !== id ||
+        parent !== id ||
+        !e.company?.trim() ||
+        /(?:组件|服务进程|桌面组件|launcher|extract|container|widget)$/i.test(product))
+    ) {
+      pending.push({
+        name: product || stem,
+        path: e.path,
+        reason: '目录较深或可能为内部组件，请确认'
+      })
+      continue
+    }
     const container = owner && walkable ? win.join(owner, parts[0]) : ''
     const system = systemRoot.test(walkable && owner ? owner : e.root)
     const weak =
-      aux.test(stem) ||
+      (aux.test(stem) && !(match && e.gui && /monitor$/i.test(stem) && id === label)) ||
+      /(?:upgrad(?:e|er)|update|升级工具|更新工具|安装程序|卸载程序)$/i.test(stem) ||
       /srv$|single$|_setup/i.test(stem) ||
       (/^(?:microsoft|windows|adobe|dell|google|intel|apple|nvidia|common files|android|java|steam|git|wps office|jetbrains|sdk|.*mcp|.*readtest|.*pipewatch|.*workbench|.*installer.*|.*-src|.*-server|.*recovery|.*proxy|.*framework)/i.test(
         e.group
@@ -371,18 +414,35 @@ export function selectApps(
       directories.has(key(win.dirname(e.path))) ||
       names.has(id) ||
       (!!label && names.has(label))
+    if (!explicit && /(?:upgrad(?:e|er)|update|升级工具|更新工具|安装程序|卸载程序)$/i.test(stem))
+      continue
     if (!explicit && !link && options.hideTools && (duplicate || weak) && !match && !script)
       continue
     const arch = e.machine === 34404 ? 3 : e.machine === 332 ? 0 : 1
-    const name = link
-      ? stem.replace(/^(start|launch|启动)\s+/i, '')
-      : product &&
-          product.length < 58 &&
-          !/^(?:electron|application|microsoft® windows|java|setup|windows|python|default|mozilla firefox|node\.js|qt)/i.test(
-            product
-          )
-        ? product.replace(/ (?:32|64)-bit for .+$/i, '')
-        : stem.replace(/[-_.](?:x64|x86|arm64|launcher)$/i, '')
+    // A matching folder and executable are stronger than an unrelated framework product.
+    const preferFile =
+      (match || explicit) && !!label && label !== id && !label.includes(id) && !id.includes(label)
+    const verifiedExternal =
+      e.external &&
+      parent === id &&
+      e.gui &&
+      !weak &&
+      match &&
+      label === id &&
+      !!e.company?.trim() &&
+      !/\\(?:old|archive|backup|build|dist|out|release[s]?|test[s]?|bin|vendor|unpacked|packages|portableapps\.com)\\/i.test(
+        file
+      )
+    const name =
+      link || preferFile
+        ? stem.replace(/^(start|launch|启动)\s+/i, '')
+        : product &&
+            product.length < 58 &&
+            !/^(?:electron|application|microsoft® windows|java|setup|windows|python|default|mozilla firefox|node\.js|qt)/i.test(
+              product
+            )
+          ? product.replace(/ (?:32|64)-bit for .+$/i, '')
+          : stem.replace(/[-_.](?:x64|x86|arm64|launcher)$/i, '')
     const score =
       (link ? 95 : 0) +
       (explicit ? 1000 : 0) +
@@ -394,7 +454,7 @@ export function selectApps(
       (/launcher/i.test(stem) ? 18 : 0)
     const reason = explicit
       ? ''
-      : e.external
+      : e.external && !verifiedExternal
         ? '应用目录外的索引入口，请确认来源'
         : script
           ? '脚本入口'
@@ -466,9 +526,9 @@ export function selectApps(
         targetProductName: e.product || undefined,
         targetPublisher: e.company || undefined,
         targetVersion: e.version || undefined,
-        aliases: [...new Set([win.parse(e.path).name, e.description || '', e.group])].filter(
-          (n) => n && n !== name && n.length <= 48
-        ),
+        aliases: [
+          ...new Set([win.parse(e.path).name, e.description || '', e.group, e.product || ''])
+        ].filter((n) => n && n !== name && n.length <= 48),
         portableRoot: e.root,
         portableGroup: e.group,
         portableStamp: e.born,

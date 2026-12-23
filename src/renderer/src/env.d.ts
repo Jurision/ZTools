@@ -326,6 +326,7 @@ declare global {
         page: number
       ) => Promise<{ error?: string; text?: string; image?: string; pages?: number }>
       searchFiles: (request: FileSearchRequest) => Promise<FileSearchResponse>
+      addFoundApplication: (target: string) => Promise<string>
       copyFoundFile: (target: string) => Promise<{ success: boolean; error?: string }>
       openFoundFile: (
         target: string,

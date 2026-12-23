@@ -162,6 +162,8 @@ const api = {
     ipcRenderer.invoke('file-search:preview', target, page),
   searchFiles: (request: FileSearchRequest): Promise<FileSearchResponse> =>
     ipcRenderer.invoke('file-search:query', request),
+  addFoundApplication: (target: string): Promise<string> =>
+    ipcRenderer.invoke('file-search:add-app', target),
   copyFoundFile: (target: string): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('file-search:copy', target),
   openFoundFile: (
@@ -750,6 +752,7 @@ declare global {
         page: number
       ) => Promise<{ error?: string; text?: string; image?: string; pages?: number }>
       searchFiles: (request: FileSearchRequest) => Promise<FileSearchResponse>
+      addFoundApplication: (target: string) => Promise<string>
       copyFoundFile: (target: string) => Promise<{ success: boolean; error?: string }>
       openFoundFile: (
         target: string,

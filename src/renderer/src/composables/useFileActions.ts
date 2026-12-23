@@ -75,6 +75,9 @@ export function useFileActions(): FileActions {
     await window.ztools.showContextMenu([
       { id: `file-open:${payload}`, label: '打开' },
       { id: `file-reveal:${payload}`, label: '打开所在文件夹' },
+      ...(!item.isFolder && /\.exe$/i.test(item.path)
+        ? [{ id: 'file-add-app:' + payload, label: '添加为应用' }]
+        : []),
       { id: `file-copy:${payload}`, label: '复制文件' },
       { id: `file-copy-path:${payload}`, label: '复制路径' },
       { id: `file-hide:${payload}`, label: '从搜索结果中隐藏' }
@@ -87,12 +90,19 @@ export function useFileActions(): FileActions {
    * @returns True when the command belonged to a file row and was handled.
    */
   async function handleMenuCommand(command: string): Promise<boolean> {
-    const match = /^file-(open|reveal|copy|copy-path|hide):(.*)$/s.exec(command)
+    const match = /^file-(open|reveal|add-app|copy|copy-path|hide):(.*)$/s.exec(command)
     if (!match) return false
     try {
       const { path } = JSON.parse(match[2]) as { path: string }
       const item = { path } as FileSearchItem
-      if (match[1] === 'hide') {
+      if (match[1] === 'add-app') {
+        notice.value = { path, text: '正在收录…' }
+        try {
+          notice.value = { path, text: await window.ztools.addFoundApplication(path) }
+        } catch {
+          notice.value = { path, text: '添加失败，请重试' }
+        }
+      } else if (match[1] === 'hide') {
         try {
           await window.ztools.hideSearchResult('file', [path])
         } catch {

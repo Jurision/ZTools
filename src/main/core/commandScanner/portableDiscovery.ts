@@ -9,6 +9,7 @@ import { toZToolsIconUrl } from '../../common/iconUtils'
 import { isBackgroundTest } from '../backgroundTestMode'
 import {
   key,
+  manualExecutable,
   indexedCandidates,
   indexSource,
   settings,
@@ -23,7 +24,9 @@ import type { Command } from './types'
 
 export const configKey = 'portable-discovery-v1'
 const run = promisify(execFile)
+const toolsRoot = 'D:\\Tools'
 const defaults = [
+  toolsRoot,
   'D:\\APP',
   process.env.ProgramFiles,
   process.env['ProgramFiles(x86)'],
@@ -82,6 +85,7 @@ export class PortableDiscovery {
   private changed = new Map<string, Set<string>>()
   private timer?: NodeJS.Timeout
   private onRename?: (file: string) => void
+  private sweep?: NodeJS.Timeout
   private startup?: NodeJS.Timeout
   private running: Promise<void> = Promise.resolve()
   private generation = 0
@@ -115,6 +119,23 @@ export class PortableDiscovery {
     this.inventory = { rows: [], store: [], roots: [], issues: [], checked: 0 }
     this.active = true
     this.options = settings(stored, defaults)
+    // Import the new default once. Subsequent removals in settings are deliberate.
+    if (
+      stored &&
+      !stored.rootsVersion &&
+      this.options.roots.length < 16 &&
+      !this.options.roots.map(key).includes(key(toolsRoot))
+    )
+      this.options.roots.push(toolsRoot)
+    this.sweep = setInterval(() => {
+      if (
+        this.active &&
+        this.options.enabled &&
+        !this.busy &&
+        Date.now() - this.lastIndexScan >= 300000
+      )
+        void this.scan(new Map())
+    }, 300000)
     this.observed = Array.isArray(stored?.observed) ? stored.observed : []
     this.onRename = onRename
     this.refresh = refresh
@@ -128,6 +149,7 @@ export class PortableDiscovery {
    */
   stop(): void {
     this.onRename = undefined
+    clearInterval(this.sweep)
     clearTimeout(this.startup)
     this.active = false
     this.generation++
@@ -196,7 +218,7 @@ export class PortableDiscovery {
           .filter((p) => !changes || changes.has(key(p)))
           .map((p) => ({
             path: p,
-            system: defaults.slice(1).map(key).includes(key(p)),
+            system: defaults.slice(2).map(key).includes(key(p)),
             groups: changes ? [...changes.get(key(p))!] : undefined
           }))
         if (!options.enabled) {
@@ -210,8 +232,13 @@ export class PortableDiscovery {
             'resources',
             'windows-portable-apps.ps1'
           )
-          // Use the running index on full scans and throttle directory notifications. No polling.
+          // Probe the running index on full scans, coalesced changes and low-frequency sweeps.
           let indexed: ReturnType<typeof indexedCandidates> | undefined
+          // Keep user selections independent of Everything availability and its candidate budget.
+          const manual = indexedCandidates([], options.roots, options.accepted).map((e) => ({
+            ...e,
+            manual: true
+          }))
           if (!storeOnly && (!changes || Date.now() - this.lastIndexScan >= 60000)) {
             this.lastIndexScan = Date.now()
             try {
@@ -222,8 +249,8 @@ export class PortableDiscovery {
                   {
                     search:
                       'ext:exe !"\\Windows\\" !"\\AppData\\" !"\\Program Files\\" !"\\Program Files (x86)\\" !"\\node_modules\\" !"\\ProgramData\\" !"\\Downloads\\" !"\\.local-work\\"',
-                    count: 4096,
-                    recentFirst: false,
+                    count: 8192,
+                    recentFirst: true,
                     namesOnly: true
                   },
                   undefined,
@@ -238,11 +265,7 @@ export class PortableDiscovery {
                 ) {
                   if (generation !== this.generation || !this.active) return
                   const batch = result.items.slice(offset, offset + 256)
-                  for (const entry of indexedCandidates(
-                    batch,
-                    options.roots,
-                    offset === 0 ? options.accepted : []
-                  )) {
+                  for (const entry of indexedCandidates(batch, options.roots, [])) {
                     found.set(key(entry.path), entry)
                     if (found.size >= 160) break
                   }
@@ -269,7 +292,7 @@ export class PortableDiscovery {
           cmd.child.stdin?.end(
             JSON.stringify({
               roots,
-              indexed,
+              indexed: [...manual, ...(indexed || [])],
               store: !changes || storeOnly,
               known: this.known?.()
                 .filter((a) => a.path.startsWith('uwp:'))
@@ -282,10 +305,22 @@ export class PortableDiscovery {
           this.observe(done)
           if (indexed) done.push(indexSource)
           const before = this.inventory
+          // On an unavailable index, replace only manual rows. Preserve other external discoveries.
+          const manualKeys = new Set(manual.map((e) => key(e.path)))
+          const replaceManual = !indexed && manual.length > 0
+          const refreshed = replaceManual
+            ? result.rows.filter((e: { root: string }) => e.root === indexSource)
+            : []
+          const retained = replaceManual
+            ? before.rows.filter((e) => e.root !== indexSource || !manualKeys.has(key(e.path)))
+            : before.rows
           this.inventory = {
-            rows: reconcile(before.rows, result.rows, done, changes || new Map()).filter(
-              (e) => e.root === indexSource || options.roots.includes(e.root)
-            ),
+            rows: reconcile(
+              [...retained, ...refreshed],
+              result.rows,
+              done,
+              changes || new Map()
+            ).filter((e) => e.root === indexSource || options.roots.includes(e.root)),
             store:
               (!changes || storeOnly) && Array.isArray(result.store) ? result.store : before.store,
             roots: options.roots,
@@ -348,6 +383,44 @@ export class PortableDiscovery {
     )
     return [...base, ...added, ...offline]
   }
+  /**
+   * Promote one local executable using the same verified worker and user-managed allow list.
+   * @param file Path selected in the file results.
+   * @returns A row notice after publication, never launches the program.
+   */
+  async addApplication(file: unknown): Promise<string> {
+    if (!this.active || !this.options.enabled) return '请先开启应用自动发现'
+    if (!manualExecutable(file)) return '请选择本机应用程序'
+    const id = key(file)
+    if (this.known?.().some((a) => key(a.targetPath || a.path) === id)) return '已在应用列表中'
+    if (this.options.accepted.length >= 1000 && !this.options.accepted.map(key).includes(id))
+      return '已加入列表已满'
+    if (this.importing) return '正在收录，请稍后再试'
+    this.importing = true
+    try {
+      const next = {
+        ...this.options,
+        accepted: [file, ...this.options.accepted.filter((p) => key(p) !== id)],
+        ignored: this.options.ignored.filter((p) => key(p) !== id)
+      }
+      const old = this.options
+      const generation = this.generation
+      await this.running
+      if (generation !== this.generation) return '配置已变化，请重试'
+      this.options = next
+      await this.scan(new Map())
+      if (this.options !== next) return '配置已变化，请重试'
+      if (this.failed || !this.inventory.rows.some((e) => key(e.path) === id)) {
+        this.options = old
+        this.save?.({ ...old, observed: this.observed })
+        return '未能验证此程序，请检查文件和磁盘'
+      }
+      return '已添加为应用'
+    } finally {
+      this.importing = false
+    }
+  }
+  private importing = false
   /**
    * Read or apply a settings draft from the privileged settings view.
    * @param draft Optional new settings. Review actions can only promote enumerated paths.
