@@ -400,13 +400,23 @@ export class SettingsAPI {
     if (process.env.ZTOOLS_BACKGROUND_TEST === '1') return
     app.setLoginItemSettings({
       openAtLogin: enable,
-      openAsHidden: true
+      openAsHidden: true,
+      ...(process.platform === 'win32' ? { args: ['--ztools-quiet-login'] } : {})
     })
     console.log('[Settings] 设置开机启动:', enable)
   }
 
-  // 获取开机启动状态
+  /**
+   * 检查新旧登录参数，兼容尚未迁移的启动项。
+   * @returns 当前用户是否启用登录启动。
+   */
   public getLaunchAtLogin(): boolean {
+    // Windows 按命令行参数匹配登录项。
+    if (
+      process.platform === 'win32' &&
+      app.getLoginItemSettings({ args: ['--ztools-quiet-login'] }).openAtLogin
+    )
+      return true
     const settings = app.getLoginItemSettings()
     return settings.openAtLogin
   }

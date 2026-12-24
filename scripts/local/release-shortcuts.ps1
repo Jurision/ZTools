@@ -48,7 +48,7 @@ function Get-PreviousReleaseExecutables([string]$WorkRoot,[string]$Active,[objec
             if ($dir.Name -notmatch '^\d{8}-\d{6}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
             try {
                 $state = Get-Content -LiteralPath (Join-Path $dir.FullName 'active-release.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-                $run = (Get-Content -LiteralPath (Join-Path $dir.FullName 'run-target.txt') -Raw -ErrorAction Stop).Trim().Trim('"')
+                $run = (Get-Content -LiteralPath (Join-Path $dir.FullName 'run-target.txt') -Raw -ErrorAction Stop).Trim() -replace ' --ztools-quiet-login$', ''; $run = $run.Trim('"')
                 if ($state.releaseExe -eq $run) { $paths += $run }
             } catch { continue }
         }

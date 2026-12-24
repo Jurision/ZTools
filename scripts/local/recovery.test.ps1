@@ -61,8 +61,9 @@ try {
     Set-Content (Join-Path $testRoot 'start-release-process.ps1') 'param($Executable) Set-Content (Join-Path $PSScriptRoot "started.txt") $Executable; 12'
     . (Join-Path $testRoot 'recovery.ps1')
     function Wait-ManagedReady {param($HostId,$Executable,$Log,$Since,$RequireReady) if($Executable -ne $old){throw 'Incorrect restart'}}
+    Set-Content $runFile ('"'+$old+'" --ztools-quiet-login')
     Restore-ManagedRelease $previous $testRoot $releases $new 'fake' $backup $true
-    if($script:restored.Trim('"') -ne $old -or (Get-Content $link) -ne $old -or
+    if($script:restored -ne ('"'+$old+'" --ztools-quiet-login') -or (Get-Content $link) -ne $old -or
        (Get-Content (Join-Path $testRoot 'send.txt')) -ne $old -or (Get-Content (Join-Path $testRoot 'started.txt')) -ne $old){throw 'Rollback failed'}
     $report=@(& "$PSScriptRoot/storage-preview.ps1" -Workspaces @($work))
     if($report.Count -ne 7 -or @($report|Where-Object Reason -eq 'review').Count -ne 2 -or

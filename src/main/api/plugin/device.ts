@@ -1,6 +1,6 @@
 import { app, ipcMain } from 'electron'
 import { createHash } from 'crypto'
-import { execSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 import { hostname } from 'os'
 
 /**
@@ -72,7 +72,8 @@ export class PluginDeviceAPI {
 
   /**
    * 获取硬件 UUID
-   * 跨平台支持：macOS、Windows、Linux
+   * @returns 当前平台提供的硬件标识。
+   * @throws 设备查询失败或平台不受支持时抛出异常。
    */
   private getHardwareUUID(): string {
     const platform = process.platform
@@ -86,10 +87,17 @@ export class PluginDeviceAPI {
         )
         return output.trim()
       } else if (platform === 'win32') {
-        // Windows: 使用 PowerShell 获取主板 UUID（wmic 已弃用）
-        const output = execSync(
-          'powershell -Command "(Get-CimInstance Win32_ComputerSystemProduct).UUID"',
-          { encoding: 'utf8' }
+        // 直接启动隐藏的 PowerShell，避免登录时创建可见的命令解释器。
+        const output = execFileSync(
+          'powershell.exe',
+          [
+            '-NoLogo',
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '(Get-CimInstance Win32_ComputerSystemProduct).UUID'
+          ],
+          { encoding: 'utf8', windowsHide: true }
         )
         const uuid = output.trim()
         if (uuid) {
