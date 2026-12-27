@@ -27,7 +27,9 @@ const marker = process.platform === 'win32' ? process.argv.indexOf(sendToFlag) :
 const panelPaths = marker < 0 ? null : process.argv.slice(marker + 1)
 const update =
   process.platform === 'win32' ? updateToken(process.argv.slice(app.isPackaged ? 1 : 2)) : null
-const gotTheLock = app.requestSingleInstanceLock({ panelPaths, update })
+// 只有 Windows 登录入口携带此标记，手动启动仍可处理升级和文件请求。
+const quietLogin = process.platform === 'win32' && process.argv[1] === '--ztools-quiet-login'
+const gotTheLock = app.requestSingleInstanceLock({ panelPaths, update, quietLogin })
 const runtimeCompatibility = checkRuntimeCompatibility({
   platform: process.platform,
   isPackaged: app.isPackaged,
@@ -64,10 +66,14 @@ if (!gotTheLock || update !== null) {
   console.error(
     `[Bootstrap] 阻止启动: ${runtimeCompatibility.reason}; target=${EXPECTED_ELECTRON_VERSION}`
   )
-  void showBlockingRuntimePrompt()
+  // 保持不兼容版本的启动保护，将交互提示留给下次手动启动。
+  if (quietLogin) app.exit(0)
+  else void showBlockingRuntimePrompt()
 } else {
   const startup = import('./appMain')
   app.on('second-instance', (_event, argv, _cwd, data) => {
+    // 登录与用户手动打开重叠时不唤起已经运行的面板。
+    if ((data as { quietLogin?: boolean } | undefined)?.quietLogin) return
     const token = (data as { update?: unknown } | undefined)?.update
     if (typeof token === 'string') {
       void startup

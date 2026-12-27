@@ -148,6 +148,13 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
       await capture.click()
       await expect(page.locator('.website-launch-error')).toContainText('原窗口')
     }
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.emit('super-panel:test-prepare', null, {
+        x: 100,
+        y: 100,
+        fixtureText: 'https://example.edu/test'
+      })
+    })
     // A selected address is offered in the search view; Esc discards it.
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()
@@ -167,6 +174,13 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
     const editor = page.getByRole('button', { name: '编辑选区操作' })
     const done = page.getByRole('button', { name: '完成编辑' })
     await editor.click()
+    await page.getByRole('button', { name: '＋ 添加操作' }).click()
+    await dialog.getByLabel('网址').fill('https://selection.example.org/')
+    await dialog.getByLabel('名称').fill('OnlyText')
+    await dialog.getByRole('button', { name: '保存' }).click()
+    await expect(page.locator('.selection-editor')).toContainText('OnlyText')
+    await page.getByRole('button', { name: '移除', exact: true }).click()
+    await expect(page.locator('.selection-editor')).not.toContainText('OnlyText')
     await page.getByRole('checkbox', { name: /拟回复/ }).uncheck()
     await done.click()
     await expect(page.locator('.selection-ai button')).toHaveCount(3)
@@ -999,7 +1013,7 @@ test('edits panel presentation and adds files, directories and installed apps', 
   }
 })
 test('wheel saves independent directions and launches once on release without taking focus', async () => {
-  test.setTimeout(150000)
+  test.setTimeout(process.env.ZTOOLS_LOW_IMPACT === '1' ? 240000 : 150000)
   if (process.platform !== 'win32') return
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-wheel-'))
   const legacyRoot = path.join(dataRoot, 'legacy')
@@ -1367,9 +1381,14 @@ test('wheel saves independent directions and launches once on release without ta
       win.emit('blur')
     })
     await closed
+    // A closed renderer can precede the native BrowserWindow closed event.
+    await expect
+      .poll(() => panelWindow.evaluate((win) => win.isDestroyed()), { timeout: 15000 })
+      .toBe(true)
+    const reopened = app.waitForEvent('window', { timeout: 20000 })
     await preparePanel(app)
-    await expect.poll(() => app.windows().length).toBe(3)
-    const fresh = app.windows().find((p) => p !== wheel && p !== host)!
+    const fresh = await reopened
+    expect(app.windows()).toHaveLength(3)
     await expect(fresh.locator('.super-panel')).toBeAttached()
     await expect(fresh.locator('.wheel-editor')).toHaveCount(0)
     await fresh.evaluate(() => (window as any).ztools.superPanelShowPinned())

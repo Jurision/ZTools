@@ -5,6 +5,7 @@ type Draft = {
   roots: string[]
   launchers: boolean
   hideTools: boolean
+  appearance: Record<string, { name?: string; icon?: string }>
   accepted: string[]
   ignored: string[]
 }
@@ -28,7 +29,7 @@ async function load(save = false): Promise<void> {
     const state = await window.ztools.internal.portableDiscovery(
       save ? JSON.parse(JSON.stringify(config.value)) : undefined
     )
-    config.value = state.options
+    config.value = { ...state.options, appearance: state.options.appearance || {} }
     choices.value = state.choices
     active.value = state.active
     notice.value = !state.active
@@ -76,6 +77,40 @@ function review(row: Row, allow: boolean): void {
   if (!list.includes(row.path)) list.push(row.path)
   choices.value = choices.value.filter((x) => x.path !== row.path)
   notice.value = '点击下方保存后生效'
+}
+/**
+ * Downsample a local raster icon before persisting the settings draft.
+ * @param file Approved app.
+ * @param event Local file picker change.
+ * @returns Resolves after updating the draft.
+ */
+async function setIcon(file: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  const blob = input.files?.[0]
+  input.value = ''
+  const draft = config.value
+  if (!blob || !draft) return
+  try {
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type) || blob.size > 5242880)
+      throw Error()
+    const image = await createImageBitmap(blob)
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 96
+    const k = 96 / Math.max(image.width, image.height)
+    canvas
+      .getContext('2d')!
+      .drawImage(
+        image,
+        (96 - image.width * k) / 2,
+        (96 - image.height * k) / 2,
+        image.width * k,
+        image.height * k
+      )
+    image.close()
+    ;(draft.appearance[file] ??= {}).icon = canvas.toDataURL()
+  } catch {
+    notice.value = '请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片'
+  }
 }
 const emit = defineEmits<{ paths: [paths: string[]] }>()
 type AppRow = {
@@ -278,6 +313,35 @@ onMounted(() => load())
       <details v-for="k in ['accepted', 'ignored'] as const" :key="k">
         <summary>{{ k === 'accepted' ? '已加入' : '已忽略' }} · {{ config[k].length }}</summary>
         <div v-for="(file, i) in config[k]" :key="file" class="line">
+          <template v-if="k === 'accepted' && /\.exe$/i.test(file)">
+            <img
+              v-if="config.appearance[file]?.icon"
+              :src="config.appearance[file].icon"
+              width="26"
+              height="26"
+            />
+            <input
+              :value="config.appearance[file]?.name"
+              maxlength="64"
+              placeholder="自定义名称"
+              @input="
+                (config.appearance[file] ??= {}).name = ($event.target as HTMLInputElement).value
+              "
+            />
+            <label style="cursor: pointer"
+              >选图标<input
+                hidden
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                @change="setIcon(file, $event)"
+            /></label>
+            <button
+              v-if="config.appearance[file]?.icon"
+              @click="delete config.appearance[file].icon"
+            >
+              还原图标
+            </button>
+          </template>
           <span>{{ file }}</span
           ><button @click="config[k].splice(i, 1)">恢复自动判断</button>
         </div>

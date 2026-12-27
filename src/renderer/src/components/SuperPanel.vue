@@ -316,12 +316,12 @@
 
       <div v-if="editingSelection" class="search-list selection-editor">
         <div class="edit-caption">
-          <span>拖动排序 · 勾选显示</span>
+          <button type="button" @click="selectionEditor?.open('')">＋ 添加操作</button>
           <button type="button" @click="saveLayout(parseLayout(null))">恢复默认</button>
         </div>
         <span v-if="prefsError" role="status">设置仅本次生效</span>
         <template v-for="(rows, section) in [aiRows, actions]" :key="section">
-          <label
+          <div
             v-for="row in rows"
             :key="row.id"
             class="list-item"
@@ -337,13 +337,24 @@
             "
           >
             <span class="handle" aria-hidden="true">⠿</span>
-            <span class="list-name">{{ section === 0 ? 'AI · ' : '' }}{{ row.label }}</span>
-            <input
-              type="checkbox"
-              :checked="!layout.hidden.includes(row.id)"
-              @change="toggleAction(row.id)"
-            />
-          </label>
+            <button
+              v-if="customActions.some((a) => actionId(a) === row.id)"
+              type="button"
+              class="edit-selection"
+              aria-label="移除"
+              @click.prevent.stop="removeSelectionAction(row.id)"
+            >
+              移除
+            </button>
+            <label class="action-label"
+              ><span class="list-name">{{ section === 0 ? 'AI · ' : '' }}{{ row.label }}</span>
+              <input
+                type="checkbox"
+                :checked="!layout.hidden.includes(row.id)"
+                @change="toggleAction(row.id)"
+              />
+            </label>
+          </div>
         </template>
         <div v-if="!actions.length && !aiRows.length" class="empty-state">暂无适用操作</div>
       </div>
@@ -491,6 +502,11 @@
       </div>
     </Transition>
 
+    <SuperPanelShortcutEditor
+      v-if="editingSelection"
+      ref="selectionEditor"
+      :submit-wheel="addSelectionAction"
+    />
     <SuperPanelShortcutEditor :panel-page="page" ref="shortcutEditor" />
     <div v-if="websiteLaunchError" class="website-launch-error" role="alert">
       {{ websiteLaunchError }}
@@ -850,6 +866,51 @@ function folderPreview(folder: FolderItem): (CommandItem | undefined)[] {
 
 const rawResults = ref<CommandItem[]>([])
 const editingSelection = ref(false)
+const selectionEditor = ref<InstanceType<typeof SuperPanelShortcutEditor> | null>(null)
+const customActions = ref<CommandItem[]>([])
+let selectionRequest = 0
+/**
+ * Persist only shortcuts explicitly authored for this selection kind.
+ * @param operation Mutation or reload.
+ * @param draft Shortcut fields without clipboard content.
+ * @returns Editor acknowledgement.
+ */
+async function selectionRequestFor(operation: string, draft: object = {}) {
+  const generation = ++selectionRequest
+  const selectionScope = scope.value
+  if (!selectionScope) return { success: false, error: '没有选区' }
+  const result = (await window.ztools.pinToSuperPanel({ ...draft, selectionScope, operation })) as {
+    success: boolean
+    error?: string
+    items?: CommandItem[]
+  }
+  if (generation === selectionRequest && selectionScope === scope.value && result.success) {
+    customActions.value = (result.items || []).map((a) => ({
+      ...a,
+      name: a.panelName || a.name,
+      icon: a.panelIcon || a.icon
+    }))
+  }
+  return result
+}
+/**
+ * Submit a new shortcut through the existing native validator.
+ * @param draft User input.
+ * @returns Save result.
+ */
+function addSelectionAction(draft: object) {
+  return selectionRequestFor('add', draft)
+}
+/**
+ * Remove only the selected custom item.
+ * @param id Stable item identifier.
+ * @returns Resolves after the list reloads.
+ */
+async function removeSelectionAction(id: string) {
+  const item = customActions.value.find((a) => actionId(a) === id)
+  if (item) await selectionRequestFor('remove', { path: item.path, type: item.type })
+}
+
 const movingId = ref('')
 const scope = computed(() => selectionScope(currentClipboardContent.value))
 const layoutKey = computed(() => 'selection-layout-v1:' + scope.value)
@@ -857,7 +918,15 @@ const layout = ref(parseLayout(null))
 const prefsError = ref(false)
 const actions = computed(() =>
   ranked(
-    matchingActions(rawResults.value, scope.value).map((item) => ({
+    matchingActions(
+      [
+        ...customActions.value,
+        ...rawResults.value.filter(
+          (x) => !customActions.value.some((a) => actionId(a) === actionId(x))
+        )
+      ],
+      scope.value
+    ).map((item) => ({
       id: actionId(item),
       label: item.name,
       item
@@ -885,6 +954,11 @@ const searchResults = computed(() =>
  * @returns No value.
  */
 function loadLayout(): void {
+  customActions.value = []
+  if (scope.value)
+    void selectionRequestFor('list').catch(() => {
+      prefsError.value = true
+    })
   // Discard stale preferences if the browser blocks storage.
   prefsError.value = false
   try {
@@ -1762,6 +1836,16 @@ function getCurrentList(): (GridItem | CommandItem)[] {
  */
 async function launch(cmd: CommandItem): Promise<void> {
   try {
+    // Custom apps and websites launch independently; never pass selection text implicitly.
+    if (mode.value === 'search' && customActions.value.some((a) => actionId(a) === actionId(cmd))) {
+      const result = await window.ztools.superPanelLaunch({
+        type: cmd.type,
+        path: cmd.path,
+        selectionScope: scope.value
+      })
+      if (!result.success) websiteLaunchError.value = result.error || '无法打开快捷方式'
+      return
+    }
     if (['panel-website', 'panel-file', 'panel-folder', 'panel-hotkey'].includes(cmd.type || '')) {
       websiteLaunchError.value = ''
       const result = await window.ztools.superPanelLaunch({ type: cmd.type, path: cmd.path })
@@ -1789,6 +1873,7 @@ async function launch(cmd: CommandItem): Promise<void> {
  * @returns No value.
  */
 function handleKeydown(event: KeyboardEvent): void {
+  if (selectionEditor.value?.isOpen()) return
   if (editingSelection.value) {
     if (event.key === 'Escape') editingSelection.value = false
     return
@@ -1953,6 +2038,8 @@ onMounted(() => {
   window.ztools.onSuperPanelData((data) => {
     editingSelection.value = false
     movingId.value = ''
+    selectionRequest++
+    customActions.value = []
     rawResults.value = []
     dragGrid.value?.cancel()
     shortcutEditor.value?.close()
@@ -2622,8 +2709,12 @@ onUnmounted(() => {
 .selection-editor input {
   margin-left: auto;
 }
-.selection-editor label {
-  flex-shrink: 0;
+.selection-editor .action-label {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
 }
 .search-list {
   display: flex;

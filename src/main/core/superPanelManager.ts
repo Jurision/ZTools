@@ -1,3 +1,4 @@
+import { selectionScope } from '../../shared/selectionLayout'
 import {
   pickPanelAsset,
   panelTargetKey,
@@ -1577,6 +1578,8 @@ export class SuperPanelManager {
         if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return
         this.panelState = 'open'
         this.prepareWindow(Math.round(point.x), Math.round(point.y))
+        if ('fixtureText' in point && typeof point.fixtureText === 'string')
+          this.currentClipboardContent = { type: 'text', text: point.fixtureText }
         if ('fixtureApp' in point && typeof point.fixtureApp === 'string')
           this.currentWindowInfo = { app: point.fixtureApp } as FileLocationWindowInfo
       })
@@ -1728,7 +1731,13 @@ export class SuperPanelManager {
           let hiddenForDispatch = false
           const success = await sendPanelHotkey(
             command.path,
-            this.readLayout(this.panelProfile(_event.sender)),
+            [
+              ...(command.selectionScope &&
+              command.selectionScope === selectionScope(this.currentClipboardContent ?? undefined)
+                ? databaseAPI.dbGet('panel-custom-actions-' + command.selectionScope) || []
+                : []),
+              ...this.readLayout(this.panelProfile(_event.sender))
+            ],
             this.hotkeyTarget,
             {
               hide: () => {
@@ -1773,7 +1782,7 @@ export class SuperPanelManager {
         return await this.launchPanelCommand(
           command,
           this.currentWindowInfo,
-          this.currentClipboardContent
+          command.selectionScope ? null : this.currentClipboardContent
         )
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : '快捷键执行失败' }
@@ -2020,6 +2029,31 @@ export class SuperPanelManager {
     // 固定命令到超级面板
     this.handleIPC('super-panel:pin-command', async (_event, command: any) => {
       try {
+        // Keep explicit per-selection actions separate from favourites. Never store selected data.
+        if (command.selectionScope) {
+          const scope = selectionScope(this.currentClipboardContent ?? undefined)
+          if (
+            !scope ||
+            scope !== command.selectionScope ||
+            this.superPanelWindow?.webContents !== _event.sender
+          )
+            return { success: false, error: '选区已变化' }
+          const storage = 'panel-custom-actions-' + scope
+          const gen = this.selectionGeneration
+          const draft: PanelDraft = { ...command, folderId: undefined, original: undefined }
+          const created =
+            command.operation === 'add' ? await preparePanelShortcut(draft) : undefined
+          if (gen !== this.selectionGeneration) return { success: false, error: '选区已变化' }
+          let items: PanelEntry[] = databaseAPI.dbGet(storage) || []
+          if (created) {
+            if (items.length >= 48) return { success: false, error: '此分类已满' }
+            items = applyPanelShortcut(items, draft, created)
+          } else if (command.operation === 'remove')
+            items = items.filter((x) => x.path !== command.path || x.type !== command.type)
+          if (command.operation !== 'list' && !databaseAPI.dbPut(storage, items)?.ok)
+            return { success: false, error: '保存失败' }
+          return { success: true, items }
+        }
         const profile = this.panelProfile(_event.sender)
         const generation = this.selectionGeneration
         if (command.panelEditor || command.type === 'panel-website') {

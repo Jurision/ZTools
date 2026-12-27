@@ -61,7 +61,7 @@ if ($Action -eq 'Activate') {
         $previousExe = [IO.Path]::GetFullPath($previous.releaseExe)
         $runTarget = Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools'
         if (!$previousExe.StartsWith($sourceReleases,[StringComparison]::OrdinalIgnoreCase) -or
-            $runTarget.Trim('"') -ne $previousExe -or $previousExe -eq $exe -or
+            $runTarget -notin @($previousExe,('"'+$previousExe+'"'),('"'+$previousExe+'" --ztools-quiet-login')) -or $previousExe -eq $exe -or
             !($manifest.path -match '^win-unpacked[\\/]ZTools\.exe$') -or
             !($manifest.path -match '^win-unpacked[\\/]resources[\\/]app\.asar$') -or
             !($manifest.path -contains 'update-quit-v1.txt')) { throw 'Unexpected release or startup state' }
@@ -119,9 +119,11 @@ if ($Action -eq 'Activate') {
         Wait-ManagedReady $newId $exe (Join-Path $profile 'logs\runtime-lifecycle.jsonl') $since ($manifest.path -contains 'ready-v1.txt')
         $live = @(Get-Process ZTools -ErrorAction SilentlyContinue)
         if (!$live.Count -or @($live | Where-Object { $_.Path -ne $exe }).Count) { throw 'New release did not remain running' }
-        if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools').Trim('"') -notin @($previousExe,$exe)) { throw 'Startup target changed' }
-        Set-ItemProperty -LiteralPath $runKey -Name 'top.z-tools' -Value ('"'+$exe+'"')
-        if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools').Trim('"') -ne $exe) { throw 'Startup verification failed' }
+        if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools') -notin @($runTarget,('"'+$exe+'"'),('"'+$exe+'" --ztools-quiet-login'))) { throw 'Startup target changed' }
+        $loginTarget = ('"'+$exe+'"')
+        if ($manifest.path -contains 'quiet-login-v1.txt') { $loginTarget += ' --ztools-quiet-login' }
+        Set-ItemProperty -LiteralPath $runKey -Name 'top.z-tools' -Value $loginTarget
+        if ((Get-ItemPropertyValue -LiteralPath $runKey -Name 'top.z-tools') -ne $loginTarget) { throw 'Startup verification failed' }
         Set-Content -LiteralPath (Join-Path $root '.local-work\latest-release.txt') -Value $release -Encoding utf8
         Write-Output "Managed update active: $exe. Profile backup: $backup"
         if(!$rollingBack){

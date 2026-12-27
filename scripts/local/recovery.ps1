@@ -56,7 +56,9 @@ function Restore-ManagedRelease($Previous,[string]$Root,[string]$Releases,[strin
     }
     if (@(Get-Process ZTools -ErrorAction SilentlyContinue | Where-Object Path -ne $old).Count) { throw 'Another host is still running; recovery paused' }
     if ($Changed) {
-        if ((Get-ItemPropertyValue -LiteralPath $RunKey -Name 'top.z-tools').Trim('"') -notin @($old,$FailedExe)) { throw 'Startup changed externally' }
+        $priorLogin = (Get-Content -LiteralPath (Join-Path $Backup 'run-target.txt') -Raw).Trim()
+        if ($priorLogin -notin @($old,('"'+$old+'"'),('"'+$old+'" --ztools-quiet-login'))) { throw 'Invalid prior login target' }
+        if ((Get-ItemPropertyValue -LiteralPath $RunKey -Name 'top.z-tools') -notin @($priorLogin,$FailedExe,('"'+$FailedExe+'"'),('"'+$FailedExe+'" --ztools-quiet-login'))) { throw 'Startup changed externally' }
         $saved = Join-Path $Backup 'managed-shortcuts.json'
         if (Test-Path -LiteralPath $saved) {
             foreach ($entry in (Get-Content -LiteralPath $saved -Raw | ConvertFrom-Json)) {
@@ -64,7 +66,7 @@ function Restore-ManagedRelease($Previous,[string]$Root,[string]$Releases,[strin
             }
         }
         & (Join-Path $PSScriptRoot 'panel-send-to.ps1') -Action Install -ReleaseExe $old -ReleasesRoot $Releases -PreviousExe $FailedExe
-        Set-ItemProperty -LiteralPath $RunKey -Name 'top.z-tools' -Value ('"'+$old+'"')
+        Set-ItemProperty -LiteralPath $RunKey -Name 'top.z-tools' -Value $priorLogin
         Copy-Item -LiteralPath (Join-Path $Backup 'active-release.json') -Destination (Join-Path $Root '.local-work\active-release.json') -Force
         Set-Content -LiteralPath (Join-Path $Root '.local-work\latest-release.txt') -Value $dir
     }
