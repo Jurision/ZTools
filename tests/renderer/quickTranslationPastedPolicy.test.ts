@@ -24,7 +24,7 @@ describe('deliberately pasted text translation policy', () => {
   it.each([
     ['https://example.com/page', 'address-or-path'],
     ['联系 user@example.com 获取资料', 'address-or-path'],
-    ['C:\\Users\\mx-ui\\file.txt', 'address-or-path'],
+    ['C:\\Fixtures\\Account\\file.txt', 'address-or-path'],
     ['example.com', 'address-or-path'],
     ['我的密码是 hello world', 'sensitive-text'],
     ['api key here', 'sensitive-text'],

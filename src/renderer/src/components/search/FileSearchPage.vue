@@ -1,5 +1,6 @@
 <template>
   <div class="file-search-page" @click="emit('focus-input')">
+    <FeatureGuide topic="files" @resize="emit('height-changed')" />
     <div class="file-toolbar" @mousedown="keepSearchFocus">
       <button type="button" class="file-type-option file-search-back" @click.stop="emit('exit')">
         ← 返回搜索
@@ -108,6 +109,7 @@
 </template>
 
 <script setup lang="ts">
+import FeatureGuide from '../FeatureGuide.vue'
 import { FILE_TYPE_FILTERS, type FileTypeFilter, type FileSearchSort } from '@shared/fileSearch'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useFileActions } from '../../composables/useFileActions'

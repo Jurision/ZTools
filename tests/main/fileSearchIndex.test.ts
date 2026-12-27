@@ -82,6 +82,20 @@ describe('worker engine index refresh lifecycle', () => {
     )
   })
 
+  it('recovers old timestamps past a full parent page without polling the disk', async () => {
+    const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
+    const now = Date.now() - 60000
+    await engine.refreshIndex(endpoint, true, now)
+    items.push({ path: 'E:\\batch', folder: true, modified: now + 20000 })
+    for (let i = 0; i < 4100; i++) items.push({ path: 'E:\\batch\\存档' + i + '.txt', modified: 1 })
+    items.push({ path: 'E:\\batch\\朱元欣末页.txt', modified: 1 })
+    await engine.refreshIndex(endpoint, false, now + 60000)
+    expect(fake.searches.filter((s) => s.includes('parent:'))).toHaveLength(2)
+    expect(
+      (await engine.search({ query: 'zyx', mode: 'fuzzy' })).items.map((i) => i.name)
+    ).toContain('朱元欣末页.txt')
+  })
+
   it('checks old files beyond the first 32 changed directories', async () => {
     const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
     const now = Date.now() - 60000

@@ -1,5 +1,10 @@
 <template>
   <div ref="scrollContainerRef" class="scrollable-content" @click="handleContainerClick">
+    <FeatureGuide
+      v-if="!guideClosed && !searchQuery && !pastedText && !pastedImage && !pastedFiles?.length"
+      topic="home"
+      @resize="closeHomeGuide"
+    />
     <form
       v-if="correcting"
       class="fix-date"
@@ -195,6 +200,7 @@
 </template>
 
 <script setup lang="ts">
+import FeatureGuide from '../FeatureGuide.vue'
 import { calculateQuickExpression, findCalculationPaperCommand } from '@shared/quickCalculation'
 import { isSearchableFileQuery } from '@shared/fileSearch'
 import { isHiddenSearchPath } from '@shared/searchHiddenPaths'
@@ -462,6 +468,19 @@ const windowMatchTitle = computed(() => {
   return appName.replace(/\.app$/i, '')
 })
 
+const guideClosed = ref(false)
+function closeHomeGuide(): void {
+  guideClosed.value = true
+  void nextTick(() => emit('height-changed'))
+}
+function reopenGuide(): void {
+  if (!document.hidden) {
+    guideClosed.value = false
+    void nextTick(() => emit('height-changed'))
+  }
+}
+onMounted(() => document.addEventListener('visibilitychange', reopenGuide))
+onUnmounted(() => document.removeEventListener('visibilitychange', reopenGuide))
 const homeSession = ref(0)
 const correcting = ref('')
 const todayLocal = () =>

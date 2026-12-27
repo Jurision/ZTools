@@ -348,3 +348,43 @@ body.paper-history-hidden {
 #root .calc:focus-within textarea {
   background-color: transparent;
 }
+
+#paper-guide,
+#paper-fx {
+  position: fixed;
+  z-index: 110;
+  left: 12px;
+  bottom: 52px;
+  max-width: min(440px, 80vw);
+  padding: 9px 12px;
+  border-radius: 12px;
+  color: CanvasText;
+  background: Canvas;
+  font-size: 13px;
+  line-height: 1.6;
+  border: 1px solid #8884;
+  box-shadow: 0 4px 16px #0001;
+  color-scheme: light dark;
+}
+#paper-guide button {
+  padding: 4px 7px;
+  background: transparent;
+  border: none;
+  color: #3782dd;
+  cursor: pointer;
+}
+#paper-fx {
+  bottom: 6px;
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+  max-width: 33vw;
+}
+
+/* Do not intercept clicks on the original calculation rows behind the tip. */
+#paper-guide {
+  pointer-events: none;
+}
+#paper-guide button {
+  pointer-events: auto;
+}

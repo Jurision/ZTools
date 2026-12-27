@@ -1,6 +1,6 @@
 # 本机 ZTools 迭代流程
 
-基线为上游 v3.2.0；正式使用版仍在 `%LOCALAPPDATA%\Programs\ZTools`。开发目录和 `.local-work` 产物互相独立。不要直接执行旧的 `pnpm dev:clean`/`pnpm kill`，它会影响其他 Electron 进程。
+基线为上游 v3.2.0；实际使用版本以 `.local-work/active-release.json` 和运行进程路径为准。开发目录和 `.local-work` 产物互相独立。不要直接执行旧的 `pnpm dev:clean`/`pnpm kill`，它会影响其他 Electron 进程。
 
 ## 日常修改
 

@@ -1162,6 +1162,7 @@
           })
           return
         }
+        owner = this
         this.historyFeedback = mount(this.history)
         if (this.channel) {
           let timer
@@ -1192,7 +1193,10 @@
         )
         scope.addEventListener('blur', () => this.history.flush())
         scope.addEventListener('beforeunload', () => this.history.flush())
-        scope.ztools.onPluginOut?.(() => this.history.flush())
+        scope.ztools.onPluginOut?.(() => {
+          scope.document?.getElementById?.('paper-guide')?.remove()
+          this.history.flush()
+        })
       }
       /**
        * Capture remark, clear and host payload changes.
@@ -1206,6 +1210,137 @@
     }
   }
   // All scale factors are exact decimal strings. Arithmetic stays in the original engine.
+  const fxKey = 'paper.fx.ecb.v1'
+  const hintKey = 'paper.guide.fx.v1'
+  const money =
+    /^(.+?)\s*(USD|EUR|CNY|RMB|GBP|HKD|JPY|CAD|AUD|SGD|CHF|NZD|INR|KRW|THB|MXN|BRL|TRY|ZAR|IDR|PHP|MYR|PLN|SEK|NOK|DKK|CZK|HUF|RON|ILS|ISK)\s*(?:to|转换为|换算成|转为|转|→|->)\s*([A-Z]{3})$/i
+  const code = (s) => s.toUpperCase().replace(/^RMB$/, 'CNY')
+  function validTable(data, now) {
+    if (data?.base !== 'EUR' || !/^\d{4}-\d{2}-\d{2}$/.test(data.date)) return false
+    const age = now - Date.parse(data.date)
+    return (
+      age >= -86400000 &&
+      age < 8 * 86400000 &&
+      data.rates?.USD > 0 &&
+      data.rates.CNY > 0 &&
+      Object.entries(data.rates).every(
+        ([k, v]) => /^[A-Z]{3}$/.test(k) && Number.isFinite(v) && v > 0 && v < 1e8
+      )
+    )
+  }
+  function conversion(match, table) {
+    const rate = (k) => (code(k) === 'EUR' ? 1 : table?.rates[code(k)])
+    const a = rate(match[2]),
+      b = rate(match[3])
+    return a && b ? '(' + match[1].trim() + ')*' + b + '/' + a : ''
+  }
+  let table,
+    pending,
+    retry = 0,
+    owner
+  const loadRates = async (fetcher, now) => {
+    const response = await fetcher('https://api.frankfurter.dev/v1/latest', {
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw new Error('FX unavailable')
+    const data = await response.json()
+    if (!validTable(data, now)) throw new Error('Invalid FX table')
+    return { base: 'EUR', date: data.date, rates: data.rates, checked: now }
+  }
+  function guide() {
+    if (!scope.document?.body || document.getElementById('paper-guide')) return
+    try {
+      if (scope.localStorage.getItem(hintKey)) return
+    } catch {}
+    const box = document.createElement('aside')
+    box.id = 'paper-guide'
+    box.textContent =
+      '试试输入 100 USD to CNY 或 2 kg to g。先写「单价=5」，下一行可以直接用「单价×3」。'
+    for (const label of ['知道了', '不再显示']) {
+      const button = document.createElement('button')
+      button.textContent = label
+      button.onmousedown = (e) => e.preventDefault()
+      button.onclick = () => {
+        if (label === '不再显示')
+          try {
+            scope.localStorage.setItem(hintKey, '1')
+          } catch {}
+        box.remove()
+      }
+      box.append(button)
+    }
+    document.body.append(box)
+  }
+  // Round the displayed monetary amount in decimal, retaining full precision for variables.
+  function moneyDisplay(value) {
+    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)
+    if (!match) return value
+    const fraction = (match[3] || '').padEnd(3, '0')
+    const pennies = BigInt(match[2] + fraction.slice(0, 2)) + (fraction[2] >= '5' ? 1n : 0n)
+    return (
+      (pennies && match[1] ? '-' : '') +
+      String(pennies / 100n) +
+      '.' +
+      String(pennies % 100n).padStart(2, '0')
+    )
+  }
+  function ratesFor(rows) {
+    if (!scope.document?.body || !owner) return
+    let tag = document.getElementById('paper-fx')
+    const requested = rows.map((r) => (r.expression || '').trim().match(money)).filter(Boolean)
+    if (!requested.length) {
+      tag?.remove()
+      return
+    }
+    const now = Date.now()
+    if (!validTable(table, now)) {
+      table = undefined
+      try {
+        const saved = JSON.parse(scope.localStorage.getItem(fxKey))
+        if (validTable(saved, now)) table = saved
+      } catch {}
+    }
+    if (!tag) {
+      tag = document.createElement('button')
+      tag.id = 'paper-fx'
+      tag.title = '欧洲央行参考汇率，经 Frankfurter 提供。点击刷新，不发送算式。'
+      tag.onclick = () => {
+        retry = 0
+        if (table) table.checked = 0
+        ratesFor(owner.state.calcList)
+      }
+      document.body.append(tag)
+    }
+    if (!pending && now >= retry && !(table?.checked <= now && now - table.checked < 3600000)) {
+      pending = loadRates(scope.fetch.bind(scope), now)
+        .then((data) => {
+          table = data
+          retry = 0
+          try {
+            scope.localStorage.setItem(fxKey, JSON.stringify(data))
+          } catch {}
+        })
+        .catch(() => {
+          retry = Date.now() + 60000
+        })
+        .finally(() => {
+          pending = null
+          if (!owner || !scope.PaperHistory.evaluate) return
+          recalculate(owner.state.calcList, scope.PaperHistory.evaluate)
+          owner.forceUpdate()
+        })
+    }
+    tag.textContent = table
+      ? '欧洲央行参考汇率 · ' +
+        table.date +
+        (retry ? ' · 离线缓存' : pending ? ' · 刷新中' : '') +
+        (requested.some((m) => !conversion(m, table)) ? ' · 币种暂不支持' : '')
+      : pending
+        ? '正在获取参考汇率…'
+        : '汇率不可用 · 点击重试'
+  }
   const measures = new Map()
   for (const [dimension, factors] of Object.entries({
     length: {
@@ -1246,6 +1381,7 @@
   // Original rows are mutable. Reuse results only when the resolved expression still matches.
   const computedRows = new WeakMap()
   function recalculate(rows, evaluate) {
+    ratesFor(rows)
     const vars = new Map()
     for (const row of rows) {
       const raw = (row.expression || '').trim()
@@ -1253,7 +1389,9 @@
       const value = definition ? definition[2].trim() : raw
       const parts = value.split(/转换为|换算成|转为|转|→|->|\s+to\s+/i)
       let expression = value
-      if (parts.length === 2) {
+      const pair = value.match(money)
+      if (pair) expression = conversion(pair, table)
+      else if (parts.length === 2) {
         const target = measures.get(parts[1].trim().toLowerCase())
         const left = parts[0].trim()
         const unit = units.find((name) => left.toLowerCase().endsWith(name))
@@ -1275,11 +1413,19 @@
             ? evaluate(expression)
             : ''
       computedRows.set(row, { expression, evaluate, result })
-      row.result = result.replace(/\d+/, (digits) => digits.replace(/(\d)(?=(\d{3})+$)/g, '$1,'))
+      row.result = (pair ? moneyDisplay(result) : result).replace(/\d+/, (digits) =>
+        digits.replace(/(\d)(?=(\d{3})+$)/g, '$1,')
+      )
       if (definition) vars.set(definition[1], result || '!')
     }
   }
   scope.PaperHistory = {
+    moneyDisplay,
+    loadRates,
+    validTable,
+    conversion,
+    money,
+    guide,
     recalculate,
     extend,
     controller,

@@ -8,7 +8,7 @@ import {
   type InstalledAppCandidate
 } from '../../src/main/core/commandScanner/windowsInstalledApps'
 const utools: InstalledAppCandidate = {
-  path: 'C:/Users/mx-ui/AppData/Local/Programs/utools/uTools.exe',
+  path: 'C:/Fixtures/Account/AppData/Local/Programs/utools/uTools.exe',
   label: 'utools',
   source: 'directory',
   subsystem: 2,
