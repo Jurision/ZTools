@@ -21,7 +21,10 @@ import {
   type Options,
   type Inventory
 } from '../../src/main/core/commandScanner/portableSelection'
-import { changedGroup } from '../../src/main/core/commandScanner/portableDiscovery'
+import {
+  changedGroup,
+  PortableDiscovery
+} from '../../src/main/core/commandScanner/portableDiscovery'
 import {
   advanceInstallHistory,
   applyInstallHistory
@@ -73,6 +76,64 @@ function collect(
   return selectApps(existing, data, options, prior, (x) => x, baseline ? [key(root)] : [])
 }
 describe('directory discovery', () => {
+  it('coalesces timeout recovery and never revives stopped or superseded watchers', async () => {
+    vi.useFakeTimers()
+    const watcher = new PortableDiscovery()
+    const scan = vi.fn(async () => {})
+    watcher['active'] = true
+    watcher['scan'] = scan
+    try {
+      watcher['retryTimeout'](0)
+      watcher['retryTimeout'](0)
+      await vi.advanceTimersByTimeAsync(29999)
+      expect(scan).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(scan).toHaveBeenCalledTimes(1)
+      expect(scan).toHaveBeenCalledWith(undefined, false, false, true)
+      watcher['retryTimeout'](0)
+      watcher['cancelTimeoutRetry']()
+      watcher['retryTimeout'](-1)
+      await vi.advanceTimersByTimeAsync(31000)
+      watcher['retryTimeout'](0)
+      watcher.stop()
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(scan).toHaveBeenCalledTimes(1)
+    } finally {
+      watcher.stop()
+      vi.useRealTimers()
+    }
+  })
+  it('detects whole subfolder moves without watching ordinary file writes', () => {
+    expect(changedGroup('rename', 'Bundle\\Example-2.3')).toBe('bundle')
+    expect(changedGroup('rename', 'Bundle\\Editor')).toBe('bundle')
+    expect(changedGroup('rename', 'Suite\\Editor\\bin')).toBe('suite')
+    expect(changedGroup('rename', 'Suite\\cache\\bin')).toBe('')
+    expect(changedGroup('rename', 'Suite\\report.pdf')).toBe('')
+    expect(changedGroup('change', 'Suite\\Editor')).toBe('')
+  })
+  it('recognizes standalone unbranded GUI releases only with corroborating folder evidence', () => {
+    const app = entry('Viewer DLNA', {
+      product: '',
+      path: root + '\\Viewer DLNA\\Viewer-Windows-v1.2.exe'
+    })
+    const tool = entry('Collection', {
+      product: '',
+      path: root + '\\Collection\\电子书ABC转换\\Abc2Pdf.exe',
+      pairedIni: true
+    })
+    expect(
+      collect([app, tool])
+        .added.map((x) => x.name)
+        .sort()
+    ).toEqual(['Abc2Pdf', 'Viewer'])
+    for (const row of [
+      { ...app, gui: false },
+      { ...tool, pairedIni: false },
+      { ...tool, path: root + '\\Collection\\Unknown\\Abc2Pdf.exe' },
+      { ...tool, external: true }
+    ])
+      expect(collect([row]).added).toHaveLength(0)
+  })
   it('supplements deep GUIs, isolates external paths, and suppresses tools and registered duplicates', () => {
     const files = indexedCandidates(
       [

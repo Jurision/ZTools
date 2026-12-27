@@ -180,14 +180,16 @@ export class FileSearchEngine {
        * Score and keep one candidate unless it is excluded or already present.
        * @param raw Item returned by the index.
        * @param literal Whether the index matched it literally (kept even if rescoring disagrees).
+       * @param indexedKey Cached lowercase path key for an in-memory index entry.
        * @returns No return value.
        */
       const add = (
         raw: EverythingRawItem & { prepared?: PreparedFileName },
-        literal: boolean
+        literal: boolean,
+        indexedKey?: string
       ): void => {
         const fullPath = joinPath(raw.dir, raw.name)
-        const key = fullPath.toLowerCase()
+        const key = indexedKey ?? fullPath.toLowerCase()
         if (hiddenPaths.size && hiddenPaths.has(searchPathKey(fullPath))) {
           if (literal) hiddenLiteralMatches.add(key)
           return
@@ -221,7 +223,7 @@ export class FileSearchEngine {
       if (fuzzy) {
         // Pinyin, inserted and wrong characters for Chinese names are matched in memory.
         let scanned = 0
-        for (const raw of this.nameIndex.values()) {
+        for (const [indexedKey, raw] of this.nameIndex) {
           if (++scanned % 512 === 0) {
             await new Promise<void>((resolve) => setImmediate(resolve))
             if (controller.signal.aborted) return { status: 'cancelled', items: [], total: 0 }
@@ -230,7 +232,7 @@ export class FileSearchEngine {
             const category = fileCategory(raw.name, raw.isFolder)
             if (category === 'other' || !request.types.includes(category)) continue
           }
-          add(raw, false)
+          add(raw, false, indexedKey)
         }
       }
 
@@ -559,13 +561,16 @@ export class FileSearchEngine {
       if (batches.length) {
         const children: { items: EverythingRawItem[] } = { items: [] }
         const verified = new Set<string>()
+        // Redistribute the old four-page retry budget to accommodate uneven folders.
+        let remainingRows = 4 * 32768
         for (const group of batches) {
           const query =
             '<' + [...group].map((dir) => 'parent:"' + dir + '"').join('|') + '> ' + chinese
           let response = await fetch(query, 4096)
           // A large move can fill one page even when the other parents are small.
           // Retry only this indexed batch, once. Never prune using an incomplete list.
-          if (response.total > response.items.length && response.total <= 32768) {
+          if (response.total > response.items.length && response.total <= remainingRows) {
+            remainingRows -= response.total
             response = await fetch(query, response.total)
           }
           if (
@@ -580,8 +585,12 @@ export class FileSearchEngine {
           result.items = result.items
             .filter((item) => !verified.has(item.dir.toLowerCase()))
             .concat(children.items)
+          const present = new Set(
+            children.items.map((child) => joinPath(child.dir, child.name).toLowerCase())
+          )
           for (const [key, value] of this.nameIndex)
-            if (verified.has(value.dir.toLowerCase())) this.nameIndex.delete(key)
+            if (verified.has(value.dir.toLowerCase()) && !present.has(key))
+              this.nameIndex.delete(key)
           for (const child of children.items)
             this.removedPaths.delete(joinPath(child.dir, child.name).toLowerCase())
           this.recent.clear()
@@ -611,6 +620,19 @@ export class FileSearchEngine {
       if (!hasChinese(item.name)) continue
       const key = joinPath(item.dir, item.name).toLowerCase()
       if (!full && this.removedPaths.has(key)) continue
+      // Overlapping date windows often return the same large directory twice.
+      // Keep the cached readings while updating modification time and size.
+      const existing = next.get(key)
+      if (
+        existing &&
+        existing.name === item.name &&
+        existing.dir === item.dir &&
+        existing.isFolder === item.isFolder
+      ) {
+        existing.modified = item.modified
+        existing.size = item.size
+        continue
+      }
       next.set(key, {
         ...item,
         prepared: prepareFileName({

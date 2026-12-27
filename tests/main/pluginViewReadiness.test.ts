@@ -26,6 +26,25 @@ describe('plugin view readiness', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
+  it('keeps the original settings request alive on slow loads and bounds a stalled view', async () => {
+    const contents = createContents()
+    const settings = createPluginViewReadiness(contents, 20_000)
+    const first = settings.ready
+    navigate(contents)
+    await vi.advanceTimersByTimeAsync(6500)
+    contents.emit('dom-ready')
+    await expect(first).resolves.toBe(true)
+    navigate(contents)
+    const stalled = settings.ready
+    await vi.advanceTimersByTimeAsync(20_000)
+    await expect(stalled).resolves.toBe(false)
+    navigate(contents)
+    const closed = settings.ready
+    contents.emit('destroyed')
+    await expect(closed).resolves.toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('preserves the initial wait obtained before loadURL starts navigation', async () => {
     const contents = createContents()
     const readiness = createPluginViewReadiness(contents)

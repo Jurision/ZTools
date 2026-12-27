@@ -96,6 +96,22 @@ describe('worker engine index refresh lifecycle', () => {
     ).toContain('朱元欣末页.txt')
   })
 
+  it('keeps moved names past 32768 without a second full scan and reuses unchanged readings', async () => {
+    const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
+    const now = Date.now() - 120000
+    await engine.refreshIndex(endpoint, true, now)
+    items.push({ path: 'E:\\batch', folder: true, modified: now + 1000 })
+    for (let i = 0; i < 32768; i++)
+      items.push({ path: 'E:\\batch\\存档' + i + '.txt', modified: 1 })
+    items.push({ path: 'E:\\batch\\朱元欣末页.txt', modified: 1 })
+    await engine.refreshIndex(endpoint, false, now + 60000)
+    const key = 'e:\\batch\\朱元欣末页.txt'
+    const previous = engine['nameIndex'].get(key)?.prepared
+    expect(previous).toBeDefined()
+    await engine.refreshIndex(endpoint, false, now + 120000)
+    expect(engine['nameIndex'].get(key)?.prepared).toBe(previous)
+    expect(fake.searches.filter((s) => s.startsWith('regex:'))).toHaveLength(1)
+  }, 30000)
   it('checks old files beyond the first 32 changed directories', async () => {
     const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
     const now = Date.now() - 60000
