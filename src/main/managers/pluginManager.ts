@@ -1105,7 +1105,12 @@ export class PluginManager {
       // 创建期间的终止请求必须生效，不能在 await 后重新生成已被终止的实例。
       if (!canCreate() || !this.mainWindow || this.mainWindow.isDestroyed()) return
       const view = this.createPluginWebContentsView(sess, preloadPath)
-      const loading = createPluginViewReadiness(view.webContents)
+      // The bundled settings UI can take longer on cold startup. Keep the original
+      // request until DOM readiness, navigation failure, destruction or a bounded timeout.
+      const loading = createPluginViewReadiness(
+        view.webContents,
+        pluginConfig.name === 'setting' ? 20_000 : undefined
+      )
 
       // 注册事件监听
       this.registerMainWindowPluginEvents(view, pluginPath)

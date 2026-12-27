@@ -60,8 +60,14 @@ export function changedGroup(event: string, relative: string): string {
     )
   )
     return ''
-  if (!/\.(exe|cmd|bat|lnk)$/i.test(relative) && !(event === 'rename' && parts.length === 1))
-    return ''
+  // A whole directory moved into a collection has no child executable event on Windows.
+  const movedFolder =
+    event === 'rename' &&
+    (parts.length === 1 ||
+      (parts.length === 2 &&
+        (!parts[1].includes('.') || /\.\d+(?:[-_](?:x64|x86|arm64))?$/i.test(parts[1]))) ||
+      (parts.length === 3 && /^(bin|win64|x64|app|application|browser)$/i.test(parts[2])))
+  if (!/\.(exe|cmd|bat|lnk)$/i.test(relative) && !movedFolder) return ''
   return parts[0].toLowerCase()
 }
 
@@ -89,6 +95,7 @@ export class PortableDiscovery {
   private onRename?: (file: string) => void
   private sweep?: NodeJS.Timeout
   private startup?: NodeJS.Timeout
+  private timeoutRetry?: NodeJS.Timeout
   private running: Promise<void> = Promise.resolve()
   private generation = 0
   private active = false
@@ -155,12 +162,35 @@ export class PortableDiscovery {
     this.onRename = undefined
     clearInterval(this.sweep)
     clearTimeout(this.startup)
+    this.cancelTimeoutRetry()
     this.active = false
     this.generation++
     clearTimeout(this.timer)
     this.changed.clear()
     for (const w of this.watchers.values()) w.close()
     this.watchers.clear()
+  }
+  /**
+   * Discard recovery when settings change or a full inventory succeeds.
+   * @returns Nothing.
+   */
+  private cancelTimeoutRetry(): void {
+    clearTimeout(this.timeoutRetry)
+    this.timeoutRetry = undefined
+  }
+  /**
+   * Coalesce simultaneous timeouts into one delayed scan.
+   * @param generation Watch session that launched the process.
+   * @returns Nothing.
+   */
+  private retryTimeout(generation: number): void {
+    if (!this.active || generation !== this.generation || this.timeoutRetry) return
+    this.timeoutRetry = setTimeout(() => {
+      this.timeoutRetry = undefined
+      if (this.active && generation === this.generation)
+        void this.scan(undefined, false, false, true)
+    }, 30000)
+    this.timeoutRetry.unref?.()
   }
   /**
    * Subscribe only to verified local roots, without walking their contents in the main process.
@@ -207,13 +237,16 @@ export class PortableDiscovery {
   /**
    * Serialize low-priority directory reads outside the application cache writer.
    * @param changes Optional changed top-level folders.
+   * @param periodic Low-frequency index sweep.
+   * @param retry Recovery attempt after a timeout.
    * @param storeOnly Recheck packaged routes only.
    * @returns Resolves even if a drive is unavailable.
    */
   private scan(
     changes?: Map<string, Set<string>>,
     storeOnly = false,
-    periodic = false
+    periodic = false,
+    retry = false
   ): Promise<void> {
     const generation = this.generation
     this.running = this.running
@@ -321,8 +354,17 @@ export class PortableDiscovery {
                 .map((a) => a.path.slice(4))
             })
           )
-          const result = JSON.parse((await cmd).stdout)
+          const result = JSON.parse(
+            (
+              await cmd.catch((error: NodeJS.ErrnoException & { killed?: boolean }) => {
+                if (!retry && !periodic && (error.killed || error.code === 'ETIMEDOUT'))
+                  this.retryTimeout(generation)
+                throw error
+              })
+            ).stdout
+          )
           if (!this.active || generation !== this.generation) return
+          if (!changes && !result.issues?.length) this.cancelTimeoutRetry()
           const done: string[] = result.done
           this.observe(done)
           if (indexed) done.push(indexSource)
@@ -474,6 +516,7 @@ export class PortableDiscovery {
       const next = settings({ ...draft, tracked: this.options.tracked }, defaults)
       if (next.roots.length !== draft.roots?.length) throw new Error('请选择本地应用子目录')
       clearTimeout(this.startup)
+      this.cancelTimeoutRetry()
       this.generation++
       clearTimeout(this.timer)
       for (const w of this.watchers.values()) w.close()

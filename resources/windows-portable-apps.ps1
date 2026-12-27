@@ -77,7 +77,14 @@ function Read-EntryFolder([IO.DirectoryInfo]$dir,[int]$depth,[string]$group){
    }catch{continue}
   }elseif($system){continue}
   if($single -and !$manual -and (!$gui -or !$product)){continue}
-  $rows.Add(@{external=[bool]$outside;root=$root;group=$group;path=$f;gui=$gui;machine=$machine;target=$target;product=$product;description=$description;version=$version;company=$company;born=$e.CreationTimeUtc.ToString('o')})
+  $pairedIni=$false
+  if(!$single -and !$system -and $depth -eq 2 -and $gui -and !$product -and $e.BaseName -match '^[a-z]{3,}[0-9_. -]'){
+   $ini=$e.BaseName+'.ini'
+   foreach($entry in $entries){
+    if($entry.Name -eq $ini -and $entry -is [IO.FileInfo] -and !($entry.Attributes -band 1024)){$pairedIni=$true;break}
+   }
+  }
+  $rows.Add(@{pairedIni=$pairedIni;external=[bool]$outside;root=$root;group=$group;path=$f;gui=$gui;machine=$machine;target=$target;product=$product;description=$description;version=$version;company=$company;born=$e.CreationTimeUtc.ToString('o')})
  }
 }
 foreach($r in $request.roots){

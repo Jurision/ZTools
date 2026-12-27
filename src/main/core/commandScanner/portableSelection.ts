@@ -80,6 +80,7 @@ export function indexedCandidates(
   return [...result.values()]
 }
 export interface Entry {
+  pairedIni?: boolean
   external?: boolean
   root: string
   group: string
@@ -481,6 +482,36 @@ export function selectApps(
           ? product.replace(/ (?:32|64)-bit for .+$/i, '')
           : stem.replace(/[-_.](?:x64|x86|arm64|launcher)$/i, '')
     // Only promote a lone direct GUI product in a configured non-system directory.
+    const release = /^([a-z][a-z0-9]{3,})[-_. ](?:windows|win64|win32)[-_. ]v?\d+(?:\.\d+)+$/i.exec(
+      stem
+    )?.[1]
+    const format = /^([a-z]{3,})(?=[0-9_. -])/i.exec(stem)?.[1]
+    // No product metadata: require independent evidence in the same user-configured folder.
+    const standalone =
+      !!owner &&
+      !system &&
+      !weak &&
+      !internalRoute &&
+      !e.external &&
+      !duplicate &&
+      !product &&
+      e.gui &&
+      ext === '.exe' &&
+      ((parts.length === 2 &&
+        !!release &&
+        !aux.test(release) &&
+        win
+          .basename(win.dirname(e.path))
+          .split(/[-_. ]/)[0]
+          .toLowerCase() === release.toLowerCase()) ||
+        (parts.length === 3 &&
+          !!format &&
+          !!e.pairedIni &&
+          win
+            .basename(win.dirname(e.path))
+            .toLowerCase()
+            .split(/[^a-z]+/)
+            .includes(format.toLowerCase())))
     const independent =
       !!owner &&
       parts.length === 2 &&
@@ -506,45 +537,46 @@ export function selectApps(
       (product ? 6 : 0) +
       arch -
       (/launcher/i.test(stem) ? 18 : 0)
-    const reason = explicit
-      ? ''
-      : e.external && !verifiedExternal
-        ? '应用目录外的索引入口，请确认来源'
-        : script
-          ? '脚本入口'
-          : link
-            ? '快捷方式，确认后保留原参数'
-            : duplicate || names.has(clean(name))
-              ? '可能是其他安装副本'
-              : weak
-                ? '可能是附属工具'
-                : !e.gui &&
-                    !(match && label === id && companion.has(key(win.dirname(e.path)) + '|' + id))
-                  ? '命令行或特殊入口'
-                  : system && !match
-                    ? '系统目录中的工具'
-                    : !match &&
-                        (!label ||
-                          !product ||
-                          !e.gui ||
-                          !folder ||
-                          /srv$|single$|[._-]setup/i.test(stem))
-                      ? '需确认主程序'
-                      : !related && !product
-                        ? '缺少产品信息'
-                        : !match && !related && !label.startsWith(folder) && !independent
-                          ? '目录与程序名称不一致'
-                          : ''
+    const reason =
+      explicit || standalone
+        ? ''
+        : e.external && !verifiedExternal
+          ? '应用目录外的索引入口，请确认来源'
+          : script
+            ? '脚本入口'
+            : link
+              ? '快捷方式，确认后保留原参数'
+              : duplicate || names.has(clean(name))
+                ? '可能是其他安装副本'
+                : weak
+                  ? '可能是附属工具'
+                  : !e.gui &&
+                      !(match && label === id && companion.has(key(win.dirname(e.path)) + '|' + id))
+                    ? '命令行或特殊入口'
+                    : system && !match
+                      ? '系统目录中的工具'
+                      : !match &&
+                          (!label ||
+                            !product ||
+                            !e.gui ||
+                            !folder ||
+                            /srv$|single$|[._-]setup/i.test(stem))
+                        ? '需确认主程序'
+                        : !related && !product
+                          ? '缺少产品信息'
+                          : !match && !related && !label.startsWith(folder) && !independent
+                            ? '目录与程序名称不一致'
+                            : ''
     // Preserve architecture and alternative launch ranking within the product.
     const bucket = separate ? child : key(win.join(e.root, e.group || stem))
     const group = candidates.get(bucket) || []
     group.push({
       entry: e,
-      name,
+      name: standalone && release ? release : name,
       score,
       reason,
       weak,
-      independent: independent && !match && !related && !label.startsWith(folder)
+      independent: standalone || (independent && !match && !related && !label.startsWith(folder))
     })
     candidates.set(bucket, group)
   }
