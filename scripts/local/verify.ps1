@@ -12,6 +12,11 @@ try {
         & pnpm --dir internal-plugins/setting install --ignore-workspace --frozen-lockfile
         if ($LASTEXITCODE) { throw 'Settings dependency installation failed' }
     }
+    if ($IsWindows) {
+        $env:ZTOOLS_TEST_RUNNER = Join-Path $root '.local-work/helper-check/WheelFixture.exe'
+        & pwsh -NoProfile -File tools/windows-input-helper/build.ps1 -Test -OutputDirectory (Split-Path $env:ZTOOLS_TEST_RUNNER)
+        if ($LASTEXITCODE) { throw 'Mouse helper tests failed' }
+    }
     & pwsh -NoProfile -File scripts/local/recovery.test.ps1
     if ($LASTEXITCODE) { throw 'Recovery simulation failed' }
     & pnpm typecheck
@@ -43,5 +48,6 @@ try {
     @{ verifiedAt = (Get-Date).ToString('o'); commit = (& git rev-parse HEAD); fingerprint = $finalFingerprint; note = 'Working tree verification; stage separately after review' } | ConvertTo-Json | Set-Content '.local-work/verification.json' -Encoding utf8
 } finally {
     Remove-Item Env:ZTOOLS_BACKGROUND_TEST -ErrorAction SilentlyContinue
+    Remove-Item Env:ZTOOLS_TEST_RUNNER -ErrorAction SilentlyContinue
     Pop-Location
 }

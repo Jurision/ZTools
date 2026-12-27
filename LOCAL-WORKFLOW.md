@@ -10,6 +10,14 @@
 4. 发布准备：`pwsh -File scripts/local/stage.ps1 -SkipVerify`。它校验源码指纹与验证结果一致，构建便携发布目录及计算稿纸插件 ZIP；原安装不会被覆盖。源码有变化必须重新验证。
 5. 查看待切换版本：`pwsh -File scripts/local/switch-release.ps1`，默认仅预览。
 
+## 窗口和鼠标回归
+
+Windows 上的 verify 会在 .local-work/helper-check 编译独立助手和测试程序。测试程序只用模拟手势和独立管道，Electron 隐藏窗口校验物理像素转换、中心释放和取消。五档缩放使用模拟显示器，不能代替真实跨屏验收。部署时只用 SmartCopyPaste.exe，绝不部署 WheelFixture.exe。
+
+经当次许可可另运行 `node_modules\electron\dist\electron.exe scripts/local/wheel-smoke.cjs YYYYMMDD-HHMMSS`，从待发布包载入假图标轮盘。检查两次实际绘制、窗口置顶、位置与焦点，结果在 .local-work/wheel-smoke-版本号.json。此检查会短暂显示测试窗口，不纳入默认后台流程。
+
+带 search-ready-v1.txt 的发布版需同时确认主进程就绪和搜索框加载。启动阶段如出现异常、渲染进程丢失或超时，沿用已有安全回退流程。回退到旧包按其原有能力核对。
+
 ## 切换与回退
 
 本机默认在完整验证、打包及预览后自动切换。统一在 ZTools-unified 运行 `pwsh -File scripts/local/switch-release.ps1 -Action Activate -ManagedUpdate`。版本、状态和备份均使用本仓库的 `.local-work`。首次迁移仅从同级 ZTools-dev 读取活动状态，核实本仓库有完整同版副本才允许退出和切换。保留旧仓库供历史恢复，勿再向两处发布。。只有带 update-quit-v1.txt 的运行版本支持后台正常退出，旧版首次过渡需走托盘退出。正常更新无需等待用户回复，遇到编辑中、独立窗口、异常退出或备份校验失败时停止，不强杀。脚本在新版启动后核对进程和 Run，另核对快捷方式、发送到和运行日志。
@@ -48,7 +56,7 @@
 
 首次迁移时，先只读导出旧插件保存的快照，再由切换脚本通过 PaperStore 导入相同数据格式；0.1 已迁入的记录无需重复导入：
 
-`node scripts/local/export-old-papers.cjs C:\Users\mx-ui\.ztools .local-work/backups/old-papers.json`
+`node scripts/local/export-old-papers.cjs "$HOME\.ztools" .local-work/backups/old-papers.json`
 
 导出工具只读取当前账号下 `PLUGIN/calculation-paper/paper/` 记录，不读其他插件，不打印正文，不修改原数据库，不覆盖已有导出。旧插件还在内存中、从未保存的草稿不在导出范围，切换前须在旧插件中先保存。不要将个人导出或 profile 备份提交到 Git。
 

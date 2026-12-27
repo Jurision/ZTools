@@ -1181,8 +1181,14 @@ class WindowManager {
       default: {
         const { width, height, x: displayX, y: displayY, id: displayId } = this.getDisplayAtCursor()
         const savedPosition = this.windowPositionsByDisplay[displayId]
-        if (savedPosition) {
-          this.applyMainWindowPosition(savedPosition.x, savedPosition.y)
+        if (savedPosition && Number.isFinite(savedPosition.x) && Number.isFinite(savedPosition.y)) {
+          // Work area can shrink after a DPI, resolution or taskbar change.
+          const right = displayX + Math.max(0, width - WINDOW_WIDTH)
+          const bottom = displayY + Math.max(0, height - this.getMainWindowHeaderHeight())
+          this.applyMainWindowPosition(
+            Math.min(right, Math.max(displayX, savedPosition.x)),
+            Math.min(bottom, Math.max(displayY, savedPosition.y))
+          )
           return
         }
         target = { width, height, x: displayX, y: displayY, id: displayId }
@@ -1190,8 +1196,8 @@ class WindowManager {
       }
     }
 
-    const x = target.x + Math.floor((target.width - WINDOW_WIDTH) / 2)
-    const y = target.y + Math.floor((target.height - WINDOW_DEFAULT_HEIGHT) / 2)
+    const x = target.x + Math.max(0, Math.floor((target.width - WINDOW_WIDTH) / 2))
+    const y = target.y + Math.max(0, Math.floor((target.height - WINDOW_DEFAULT_HEIGHT) / 2))
     this.applyMainWindowPosition(x, y)
   }
 

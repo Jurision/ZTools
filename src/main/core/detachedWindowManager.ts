@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, WebContentsView } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, screen, WebContentsView } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { v4 as uuidv4 } from 'uuid'
 import databaseAPI from '../api/shared/database'
@@ -291,6 +291,20 @@ class DetachedWindowManager {
 
       if (hidden) Object.assign(windowConfig, { show: false, focusable: false, skipTaskbar: true })
       const win = new BrowserWindow(windowConfig)
+      // A size saved on another monitor can put the title bar outside the new work area.
+      // Fit before registering persistence listeners, without moving to the cursor monitor.
+      if (isWindows) {
+        const box = win.getBounds()
+        const area = screen.getDisplayMatching(box).workArea
+        const width = Math.min(box.width, area.width)
+        const height = Math.min(box.height, area.height)
+        const x = Math.max(area.x, Math.min(box.x, area.x + area.width - width))
+        const y = Math.max(area.y, Math.min(box.y, area.y + area.height - height))
+        if (width !== box.width || height !== box.height || x !== box.x || y !== box.y) {
+          if (area.width < WINDOW_WIDTH) win.setMinimumSize(area.width, titlebarHeight)
+          win.setBounds({ x, y, width, height }, false)
+        }
+      }
 
       // Windows 11 应用窗口材质（与主窗口保持一致）
       if (isWindows) {
@@ -369,7 +383,7 @@ class DetachedWindowManager {
             x: 0,
             y: currentTitlebarHeight,
             width: newBounds.width,
-            height: newBounds.height - currentTitlebarHeight
+            height: Math.max(0, newBounds.height - currentTitlebarHeight)
           })
 
           // 升级期间的 0 高度是临时状态，不得覆盖用户保存的窗口尺寸。

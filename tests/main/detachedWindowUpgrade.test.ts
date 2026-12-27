@@ -16,7 +16,12 @@ vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events')
   return {
     app: { dock: { hide: vi.fn(), show: vi.fn() } },
+    screen: {
+      getDisplayMatching: () => ({ workArea: { x: -1200, y: 40, width: 1200, height: 800 } })
+    },
     BrowserWindow: class extends Emitter {
+      getBounds = () => ({ x: -1360, y: -90, width: 1500, height: 960 })
+      setBounds = vi.fn()
       webContents = new MockContents()
       contentView = { addChildView: vi.fn() }
       getContentBounds = vi.fn(() => ({ width: 820, height: 420 }))
@@ -94,6 +99,12 @@ describe('DetachedWindowManager plugin upgrade surface', () => {
           autoFocusSubInput
         })!
         expect(win).toBeTruthy()
+        if (process.platform === 'win32') {
+          expect(win.setBounds).toHaveBeenCalledWith(
+            { x: -1200, y: 40, width: 1200, height: 800 },
+            false
+          )
+        }
         win.webContents.emit('did-finish-load')
         const plugin = view.webContents
         const title = win.webContents

@@ -105,6 +105,7 @@ for (const mode of ['normal', 'direct', ...(process.platform === 'win32' ? ['upd
       const phases = rows.map((row) => row.phase)
       expect(phases[0]).toBe('started')
       expect(phases).toContain('ready')
+      expect(phases).toContain('search-ready')
       expect(phases).not.toContain('main-exception')
       expect(phases.at(-1)).toBe('exit')
       expect(rows.at(-1).exitCode).toBe(0)

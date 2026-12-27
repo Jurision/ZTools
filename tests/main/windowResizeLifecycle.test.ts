@@ -15,7 +15,7 @@ vi.mock('electron', () => ({
   },
   screen: {
     getCursorScreenPoint: () => ({}),
-    getDisplayNearestPoint: () => ({ workAreaSize: { height: 800 } })
+    getDisplayMatching: ({ x }: { x: number }) => ({ workAreaSize: { height: x < 0 ? 500 : 800 } })
   }
 }))
 vi.mock('../../src/main/common/constants.js', () => ({ WINDOW_WIDTH: 650 }))
@@ -31,6 +31,7 @@ function fixture() {
     destroyed: false,
     isDestroyed: () => win.destroyed,
     webContents: { id: 5 },
+    getBounds: vi.fn(() => ({ x: 1, y: 2, width: 650, height: 310 })),
     getPosition: vi.fn(() => [1, 2]),
     getSize: vi.fn(() => [650, 310]),
     setPosition: vi.fn(),
@@ -66,6 +67,12 @@ describe('main window teardown', () => {
     expect(win.setPosition).not.toHaveBeenCalled()
     expect(win.setOpacity).not.toHaveBeenCalled()
     expect(win.setBounds).toHaveBeenCalledTimes(1)
+  })
+  it('uses the window monitor even after the mouse moves to another screen', () => {
+    const { win, send } = fixture()
+    win.getBounds.mockReturnValue({ x: -900, y: 2, width: 650, height: 310 })
+    send('resize-window', 760)
+    expect(win.setBounds).toHaveBeenCalledWith({ width: 650, height: 500 })
   })
   it('clears pending moves on close and blocks late lock release', () => {
     vi.useFakeTimers()

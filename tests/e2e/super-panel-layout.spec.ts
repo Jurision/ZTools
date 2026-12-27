@@ -7,6 +7,7 @@ import {
 } from '@playwright/test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 
 const projectRoot = path.resolve(__dirname, '../..')
@@ -1149,11 +1150,21 @@ test('wheel saves independent directions and launches once on release without ta
     await form.getByText('保存', { exact: true }).click()
     await expect(slot(6)).toHaveAttribute('title', 'WheelFixture')
     await dialog.getByText('手感与大小').click()
+    await dialog.getByLabel('浅色外观').check()
+    await dialog.getByLabel('显示名称').uncheck()
+    await dialog.getByLabel('选中颜色').evaluate((el) => {
+      ;(el as HTMLInputElement).value = '#239465'
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await expect(dialog.locator('.dial')).toHaveClass(/light/)
+    await expect(dialog.locator('.hub strong')).toHaveText(/^(左|右|上|下)/)
+    await dialog.getByLabel('显示名称').check()
     for (const [label, n] of [
       ['长按时间', 410],
       ['轮盘直径', 360],
       ['中心半径', 52],
-      ['图标大小', 48]
+      ['图标大小', 48],
+      ['不透明度', 82]
     ] as const) {
       await dialog.getByRole('slider', { name: label }).evaluate((el, value) => {
         ;(el as HTMLInputElement).value = String(value)
@@ -1164,7 +1175,16 @@ test('wheel saves independent directions and launches once on release without ta
     await expect(dialog).not.toBeAttached()
     expect(
       await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-settings'))
-    ).toEqual({ holdMs: 410, diameter: 360, deadZone: 52, iconSize: 48 })
+    ).toEqual({
+      holdMs: 410,
+      diameter: 360,
+      deadZone: 52,
+      iconSize: 48,
+      opacity: 82,
+      light: true,
+      showName: true,
+      accent: '#239465'
+    })
     expect(
       await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
     ).toHaveLength(2)
@@ -1275,7 +1295,19 @@ test('wheel saves independent directions and launches once on release without ta
         ...saved.map((s: any, i: number) => (i === 2 ? group : s))
       ])
     }, saved)
+    // The native overlay can be shown while Chromium is still paused on its first frame.
+    // Text and geometry alone do not detect a fully transparent wheel.
+    const expectPaintedWheel = async (): Promise<void> => {
+      await expect(wheel.locator('.dial')).toHaveCSS('opacity', '0.82')
+      const frames = await wheel
+        .locator('.dial')
+        .evaluate((dial) =>
+          dial.getAnimations().flatMap((a) => (a.effect as KeyframeEffect).getKeyframes())
+        )
+      expect(frames.some((frame) => Number(frame.opacity) === 0)).toBe(false)
+    }
     await gesture('begin')
+    await expectPaintedWheel()
     await gesture('next')
     await gesture('move', 414)
     await expect(wheel.locator('.hub strong')).toHaveText('Group')
@@ -1283,6 +1315,7 @@ test('wheel saves independent directions and launches once on release without ta
     await expect(wheel.locator('.hub strong')).toHaveText('Group')
     await gesture('move', 300, 190)
     await expect(wheel.locator('.hub strong')).toHaveText('Child0')
+    await expectPaintedWheel()
     await gesture('next', 300, 190)
     await wheel.waitForTimeout(400)
     expect(await app.evaluate(() => (globalThis as any).wheelSeen)).toEqual([])
@@ -1295,6 +1328,45 @@ test('wheel saves independent directions and launches once on release without ta
       await api.dbPut('super-panel-pinned', [])
       await api.dbPut('super-panel-wheel-v1', saved)
     }, saved)
+    if (process.platform === 'win32' && process.env.ZTOOLS_TEST_RUNNER) {
+      const { physical, logical, width } = await app.evaluate(({ screen }) => {
+        const d = screen.getPrimaryDisplay()
+        const logical = {
+          x: Math.round(d.workArea.x + d.workArea.width / 2),
+          y: Math.round(d.workArea.y + d.workArea.height / 2)
+        }
+        return {
+          physical: screen.dipToScreenPoint(logical),
+          logical,
+          width: Math.round(d.bounds.width * d.scaleFactor)
+        }
+      })
+      const [pixels, begin, end, cancel] = execFileSync(
+        process.env.ZTOOLS_TEST_RUNNER,
+        ['--fixture', String(physical.x), String(physical.y)],
+        { windowsHide: true, timeout: 8000, encoding: 'utf8' }
+      )
+        .trim()
+        .split(/\r?\n/)
+      expect(Math.abs(Number(pixels) - width)).toBeLessThanOrEqual(2)
+      expect([begin, end, cancel].map((s) => s.split(' ')[0])).toEqual(['begin', 'end', 'cancel'])
+      const box = await app.evaluate(
+        ({ ipcMain, BrowserWindow }, lines) => {
+          for (const line of lines) ipcMain.emit('super-panel:test-wire', {}, line)
+          return BrowserWindow.getAllWindows()
+            .find((w) => w.webContents.getURL().includes('wheel=1'))!
+            .getContentBounds()
+        },
+        [begin, end]
+      )
+      await expect(wheel.locator('.hub small')).toHaveText('移出关闭')
+      await expectPaintedWheel()
+      expect(Math.abs(box.x + box.width / 2 - logical.x)).toBeLessThanOrEqual(2)
+      expect(Math.abs(box.y + box.height / 2 - logical.y)).toBeLessThanOrEqual(2)
+      await app.evaluate(({ ipcMain }, line) => {
+        ipcMain.emit('super-panel:test-wire', {}, line.replace(/\d{13}$/, String(Date.now())))
+      }, cancel)
+    }
     await gesture('begin')
     await gesture('move', 414)
     await expect(wheel.locator('.hub strong')).toHaveText('Wheel Docs')

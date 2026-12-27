@@ -49,6 +49,11 @@ export function dwellReady(state: WheelPointer, sector: number, now: number, del
   return state.retained && sector >= 0 && delay > 0 && now - state.since >= delay
 }
 export type Point = { x: number; y: number }
+
+/** Convert only the physical helper packet. Electron pointer samples are already in DIP. */
+export function wheelPoint(point: Point, convert: (point: Point) => Point): Point {
+  return convert({ x: point.x, y: point.y })
+}
 export type Edge = Point & { kind: 'begin' | 'end' | 'cancel' | 'next' | 'prev'; owner: number }
 /** Validate complete pages, including legacy single-page layouts.
  * @param n Stored positions.

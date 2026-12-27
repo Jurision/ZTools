@@ -126,7 +126,7 @@ export class WindowAPI {
       // 使用固定宽度常量，避免多显示器 DPI 缩放导致 getSize() 返回被缩放的值
       const width = WINDOW_WIDTH
       // 限制高度范围：最小为当前顶部栏高度，最大不超过当前屏幕可用高度。
-      const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      const display = screen.getDisplayMatching(win.getBounds())
       const maxHeight = display.workAreaSize.height
       const minHeight = windowManager.getMainWindowHeaderHeight()
       const newHeight = Math.max(minHeight, Math.min(height, maxHeight))

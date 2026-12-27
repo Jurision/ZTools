@@ -4,12 +4,43 @@ using System;
  * Separate console entry point: never starts the installed application's message loop.
  */
 static class HelperSelfTest {
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    // No hooks or user input. Send through a private instance of the production transport.
+    static int Fixture(int x,int y){
+        var owner=new IntPtr(33);
+        var filter=new MiddleButtonInput.Filter();
+        filter.Route(0,0x207,false,false,owner,0);
+        if(!filter.StartWheel(310,false,owner,true))throw new Exception("No hold");
+        var key="ZTools.Fixture."+Guid.NewGuid().ToString("N");
+        using(var pipe=new WheelPipe(key))
+        using(var client=new System.IO.Pipes.NamedPipeClientStream(".",key,System.IO.Pipes.PipeDirection.InOut)){
+            client.Connect(2000);
+            if(!System.Threading.SpinWait.SpinUntil(()=>pipe.Connected,1000))throw new Exception("Disconnected");
+            pipe.Send("begin",x,y,owner);
+            if(!filter.Route(0,0x208,false,false,owner,350).WheelRelease)throw new Exception("No release");
+            pipe.Send("end",x,y,owner);
+            pipe.Send("cancel",0,0,owner);
+            Console.WriteLine(GetSystemMetrics(0));
+            using(var reader=new System.IO.StreamReader(client)){
+                for(int i=0;i<3;){
+                    var line=reader.ReadLine();
+                    if(line==null)throw new Exception("Incomplete fixture");
+                    if(line!="ping"){Console.WriteLine(line);i++;}
+                }
+            }
+        }
+        return 0;
+    }
     /**
      * Reports pure state-machine checks to stdout; all files are managed by build.ps1.
      * @returns Zero on success, one on an assertion failure.
      */
-    static int Main() {
+    static int Main(string[] args) {
         try {
+            if(args.Length==3 && args[0]=="--fixture"){
+                if(MiddleButtonInput.UseMonitorPixels()==IntPtr.Zero)throw new Exception("No monitor DPI context");
+                return Fixture(int.Parse(args[1]),int.Parse(args[2]));
+            }
             Console.WriteLine(HoldCopyPaste.Tests());
             // Exercise the real ACL and PID checks using only this isolated console process.
             var session=new SearchClickSession();
