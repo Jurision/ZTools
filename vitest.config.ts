@@ -9,6 +9,7 @@ export default defineConfig({
     __ZTOOLS_TARGET_ELECTRON_VERSION__: JSON.stringify(packageJson.devDependencies.electron)
   },
   test: {
+    ...(process.env.ZTOOLS_LOW_IMPACT === '1' ? { maxWorkers: 2, testTimeout: 20000 } : {}),
     globals: true,
     environment: 'node',
     setupFiles: ['./tests/setup-isolated-profile.ts'],

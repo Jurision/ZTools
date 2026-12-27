@@ -126,6 +126,8 @@ export interface Options {
   roots: string[]
   launchers: boolean
   hideTools: boolean
+  appearance?: Record<string, { name?: string; icon?: string }>
+  tracked?: Record<string, { id: string; previous: string[] }>
   accepted: string[]
   ignored: string[]
 }
@@ -190,13 +192,33 @@ export function settings(data: Partial<Options> | null, defaults: string[]): Opt
     )
       roots.set(key(r), r)
   }
+  const accepted = values(data?.accepted).slice(0, 1000)
+  const appearance: NonNullable<Options['appearance']> = {}
+  let left = 4 * 1024 * 1024
+  for (const file of accepted) {
+    if (!manualExecutable(file)) continue
+    const custom = data?.appearance?.[file]
+    const name = typeof custom?.name === 'string' ? custom.name.trim().slice(0, 64) : ''
+    const png = custom?.icon
+    const icon =
+      typeof png === 'string' &&
+      png.length <= Math.min(left, 100000) &&
+      /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(png)
+        ? png
+        : ''
+    left -= icon.length
+    if (name || icon) appearance[file] = { name, icon }
+  }
   return {
+    accepted,
+    appearance,
+    tracked: data?.tracked || {},
     rootsVersion: 2,
     enabled: data?.enabled !== false,
     roots: [...roots.values()].slice(0, 16),
     launchers: data?.launchers !== false,
     hideTools: data?.hideTools !== false,
-    accepted: values(data?.accepted).slice(0, 1000),
+
     ignored: values(data?.ignored).slice(0, 1000)
   }
 }
@@ -542,6 +564,8 @@ export function selectApps(
     }
   }
   for (const a of added) {
+    const prev = prior.find((x) => key(x.path) === key(a.path))
+    if (prev?.previousLaunchPaths) a.previousLaunchPaths = prev.previousLaunchPaths
     if (!a.targetProductName || prior.some((x) => key(x.path) === key(a.path))) continue
     /**
      * Require a single product and executable match before carrying a retired route forward.
@@ -575,5 +599,95 @@ export function selectApps(
     })
     names.add(clean(item.name))
   }
+  const accepted = new Map(options.accepted.map((f) => [key(f), f]))
+  for (const app of added) {
+    const file = accepted.get(key(app.path))
+    if (!file) continue
+    const custom = options.appearance?.[file]
+    if (custom?.name && custom.name !== app.name) {
+      app.aliases = [...new Set([app.name, ...(app.aliases || [])])]
+      app.name = custom.name
+    }
+    if (custom?.icon) app.icon = custom.icon
+    const previous = options.tracked?.[file]?.previous
+    if (previous?.length) app.previousLaunchPaths = previous
+  }
   return { added, pending }
+}
+
+/**
+ * Carry explicit approval only across a unique same-volume rename. Never guess from labels.
+ * @param options Local user choices.
+ * @param rows Verified discovery results.
+ * @param identify File identity, empty for missing and null for inaccessible.
+ * @returns Resolves after refreshing local identities and aliases.
+ */
+export async function repairMoves(
+  options: Options,
+  rows: Entry[],
+  identify: (p: string) => Promise<string | null>
+) {
+  const byPath = new Map(rows.map((r) => [key(r.path), r]))
+  const tracked: NonNullable<Options['tracked']> = {}
+  const reserved = new Set([...options.accepted, ...options.ignored].map(key))
+  const cache = new Map<string, Promise<string | null>>()
+  for (const [i, file] of options.accepted.entries()) {
+    if (!manualExecutable(file)) continue
+    const prior = options.tracked?.[file]
+    if (!byPath.has(key(file))) {
+      if (!prior) continue
+      tracked[file] = prior
+      // Do not wake a sleeping disk merely because an old entry was not enumerated.
+      if (
+        !rows.some(
+          (r) =>
+            r.path.slice(0, 2).toLowerCase() === file.slice(0, 2).toLowerCase() &&
+            win.basename(file).toLowerCase() === win.basename(r.path).toLowerCase()
+        )
+      )
+        continue
+    }
+    const id = await identify(file)
+    if (id) {
+      tracked[file] = { id, previous: prior?.previous || [] }
+      continue
+    }
+    if (!prior) continue
+    tracked[file] = prior
+    if (id === null || byPath.has(key(file))) continue
+    const matches: string[] = []
+    for (const r of byPath.values()) {
+      if (
+        reserved.has(key(r.path)) ||
+        !manualExecutable(r.path) ||
+        win.basename(r.path).toLowerCase() !== win.basename(file).toLowerCase()
+      )
+        continue
+      if (!cache.has(r.path)) cache.set(r.path, identify(r.path))
+      if ((await cache.get(r.path)) === prior.id) matches.push(r.path)
+    }
+    if (matches.length !== 1) continue
+    const dest = matches[0]
+    options.accepted[i] = dest
+    reserved.add(key(dest))
+    tracked[dest] = {
+      id: prior.id,
+      previous: [file, ...prior.previous.filter((p) => key(p) !== key(dest))].slice(0, 16)
+    }
+    delete tracked[file]
+    if (options.appearance?.[file]) {
+      options.appearance[dest] = options.appearance[file]
+      delete options.appearance[file]
+    }
+  }
+  options.tracked = tracked
+}
+
+/**
+ * Keep periodic sweeps cheap without suppressing manual scans or watcher changes.
+ * @param paths Indexed candidates.
+ * @returns Stable path signature independent of index order.
+ */
+export function sweepKey(paths: { path: string }[]): string {
+  return JSON.stringify(paths.map((e) => key(e.path)).sort())
 }

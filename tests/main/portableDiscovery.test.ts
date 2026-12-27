@@ -8,6 +8,8 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import {
   manualExecutable,
+  repairMoves,
+  sweepKey,
   selectApps,
   indexedCandidates,
   indexSource,
@@ -474,4 +476,39 @@ describe('retroactive discovery and install history', () => {
       (await previousPresence([{ ...app, sourcePaths: [] }], [row], async () => now - day)).size
     ).toBe(0)
   })
+})
+
+it('keeps searchable names and approved artwork through a verified move across refreshes', async () => {
+  const from = entry('Novel'),
+    to = { ...from, path: root + '\\new\\Novel.exe' }
+  const icon = 'data:image/png;base64,iVBORw0KGgoAAA=='
+  const config = settings(
+    { ...opts, accepted: [from.path], appearance: { [from.path]: { name: '阅读', icon } } },
+    []
+  )
+  await repairMoves(config, [from], async () => 'volume:123')
+  await repairMoves(config, [], async () => '')
+  await repairMoves(config, [to], async (p) => (p === to.path ? 'volume:123' : ''))
+  const result = collect([to], settings(config, [])).added[0]
+  expect(result).toMatchObject({ name: '阅读', icon, previousLaunchPaths: [from.path] })
+  expect(result.aliases).toContain('Novel')
+})
+it('rejects external icon URLs, copied files and inaccessible originals', async () => {
+  const from = entry('Novel'),
+    to = { ...from, path: root + '\\new\\Novel.exe' }
+  const config = settings(
+    { ...opts, accepted: [from.path], appearance: { [from.path]: { icon: 'https://invalid' } } },
+    []
+  )
+  expect(config.appearance).toEqual({})
+  await repairMoves(config, [from], async () => '1')
+  await repairMoves(config, [to], async (p) => (p === to.path ? '2' : ''))
+  await repairMoves(config, [to], async (p) => (p === to.path ? '1' : null))
+  expect(config.accepted).toEqual([from.path])
+})
+it('ignores index reorder but notices new paths', () => {
+  const a = entry('Map'),
+    b = entry('Times')
+  expect(sweepKey([a, b])).toBe(sweepKey([b, a]))
+  expect(sweepKey([a, b])).not.toBe(sweepKey([b]))
 })

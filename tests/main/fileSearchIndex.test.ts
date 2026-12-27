@@ -82,6 +82,19 @@ describe('worker engine index refresh lifecycle', () => {
     )
   })
 
+  it('checks old files beyond the first 32 changed directories', async () => {
+    const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
+    const now = Date.now() - 60000
+    await engine.refreshIndex(endpoint, true, now)
+    for (let i = 0; i < 39; i++)
+      items.push({ path: 'E:\\set' + i, folder: true, modified: now + 20000 })
+    items.push({ path: 'E:\\set38\\朱元欣末尾.txt', modified: 1 })
+    await engine.refreshIndex(endpoint, false, now + 60000)
+    expect(fake.searches.filter((s) => s.includes('parent:'))).toHaveLength(2)
+    expect(
+      (await engine.search({ query: 'zyx', mode: 'fuzzy' })).items.map((i) => i.name)
+    ).toContain('朱元欣末尾.txt')
+  })
   it('rechecks visible pinyin matches after deletion without folder metadata and throttles verification', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     try {
@@ -178,7 +191,7 @@ describe('worker engine index refresh lifecycle', () => {
     for (let i = 0; i < 8193; i++) items.push({ path: 'E:\\temp\\' + i + '.tmp', modified: now })
     items.push({ path: 'E:\\资料\\朱元欣新稿.txt', modified: now })
     await engine.refreshIndex(endpoint, false, now + 60000)
-    expect(fake.searches.at(-1)).toMatch(/^<dm:.*> regex:/)
+    expect(fake.searches.at(-1)).toMatch(/^<dm:.*> <folder:\|regex:/)
     expect((await engine.search({ query: 'zyx', mode: 'fuzzy' })).items).toHaveLength(2)
   })
   it('reuses an authenticated snapshot, rejects corruption and ignores expired snapshots', async () => {

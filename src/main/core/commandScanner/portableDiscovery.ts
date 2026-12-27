@@ -10,6 +10,8 @@ import { isBackgroundTest } from '../backgroundTestMode'
 import {
   key,
   manualExecutable,
+  repairMoves,
+  sweepKey,
   indexedCandidates,
   indexSource,
   settings,
@@ -94,6 +96,8 @@ export class PortableDiscovery {
   private known?: () => Command[]
   private save?: (options: Options & { observed: string[] }) => void
   private observed: string[] = []
+  private lastProbe = ''
+  private probeAt = 0
   private lastIndexScan = 0
   private busy = false
   private failed = false
@@ -134,7 +138,7 @@ export class PortableDiscovery {
         !this.busy &&
         Date.now() - this.lastIndexScan >= 300000
       )
-        void this.scan(new Map())
+        void this.scan(new Map(), false, true)
     }, 300000)
     this.observed = Array.isArray(stored?.observed) ? stored.observed : []
     this.onRename = onRename
@@ -206,7 +210,11 @@ export class PortableDiscovery {
    * @param storeOnly Recheck packaged routes only.
    * @returns Resolves even if a drive is unavailable.
    */
-  private scan(changes?: Map<string, Set<string>>, storeOnly = false): Promise<void> {
+  private scan(
+    changes?: Map<string, Set<string>>,
+    storeOnly = false,
+    periodic = false
+  ): Promise<void> {
     const generation = this.generation
     this.running = this.running
       .then(async () => {
@@ -277,6 +285,20 @@ export class PortableDiscovery {
               /* A missing optional index must not affect ordinary discovery. */
             }
           }
+          if (indexed && manual.length) {
+            const explicit = new Set(manual.map((item) => key(item.path)))
+            indexed = indexed.filter((item) => !explicit.has(key(item.path)))
+          }
+          if (periodic && !indexed && !manual.length && !roots.length) return
+          const signature = indexed ? sweepKey([...manual, ...indexed]) : ''
+          if (
+            periodic &&
+            !roots.length &&
+            signature &&
+            signature === this.lastProbe &&
+            Date.now() - this.probeAt < 1800000
+          )
+            return
           const cmd = run(
             path.join(
               process.env.SystemRoot || 'C:\\Windows',
@@ -304,6 +326,10 @@ export class PortableDiscovery {
           const done: string[] = result.done
           this.observe(done)
           if (indexed) done.push(indexSource)
+          if (signature && !result.issues?.length) {
+            this.lastProbe = signature
+            this.probeAt = Date.now()
+          }
           const before = this.inventory
           // On an unavailable index, replace only manual rows. Preserve other external discoveries.
           const manualKeys = new Set(manual.map((e) => key(e.path)))
@@ -331,6 +357,23 @@ export class PortableDiscovery {
               ])
             ],
             checked: Date.now()
+          }
+          if (!storeOnly) {
+            const snapshot = {
+              ...options,
+              accepted: [...options.accepted],
+              appearance: { ...options.appearance }
+            }
+            await repairMoves(snapshot, this.inventory.rows, async (file) => {
+              try {
+                const s = await stat(file, { bigint: true })
+                return s.isFile() && s.ino !== 0n ? [s.dev, s.ino, s.birthtimeNs].join(':') : null
+              } catch (err) {
+                return (err as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null
+              }
+            })
+            if (!this.active || generation !== this.generation) return
+            Object.assign(options, snapshot)
           }
           const observed = done.map(key)
           if (Array.isArray(result.store) && (!changes || storeOnly)) observed.push('store')
@@ -428,7 +471,7 @@ export class PortableDiscovery {
    */
   async configure(draft?: Partial<Options>) {
     if (draft && this.active) {
-      const next = settings(draft, defaults)
+      const next = settings({ ...draft, tracked: this.options.tracked }, defaults)
       if (next.roots.length !== draft.roots?.length) throw new Error('请选择本地应用子目录')
       clearTimeout(this.startup)
       this.generation++

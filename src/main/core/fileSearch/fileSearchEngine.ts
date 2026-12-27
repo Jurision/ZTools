@@ -51,6 +51,7 @@ function joinPath(dir: string, name: string): string {
 export class FileSearchEngine {
   private nameIndex = new Map<string, EverythingRawItem & { prepared: PreparedFileName }>()
   private lastDeltaAt = 0
+  private queuedParents: string[] = []
   private snapshotChecked = false
   private retryAfter = 0
   private readonly recent = new Map<
@@ -517,17 +518,20 @@ export class FileSearchEngine {
     let result = full ? await fetch(chinese, NAME_INDEX_LIMIT) : await fetch(delta, 8192)
     if (!full && result.total > result.items.length) {
       // Bound traffic after a large tree change without dropping a partial interval.
-      result = await fetch(delta + ' ' + chinese, NAME_INDEX_LIMIT)
+      result = await fetch(delta + ' <folder:|' + chinese + '>', NAME_INDEX_LIMIT)
     }
     if (result.total > result.items.length) throw new Error('Chinese index response truncated')
     // Directory mtime changes even for a moved file that kept both of its original dates.
     // Batch immediate children only; a truncated or failed response never authorizes pruning.
     if (!full) {
       const dirs = new Set<string>()
+      const batches: Set<string>[] = []
+      let batch = new Set<string>()
       let budget = 3000
-      for (const item of result.items) {
-        if (!item.isFolder) continue
-        const dir = joinPath(item.dir, item.name).toLowerCase()
+      const parents = result.items
+        .filter((item) => item.isFolder)
+        .map((item) => joinPath(item.dir, item.name).toLowerCase())
+      for (const dir of [...this.queuedParents, ...parents]) {
         if (
           !/^[a-z]:\\/.test(dir) ||
           /["|<>\r\n]/.test(dir) ||
@@ -537,31 +541,50 @@ export class FileSearchEngine {
           dirs.has(dir)
         )
           continue
-        if (dir.length * 3 + 12 > budget) continue
+        if (dir.length * 3 + 12 > budget || batch.size === 32) {
+          batches.push(batch)
+          batch = new Set()
+          budget = 3000
+        }
+        batch.add(dir)
         dirs.add(dir)
         budget -= dir.length * 3 + 12
-        if (dirs.size === 32) break
       }
-      if (dirs.size) {
-        const children = await fetch(
-          '<' + [...dirs].map((dir) => 'parent:"' + dir + '"').join('|') + '> ' + chinese,
-          4096
-        )
-        if (
-          children.total === children.items.length &&
-          children.items.every((child) => dirs.has(child.dir.toLowerCase()))
-        ) {
+      if (batch.size) batches.push(batch)
+      // Carry surplus directories into subsequent on-demand refreshes without a full disk query.
+      const remaining = batches
+        .splice(4)
+        .flatMap((group) => [...group])
+        .slice(0, 8192)
+      if (batches.length) {
+        const children: { items: EverythingRawItem[] } = { items: [] }
+        const verified = new Set<string>()
+        for (const group of batches) {
+          const response = await fetch(
+            '<' + [...group].map((dir) => 'parent:"' + dir + '"').join('|') + '> ' + chinese,
+            4096
+          )
+          if (
+            response.total !== response.items.length ||
+            !response.items.every((child) => group.has(child.dir.toLowerCase()))
+          )
+            continue
+          children.items.push(...response.items)
+          for (const dir of group) verified.add(dir)
+        }
+        if (verified.size) {
           result.items = result.items
-            .filter((item) => !dirs.has(item.dir.toLowerCase()))
+            .filter((item) => !verified.has(item.dir.toLowerCase()))
             .concat(children.items)
           for (const [key, value] of this.nameIndex)
-            if (dirs.has(value.dir.toLowerCase())) this.nameIndex.delete(key)
+            if (verified.has(value.dir.toLowerCase())) this.nameIndex.delete(key)
           for (const child of children.items)
             this.removedPaths.delete(joinPath(child.dir, child.name).toLowerCase())
           this.recent.clear()
         }
       }
-    }
+      this.queuedParents = remaining
+    } else this.queuedParents = []
     await this.mergeNames(result.items, full, now)
     if (full && this.cache && result.items.length && !this.removedPaths.size) {
       await saveSnapshot(this.cache, { port: endpoint.port, built: now, items: result.items })
