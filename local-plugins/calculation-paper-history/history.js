@@ -125,6 +125,29 @@
       app,
       store,
       query: '',
+      sync() {
+        if (restoring || store.dirty.size) return false
+        const current = store.current()
+        if (
+          !current ||
+          JSON.stringify(cleanRows(app.state.calcList)) !==
+            JSON.stringify(cleanRows(current.calcList))
+        )
+          return false
+        const fresh = new scope.PaperCore.PaperStore(store.db)
+        const latest = fresh.papers.filter((p) => p._rev)
+        const next = latest.find((p) => p._id === current._id)
+        const changed = current._rev && current._rev !== next?._rev
+        layout = store.db.get(layoutKey) || { _id: layoutKey, orders: {} }
+        store.papers = current._rev ? latest : [current, ...latest]
+        if (current._rev && !next) {
+          if (latest.length) store.select(latest[0]._id)
+          else store.create()
+        }
+        if (changed) api.restore()
+        else notify('已同步')
+        return true
+      },
       /**
        * Read the saved visibility, with older layouts expanded by default.
        * @returns {boolean} Whether history is collapsed.
@@ -346,7 +369,10 @@
        */
       restore() {
         restoring = true
-        refresh(cleanRows(store.current().calcList))
+        const rows = cleanRows(store.current().calcList)
+        if (scope.PaperHistory.evaluate)
+          scope.PaperHistory.recalculate(rows, scope.PaperHistory.evaluate)
+        refresh(rows)
         // React commits the restoration before releasing mutation detection.
         app.setState({}, () => {
           restoring = false
@@ -1039,7 +1065,30 @@
       constructor(...args) {
         super(...args)
         try {
-          const store = new scope.PaperCore.PaperStore(scope.ztools.db)
+          const db = scope.ztools.db
+          const channel =
+            typeof scope.BroadcastChannel === 'function' && scope.document
+              ? new scope.BroadcastChannel('ztools-paper-revision-v1')
+              : null
+          this.channel = channel
+          const store = new scope.PaperCore.PaperStore(
+            channel
+              ? {
+                  get: (id) => db.get(id),
+                  allDocs: (key) => db.allDocs(key),
+                  ...Object.fromEntries(
+                    ['put', 'remove'].map((method) => [
+                      method,
+                      (doc) => {
+                        const result = db[method](doc)
+                        if (result?.ok && this.channel) channel.postMessage('changed')
+                        return result
+                      }
+                    ])
+                  )
+                }
+              : db
+          )
           const refresh = this.handleRefreshPaper
           this.history = controller(this, store, refresh, (message, error) =>
             this.historyFeedback?.(message, error)
@@ -1066,6 +1115,10 @@
           this.handleExpressionChange = (...values) => {
             if (store.current().locked || !this.state.calcList.includes(values[0])) return
             change(...values)
+            if (scope.PaperHistory.evaluate) {
+              scope.PaperHistory.recalculate(this.state.calcList, scope.PaperHistory.evaluate)
+              this.forceUpdate()
+            }
             this.history.capture()
           }
           // Original blur uses indexOf(row) and splice(index, 1). A queued event from an
@@ -1110,6 +1163,26 @@
           return
         }
         this.historyFeedback = mount(this.history)
+        if (this.channel) {
+          let timer
+          const sync = () => {
+            clearTimeout(timer)
+            timer = setTimeout(() => {
+              try {
+                this.history.sync()
+              } catch {
+                this.historyFeedback('同步失败，保留本地稿纸', true)
+              }
+            }, 100)
+          }
+          this.channel.onmessage = sync
+          scope.addEventListener('focus', sync)
+          scope.addEventListener('beforeunload', () => {
+            clearTimeout(timer)
+            this.channel.close()
+            this.channel = null
+          })
+        }
         this.history.restore()
         // Keep normal formula focus; the host forwards input in embedded and detached windows.
         scope.ztools.setSubInput?.(
@@ -1132,7 +1205,82 @@
       }
     }
   }
+  // All scale factors are exact decimal strings. Arithmetic stays in the original engine.
+  const measures = new Map()
+  for (const [dimension, factors] of Object.entries({
+    length: {
+      'mm 毫米': '0.001',
+      'cm 厘米': '0.01',
+      'm 米': '1',
+      'km 公里 千米': '1000',
+      'in 英寸': '0.0254',
+      'ft 英尺': '0.3048'
+    },
+    mass: {
+      'mg 毫克': '0.001',
+      'g 克': '1',
+      'kg 千克 公斤': '1000',
+      斤: '500',
+      't 吨': '1000000',
+      'lb 磅': '453.59237'
+    },
+    area: {
+      'mm² mm2 平方毫米': '0.000001',
+      'cm² cm2 平方厘米': '0.0001',
+      'm² m2 ㎡ 平方米 平米': '1',
+      'km² km2 平方公里': '1000000',
+      'ha 公顷': '10000',
+      'ft² ft2 平方英尺': '0.09290304'
+    },
+    volume: {
+      'ml 毫升 cm³ cm3 立方厘米': '0.001',
+      'l 升 dm³ dm3 立方分米': '1',
+      'm³ m3 ㎥ 立方米 方': '1000',
+      'mm³ mm3 立方毫米': '0.000001'
+    }
+  }))
+    for (const [names, factor] of Object.entries(factors))
+      for (const name of names.split(' ')) measures.set(name, { dimension, factor })
+
+  const units = [...measures.keys()].sort((a, b) => b.length - a.length)
+  // Original rows are mutable. Reuse results only when the resolved expression still matches.
+  const computedRows = new WeakMap()
+  function recalculate(rows, evaluate) {
+    const vars = new Map()
+    for (const row of rows) {
+      const raw = (row.expression || '').trim()
+      const definition = raw.match(/^([\p{L}_][\p{L}_0-9]*)\s*[=＝](?!=)(.*)$/u)
+      const value = definition ? definition[2].trim() : raw
+      const parts = value.split(/转换为|换算成|转为|转|→|->|\s+to\s+/i)
+      let expression = value
+      if (parts.length === 2) {
+        const target = measures.get(parts[1].trim().toLowerCase())
+        const left = parts[0].trim()
+        const unit = units.find((name) => left.toLowerCase().endsWith(name))
+        const source = measures.get(unit)
+        if (source || target)
+          expression =
+            source && target && source.dimension === target.dimension
+              ? '(' + left.slice(0, -unit.length) + ')*' + source.factor + '/' + target.factor
+              : ''
+      }
+      expression = expression.replace(/[\p{L}_][\p{L}_0-9]*/gu, (name) =>
+        vars.has(name) ? '(' + vars.get(name) + ')' : name
+      )
+      const cached = computedRows.get(row)
+      const result =
+        cached?.expression === expression && cached.evaluate === evaluate
+          ? cached.result
+          : expression
+            ? evaluate(expression)
+            : ''
+      computedRows.set(row, { expression, evaluate, result })
+      row.result = result.replace(/\d+/, (digits) => digits.replace(/(\d)(?=(\d{3})+$)/g, '$1,'))
+      if (definition) vars.set(definition[1], result || '!')
+    }
+  }
   scope.PaperHistory = {
+    recalculate,
     extend,
     controller,
     cleanRows,

@@ -172,6 +172,38 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
       .poll(() => inPaper(app!, 'document.querySelector(".calc .result").textContent'))
       .toContain('300,000')
 
+    const enterFormula = async (index: number, value: string) => {
+      await inPaper(
+        app!,
+        `(()=>{
+        const input=document.querySelectorAll('.calc textarea')[${index}]
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(value)})
+        input.dispatchEvent(new Event('input',{bubbles:true}))
+      })()`
+      )
+    }
+    await enterFormula(0, '数量=3')
+    await enterFormula(1, '数量×4')
+    await expect
+      .poll(() => inPaper(app!, 'document.querySelectorAll(".calc .result")[1].textContent'))
+      .toContain('12')
+    await enterFormula(0, '数量=6')
+    await expect
+      .poll(() => inPaper(app!, 'document.querySelectorAll(".calc .result")[1].textContent'))
+      .toContain('24')
+    expect(
+      await inPaper(
+        app!,
+        `(()=>{
+      const rows=['单价 = 2.35','数量=5000','运费=600','单价 × 数量 + 运费','1米转厘米','500克转公斤','1m² → cm²','2 L to ml','1米转克'].map(expression=>({expression}))
+      PaperHistory.recalculate(rows,PaperHistory.evaluate)
+      const values=rows.map(x=>x.result)
+      rows[0].expression='单价=3'
+      PaperHistory.recalculate(rows,PaperHistory.evaluate)
+      return [...values,rows[3].result]
+    })()`
+      )
+    ).toEqual(['2.35', '5,000', '600', '12,350', '100', '0.5', '10,000', '2,000', '', '15,600'])
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((win) => win.isVisible())
