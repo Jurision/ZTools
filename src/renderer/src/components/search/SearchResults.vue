@@ -1,5 +1,16 @@
 <template>
   <div ref="scrollContainerRef" class="scrollable-content" @click="handleContainerClick">
+    <form
+      v-if="correcting"
+      class="fix-date"
+      @click.stop
+      @keydown.stop
+      @keydown.esc="correcting = ''"
+      @submit.prevent="applyCorrection(new Date(fixedDate + 'T00:00:00').getTime())"
+    >
+      安装日期 <input v-model="fixedDate" type="date" required :max="todayLocal()" />
+      <button>确定</button> <button type="button" @click="correcting = ''">取消</button>
+    </form>
     <p v-if="hideError" class="file-preview-hint" role="status">{{ hideError }}</p>
     <button
       v-if="calculation"
@@ -452,6 +463,32 @@ const windowMatchTitle = computed(() => {
 })
 
 const homeSession = ref(0)
+const correcting = ref('')
+const todayLocal = () =>
+  new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+const fixedDate = ref(todayLocal())
+const fixes = ref<Record<string, number | 'update' | 'hide'>>({})
+try {
+  fixes.value = JSON.parse(localStorage.getItem('installation-fixes') || '{}') || {}
+} catch {}
+const applyCorrection = (value: number | 'update' | 'hide' | 'reset') => {
+  const next = { ...fixes.value }
+  if (value === 'reset') delete next[correcting.value]
+  else if (correcting.value) next[correcting.value] = value
+  try {
+    localStorage.setItem('installation-fixes', JSON.stringify(next))
+    fixes.value = next
+    correcting.value = ''
+  } catch {
+    hideError.value = '无法保存安装日期修正'
+  }
+}
+watch(
+  () => props.searchQuery,
+  () => {
+    correcting.value = ''
+  }
+)
 const installationClock = ref(Date.now())
 const homeOffset = ref(0)
 const homeMode = ref<HomeMode>('最近使用')
@@ -470,6 +507,7 @@ const visibleHomeRows = computed(() => {
  * @returns No return value.
  */
 function cycleHome(): void {
+  correcting.value = ''
   homeMode.value = nextHomeMode.value
   emit('focus-input')
 }
@@ -509,7 +547,12 @@ watch(
 const displayApps = computed(() => {
   if (hasSearchContent.value || !showRecentInSearch.value) return []
   if (homeMode.value === '最新安装') {
-    return recentlyInstalledApps(homeApps.value, windowStore.homeRows, installationClock.value)
+    return recentlyInstalledApps(
+      homeApps.value,
+      windowStore.homeRows,
+      installationClock.value,
+      fixes.value
+    )
   }
   if (homeMode.value === '最常使用')
     return frequentlyUsedApps(homeApps.value, commandDataStore.applicationUsage)
@@ -861,6 +904,22 @@ watch(
  */
 async function handleAppContextMenu(app: any, source: ContextMenuSource = 'search'): Promise<void> {
   const menuItems: any[] = []
+  if (
+    source === 'search' &&
+    !props.searchQuery &&
+    homeMode.value === '最新安装' &&
+    (app.targetPath || app.path)
+  ) {
+    const id = 'install-fix:' + JSON.stringify(String(app.targetPath || app.path).toLowerCase())
+    menuItems.push({
+      label: '修正安装记录',
+      submenu: [
+        { id: 'update' + id, label: '标记为更新' },
+        { id: 'hide' + id, label: '移出最新安装' },
+        { id: 'date' + id, label: '修正安装日期' }
+      ]
+    })
+  }
   if ((app.type === 'app' || app.type === 'direct') && source !== 'recommendation') {
     menuItems.push({
       id: `hide-search-app:${JSON.stringify({ paths: [app.targetPath || app.path, app.path] })}`,
@@ -868,6 +927,12 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
     })
   }
 
+  if (app.path && fixes.value[String(app.targetPath || app.path).toLowerCase()]) {
+    menuItems.push({
+      id: 'restoreinstall-fix:' + JSON.stringify(String(app.targetPath || app.path).toLowerCase()),
+      label: '恢复自动识别安装日期'
+    })
+  }
   // 只在历史记录中显示"从使用记录删除"
   if (source === 'history') {
     const historyMatchName =
@@ -1357,6 +1422,16 @@ async function handleKeydown(event: KeyboardEvent): Promise<void> {
  * @returns 命令处理完成后结束的 Promise
  */
 async function handleContextMenuCommand(command: string): Promise<void> {
+  const correction = /^(update|hide|date|restore)install-fix:(.+)$/.exec(command)
+  if (correction) {
+    correcting.value = JSON.parse(correction[2])
+    if (correction[1] === 'restore') applyCorrection('reset')
+    else if (correction[1] === 'date') {
+      fixedDate.value = todayLocal()
+      emit('height-changed')
+    } else applyCorrection(correction[1] === 'hide' ? 'hide' : 'update')
+    return
+  }
   if (command.startsWith('pin-windows:')) {
     try {
       const { path, destination } = JSON.parse(command.slice('pin-windows:'.length))
@@ -1725,6 +1800,21 @@ defineExpose({
   margin: 12px 8px;
   color: var(--text-secondary);
   font-size: 12px;
+}
+.fix-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+.fix-date input,
+.fix-date button {
+  border: 1px solid #8884;
+  border-radius: 6px;
+  padding: 4px 8px;
+  color: inherit;
+  background: transparent;
 }
 </style>
 

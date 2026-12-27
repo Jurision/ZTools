@@ -59,7 +59,15 @@ export function indexedCandidates(
     const match =
       clean(parent) === clean(stem) ||
       clean(win.basename(win.dirname(win.dirname(file)))) === clean(stem)
-    if (!match && !approved.has(key(file))) return
+    if (
+      !match &&
+      !approved.has(key(file)) &&
+      (external ||
+        /\\(?:bin|lib|vendor|internal|build|dist|out|support|runtime|modules?|components?)\\/i.test(
+          file
+        ))
+    )
+      return
     result.set(key(file), { path: file, external })
   }
   for (const a of accepted.slice(0, 1000)) {
@@ -295,7 +303,14 @@ export function selectApps(
   if (!options.enabled) return { added, pending }
   const candidates = new Map<
     string,
-    { entry: Entry; name: string; score: number; reason: string; weak: boolean }[]
+    {
+      entry: Entry
+      name: string
+      score: number
+      reason: string
+      weak: boolean
+      independent?: boolean
+    }[]
   >()
   const roots = new Set(options.roots.map(key))
   // Index only directory components below a configured root, not the whole executable tree per candidate.
@@ -465,6 +480,23 @@ export function selectApps(
             )
           ? product.replace(/ (?:32|64)-bit for .+$/i, '')
           : stem.replace(/[-_.](?:x64|x86|arm64|launcher)$/i, '')
+    // Only promote a lone direct GUI product in a configured non-system directory.
+    const independent =
+      !!owner &&
+      parts.length === 2 &&
+      !system &&
+      !internalRoute &&
+      !e.external &&
+      !link &&
+      !script &&
+      e.gui &&
+      !weak &&
+      !!e.company?.trim() &&
+      label.length >= 3 &&
+      name === product &&
+      !/helper|service|setup|installer|launcher|runtime|toolkit|driver|server|组件|服务|安装|卸载|更新|配置/i.test(
+        product + ' ' + stem
+      )
     const score =
       (link ? 95 : 0) +
       (explicit ? 1000 : 0) +
@@ -500,13 +532,20 @@ export function selectApps(
                       ? '需确认主程序'
                       : !related && !product
                         ? '缺少产品信息'
-                        : !match && !related && !label.startsWith(folder)
+                        : !match && !related && !label.startsWith(folder) && !independent
                           ? '目录与程序名称不一致'
                           : ''
     // Preserve architecture and alternative launch ranking within the product.
     const bucket = separate ? child : key(win.join(e.root, e.group || stem))
     const group = candidates.get(bucket) || []
-    group.push({ entry: e, name, score, reason, weak })
+    group.push({
+      entry: e,
+      name,
+      score,
+      reason,
+      weak,
+      independent: independent && !match && !related && !label.startsWith(folder)
+    })
     candidates.set(bucket, group)
   }
   for (const group of candidates.values()) {
@@ -514,7 +553,7 @@ export function selectApps(
       (a, b) => b.score - a.score || a.entry.path.localeCompare(b.entry.path)
     )
     const seen = new Set<string>()
-    for (const { entry: e, name, reason, score } of ordered) {
+    for (const { entry: e, name, reason, score, independent } of ordered) {
       const file = key(e.path),
         id = clean(name),
         explicit = accept.has(file)
@@ -525,7 +564,10 @@ export function selectApps(
       )
         continue
       seen.add(id)
-      if (!explicit && (reason || score < ordered[0].score || names.has(id))) {
+      if (
+        !explicit &&
+        (reason || (group.length > 1 && independent) || score < ordered[0].score || names.has(id))
+      ) {
         if (
           !options.hideTools ||
           score === ordered[0].score ||

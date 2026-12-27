@@ -169,7 +169,12 @@ export function wheelBounds(
  * @param disabled Disabled plugin paths.
  * @returns Complete pages and the available import targets.
  */
-export function wheelLayout(pins: PanelEntry[], stored: unknown, disabled: Set<string>) {
+export function wheelLayout(
+  pins: PanelEntry[],
+  stored: unknown,
+  disabled: Set<string>,
+  editing = false
+) {
   const choices = (Array.isArray(pins) ? pins : [])
     .flatMap((p) => (p?.isFolder ? (p.items ?? []) : [p]))
     .filter((p) => p?.path && !p.isFolder && !(p.type === 'plugin' && disabled.has(p.path)))
@@ -190,6 +195,14 @@ export function wheelLayout(pins: PanelEntry[], stored: unknown, disabled: Set<s
     { length: Array.isArray(stored) && validPageSize(saved.length) ? saved.length : 8 },
     (_, i) => {
       const item = saved[i]
+      if (item?.isFolder && item.path === 'wheel-local:' && Array.isArray(item.items)) {
+        return {
+          ...item,
+          items: item.items.map((child: PanelEntry) =>
+            !editing && child?.type === 'plugin' && disabled.has(child.path || '') ? null : child
+          )
+        }
+      }
       if (item?.isFolder) return folders.find((f) => f.id === item.id) ?? null
       return item?.path ? item : null
     }

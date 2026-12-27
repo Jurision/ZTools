@@ -319,6 +319,40 @@
           <button type="button" @click="selectionEditor?.open('')">＋ 添加操作</button>
           <button type="button" @click="saveLayout(parseLayout(null))">恢复默认</button>
         </div>
+        <form v-if="scope === 'text'" class="custom-ai" @submit.prevent="changeAction()">
+          <input
+            v-model.trim="actionName"
+            maxlength="12"
+            placeholder="指令名"
+            list="ai-names"
+            @input="
+              actionPrompt =
+                userAi.find((x) => x.label === ($event.target as HTMLInputElement).value)?.prompt ||
+                ''
+            "
+          />
+          <datalist id="ai-names">
+            <option v-for="a in userAi" :key="a.label" :value="a.label" />
+          </datalist>
+          <input v-model="actionPrompt" maxlength="1200" placeholder="提示词，自动附上选中文字" />
+          <button
+            :disabled="
+              !actionName ||
+              !actionPrompt.trim() ||
+              builtIns.includes(actionName) ||
+              (userAi.length >= 12 && !userAi.some((a) => a.label === actionName))
+            "
+          >
+            保存指令
+          </button>
+          <button
+            v-if="userAi.some((a) => a.label === actionName)"
+            type="button"
+            @click="changeAction(true)"
+          >
+            删除
+          </button>
+        </form>
         <span v-if="prefsError" role="status">设置仅本次生效</span>
         <template v-for="(rows, section) in [aiRows, actions]" :key="section">
           <div
@@ -765,7 +799,8 @@ async function toggleProfile() {
  */
 function sendSelection(action: string) {
   const text = currentClipboardContent.value?.text
-  if (text) window.ztools.panelSelectionAi(action, text)
+  const custom = userAi.value.find((a) => a.label === action)
+  if (text) window.ztools.panelSelectionAi(custom ? 'custom:' + custom.prompt : action, text)
 }
 /**
  * Select a page, keeping empty trailing pages temporary until a pin is added.
@@ -934,10 +969,37 @@ const actions = computed(() =>
     layout.value.order
   )
 )
+const userAi = ref<{ label: string; prompt: string }[]>([])
+try {
+  const items = JSON.parse(localStorage.getItem('panel-ai-actions') || '[]')
+  if (Array.isArray(items)) userAi.value = items.filter((x) => x?.label && x.prompt).slice(0, 12)
+} catch {}
+const actionName = ref(''),
+  actionPrompt = ref('')
+const builtIns = ['翻译', '润色', '总结', '拟回复']
+const changeAction = (remove = false) => {
+  const label = actionName.value.trim(),
+    prompt = actionPrompt.value.trim()
+  if (!label || builtIns.includes(label) || (!remove && !prompt)) return
+  const next = userAi.value.filter((a) => a.label !== label)
+  if (!remove) next.push({ label, prompt })
+  if (next.length > 12) return
+  try {
+    localStorage.setItem('panel-ai-actions', JSON.stringify(next))
+    userAi.value = next
+    actionName.value = ''
+    actionPrompt.value = ''
+  } catch {
+    prefsError.value = true
+  }
+}
 const aiRows = computed(() =>
   scope.value === 'text'
     ? ranked(
-        ['翻译', '润色', '总结', '拟回复'].map((label) => ({ id: 'ai:' + label, label })),
+        [...builtIns, ...userAi.value.map((a) => a.label)].map((label) => ({
+          id: 'ai:' + label,
+          label
+        })),
         layout.value.order
       )
     : []
@@ -2701,6 +2763,30 @@ onUnmounted(() => {
   font-size: 12px;
   padding: 0 10px;
   opacity: 0.8;
+}
+.custom-ai {
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+}
+.selection-editor .custom-ai input {
+  width: 22%;
+  min-width: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid #8885;
+  border-radius: 6px;
+  padding: 6px;
+}
+.selection-editor .custom-ai input + datalist + input {
+  flex: 1;
+}
+.selection-ai {
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.selection-ai button {
+  flex-shrink: 0;
 }
 .selection-editor .handle {
   cursor: grab;
