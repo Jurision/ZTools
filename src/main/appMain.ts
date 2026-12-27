@@ -266,6 +266,17 @@ app.whenReady().then(async () => {
 
   // 创建主窗口
   const mainWindow = windowManager.createWindow()
+  // A live main process alone does not prove the hidden search renderer mounted.
+  mainWindow.webContents.once('did-finish-load', () => {
+    void mainWindow.webContents
+      .executeJavaScript("Boolean(document.querySelector('#app .search-input'))")
+      .then((mounted) => {
+        if (mounted && !mainWindow.isDestroyed()) recordRuntimePhase('search-ready')
+      })
+      .catch(() => {
+        // A closing window cannot confirm readiness. Managed updates time out safely.
+      })
+  })
 
   if (isE2ETest && !isBackgroundTest()) {
     // 测试模式直接展示窗口，让自动化驱动无需依赖全局快捷键。

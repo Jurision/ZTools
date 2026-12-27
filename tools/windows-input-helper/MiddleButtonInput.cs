@@ -47,10 +47,10 @@ sealed class MiddleButtonInput : IDisposable {
          * @param connected Whether the launcher is listening.
          * @returns True once on entering the wheel.
          */
-        public bool StartWheel(long now,bool busy,IntPtr foreground,bool connected){
+        public bool StartWheel(long now,bool busy,IntPtr foreground,bool connected,bool swipe=false){
             if(!down||native||cancelled)return false;
             if(busy||foreground!=origin){cancelled=true;wheel=false;return false;}
-            if(!connected||wheel||now-pressedAt<heldThreshold)return false;
+            if(!connected||wheel||(now-pressedAt<heldThreshold&&(!swipe||now-pressedAt<55)))return false;
             wheel=true;return true;
         }
         /**
@@ -165,10 +165,39 @@ sealed class MiddleButtonInput : IDisposable {
         var input=new INPUT{type=0,data=new UNION{mouse=new MouseData{flags=flags}}};
         if(SendInput(1,new[]{input},Marshal.SizeOf(typeof(INPUT)))==1){if(flags==0x20)nativeDown=true;else nativeDown=false;}
     }
-    /**
-     * Starts due native holds and retries a pending release after physical release.
-     * @returns No value.
-     */
+    // Compare only physical positions from the same low-level mouse stream, even across DPI changes.
+    bool moved;
+    internal static bool Swipe(int x,int y,int startX,int startY){
+        long dx=(long)x-startX,dy=(long)y-startY;
+        return dx*dx+dy*dy>=48*48;
+    }
+    // Optional single-launch diagnostics. Never write to disk on the hook thread.
+    readonly string traceFile=Environment.GetEnvironmentVariable("ZTOOLS_WHEEL_STATUS_FILE");
+    int traces;
+    void Mark(string phase){
+        if(String.IsNullOrEmpty(traceFile)||traces>=80||watch.ElapsedMilliseconds>3600000)return;
+        int number=++traces;
+        ThreadPool.QueueUserWorkItem(_=>{
+            try{lock(watch)System.IO.File.AppendAllText(traceFile,number+" "+phase+Environment.NewLine);}catch(System.IO.IOException){}catch(UnauthorizedAccessException){}
+        });
+    }
+    // Electron converts the wire coordinates from physical pixels to DIP once.
+    // Set the context on this dedicated input thread before creating any HWND or hook.
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] static extern int GetAwarenessFromDpiAwarenessContext(IntPtr context);
+    internal static IntPtr UseMonitorPixels(){
+        try{
+            var previous=SetThreadDpiAwarenessContext(new IntPtr(-4));
+            return previous!=IntPtr.Zero?previous:SetThreadDpiAwarenessContext(new IntPtr(-3));
+        }catch(EntryPointNotFoundException){return IntPtr.Zero;}
+    }
+    bool reportedVisible;
+    void Begin(){
+        reportedVisible=false;
+        Mark("begin");
+        pipe.Send("begin",startX,startY,owner);
+    }
     void NativeTick(){
         RefreshExclusions();
         // A retained overlay never takes focus. Observe Escape only for this live session.
@@ -180,8 +209,11 @@ sealed class MiddleButtonInput : IDisposable {
             bool active=filter.Wheel;
             bool busy=Busy()||Held(27);
             var now=watch.ElapsedMilliseconds;var window=GetForegroundWindow();
-            if(filter.StartWheel(now,busy,window,pipe.Connected&&useWheel))pipe.Send("begin",startX,startY,owner);
-            if(active&&!filter.Wheel)pipe.Send("cancel",0,0,owner);
+            // A stationary hold never depends on a successful cursor query or swipe.
+            if(filter.StartWheel(now,busy,window,pipe.Connected&&useWheel,moved))Begin();
+            if(active&&!filter.Wheel){Mark("cancel");pipe.Send("cancel",0,0,owner);}
+            if(filter.Wheel&&pipe.Visible&&!reportedVisible){Mark("visible");reportedVisible=true;}
+            if(filter.Wheel&&!pipe.Visible&&reportedVisible){Mark("early-hide");reportedVisible=false;}
             // Restore the previous long-press behavior if ZTools is not running.
             if((!pipe.Connected||!useWheel)&&filter.NativeDue(now,busy,window))NativeMouse(0x20);
         }
@@ -265,11 +297,16 @@ sealed class MiddleButtonInput : IDisposable {
                 }
             }catch{}
         }
+        if(code>=0&&kind==0x200&&filter.Pressed&&!filter.Wheel&&useWheel){
+            if((Marshal.ReadInt32(data,12)&3)==0)
+                moved=Swipe(Marshal.ReadInt32(data),Marshal.ReadInt32(data,4),startX,startY);
+        }
         if(code<0||(kind!=Down&&kind!=Up))return CallNextHookEx(hook,code,message,data);
         try{
             var native=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
             bool active=filter.Wheel,wasDown=filter.Pressed;
             var window=GetForegroundWindow();
+            if((native.flags&3)==0)Mark(kind==Down?"down":"up");
             if(kind==Down&&!wasDown&&pipe!=null){
                 // Pass through the entire physical pair if focus changed since the last tick.
                 var names=pipe.Excluded;
@@ -278,8 +315,13 @@ sealed class MiddleButtonInput : IDisposable {
                 if(!useWheel&&!tapVoice)return CallNextHookEx(hook,code,message,data);
                 filter.HoldMs=pipe.HoldMs;
             }
+            // A fast release can precede the next 15ms tick. Queue both edges in order.
+            if(kind==Up&&wasDown&&!active&&(native.flags&3)==0&&filter.StartWheel(watch.ElapsedMilliseconds,Busy()||Held(27),window,pipe.Connected&&useWheel,Swipe(native.x,native.y,startX,startY))){
+                active=true;Begin();
+            }
             var decision=filter.Route(code,kind,(native.flags&3)!=0,Busy()||Held(27),window,watch.ElapsedMilliseconds);
-            if(!wasDown&&filter.Pressed){startX=native.x;startY=native.y;owner=window;}
+            if(!wasDown&&filter.Pressed){moved=false;Mark(!useWheel?"disabled":pipe.Connected?"armed":"disconnected");startX=native.x;startY=native.y;owner=window;}
+            if(active&&!filter.Wheel)Mark(decision.WheelRelease?"end":"abort");
             if(active&&!filter.Wheel)pipe.Send(decision.WheelRelease?"end":"cancel",native.x,native.y,owner);
             if(decision.Notify&&tapVoice)PostMessage(receiver,Message,IntPtr.Zero,IntPtr.Zero);
             if((decision.NativeClick&&(!pipe.Connected||!useWheel))||(decision.Notify&&!tapVoice))PostMessage(queueWindow,RefreshedMessage,new IntPtr(1),IntPtr.Zero);
@@ -298,8 +340,9 @@ sealed class MiddleButtonInput : IDisposable {
      */
     void Run(){
         try{
+            UseMonitorPixels();
             pipe=new WheelPipe("ZTools.Wheel."+Environment.UserName);
-            threadId=GetCurrentThreadId();callback=Handle;
+            Mark("listener");threadId=GetCurrentThreadId();callback=Handle;
             hook=SetWindowsHookEx(14,callback,GetModuleHandle(null),0);
             if(hook==IntPtr.Zero)throw new Exception("SetWindowsHookEx error "+Marshal.GetLastWin32Error());
             // Establish the thread's queue before signalling readiness.
@@ -398,6 +441,16 @@ sealed class MiddleButtonInput : IDisposable {
         f.Route(0,Down,false,false,a,9000);
         check(!f.StartWheel(9149,false,a,true)&&f.StartWheel(9150,false,a,true),"new delay next press");
         check(f.Route(0,Up,false,false,a,9200).WheelRelease,"custom hold releases once");
+        f.Route(0,Down,false,false,a,10000);
+        check(!f.StartWheel(10030,false,a,true,true)&&f.StartWheel(10100,false,a,true,true),"swipe early but reject jitter");
+        check(f.Route(0,Up,false,false,a,10101).WheelRelease,"single immediate release");
+        var oldDpi=UseMonitorPixels();
+        try{check(oldDpi!=IntPtr.Zero&&GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())==2,"wheel uses monitor pixels");}
+        finally{if(oldDpi!=IntPtr.Zero)SetThreadDpiAwarenessContext(oldDpi);}
+        check(!Swipe(3045,1501,3044,1500)&&Swipe(-98,0,-50,0),"physical DPI independent displacement");
+        f.Route(0,Down,false,false,a,11000);
+        check(!f.StartWheel(11060,false,a,true,false)&&f.StartWheel(11900,false,a,true,false),"stationary hold after rapid swipe");
+        check(f.Route(0,Up,false,false,a,12100).WheelRelease,"stationary hold ends once");
         var schedule=new RearmSchedule();
         check(!schedule.Observe(0,false),"no rearm without voice");
         check(schedule.Observe(100,true),"new voice session reclaims priority");

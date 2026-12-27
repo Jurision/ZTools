@@ -104,6 +104,9 @@
               @input="adjust(control.key, $event)"
             />
           </label>
+          <label>浅色外观<input v-model="prefs.light" type="checkbox" /></label>
+          <label>选中颜色<input v-model="prefs.accent" type="color" /></label>
+          <label>显示名称<input v-model="prefs.showName" type="checkbox" /></label>
           <button @click="prefs = { ...defaults }">恢复默认参数</button>
         </div>
         <template v-else>
@@ -284,6 +287,7 @@ const controls = computed(() => {
     { key: 'holdMs', label: '长按时间', unit: 'ms', min: 150, max: 800, step: 10 },
     { key: 'diameter', label: '轮盘直径', unit: 'px', min: 200, max: 450, step: 2 },
     { key: 'deadZone', label: '中心半径', unit: 'px', min: 15, max: cap.deadZone, step: 1 },
+    { key: 'opacity', label: '不透明度', unit: '%', min: 55, max: 100, step: 1 },
     { key: 'iconSize', label: '图标大小', unit: 'px', min: 20, max: cap.iconSize, step: 1 }
   ] as const
 })
@@ -853,6 +857,11 @@ footer[role='alert'] {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.tuning {
+  overflow: auto;
+  min-height: 0;
+  padding-right: 6px;
 }
 .tuning label {
   display: grid;

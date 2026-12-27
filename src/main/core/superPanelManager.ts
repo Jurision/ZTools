@@ -10,6 +10,8 @@ import {
 import { panelPage, normalizePanelFolders } from '../../shared/superPanelFolders.js'
 import {
   wheelHit,
+  wheelPoint,
+  parseEdge,
   validPageSize,
   wheelPages,
   dwellReady,
@@ -112,6 +114,7 @@ export class SuperPanelManager {
   private setHelperRetained?: (active: boolean) => void
   private setHelperVisible?: (active: boolean) => void
   private wheelId = 0
+  private dismissTimer?: ReturnType<typeof setTimeout>
   private wheelSession?: WheelPointer & {
     id: number
     lastPoint: Point
@@ -189,14 +192,22 @@ export class SuperPanelManager {
    * End a hold before dispatch, so duplicate releases cannot run twice.
    * @returns Nothing.
    */
-  private cancelWheel() {
+  private cancelWheel(animate = true): void {
+    const showing = !!this.wheelSession
+    clearTimeout(this.dismissTimer)
     clearInterval(this.wheelTimer)
     if (this.wheelSession?.retained) this.setHelperRetained?.(false)
     if (this.wheelSession) this.setHelperVisible?.(false)
     this.wheelSession = undefined
     if (this.wheel && !this.wheel.isDestroyed()) {
       this.wheel.setIgnoreMouseEvents(true)
-      this.wheel.hide()
+      const win = this.wheel
+      if (animate && showing && win.isVisible?.() && !win.webContents.isDestroyed()) {
+        win.webContents.send('super-panel-data', { type: 'dismiss' })
+        this.dismissTimer = setTimeout(() => {
+          if (!this.wheelSession && !win.isDestroyed()) win.hide()
+        }, 80)
+      } else win.hide()
     }
   }
 
@@ -254,20 +265,21 @@ export class SuperPanelManager {
    * @param edge Validated physical gesture, or logical coordinates in isolated tests.
    * @returns Nothing.
    */
-  private wheelInput(edge: Edge) {
+  private wheelInput(edge: Edge, physicalFixture = false): void {
     const test = isBackgroundTest()
     if (this.disposed || edge.kind === 'cancel') {
       this.cancelWheel()
       return
     }
-    const point = test ? edge : screen.screenToDipPoint({ x: edge.x, y: edge.y })
+    const point =
+      test && !physicalFixture ? edge : wheelPoint(edge, (p) => screen.screenToDipPoint(p))
     const active = test ? { hwnd: edge.owner, app: 'test' } : WindowManager.getActiveWindow()
     if (!active || active.hwnd !== edge.owner) {
       this.cancelWheel()
       return
     }
     if (edge.kind === 'begin') {
-      this.cancelWheel()
+      this.cancelWheel(false)
       this.hotkeyGeneration++
       this.prepareWheel()
       if (
@@ -325,6 +337,7 @@ export class SuperPanelManager {
       })
       if (!test) {
         this.wheel.showInactive()
+        if (!this.wheel.isAlwaysOnTop()) this.wheel.setAlwaysOnTop(true, 'screen-saver')
         this.setHelperVisible?.(true)
         this.wheelTimer = setInterval(() => this.moveWheel(screen.getCursorScreenPoint()), 16)
         this.moveWheel(screen.getCursorScreenPoint())
@@ -1570,6 +1583,10 @@ export class SuperPanelManager {
     })
     // Test-only main-process entry: no preload API, mouse hooks, focus or visible window.
     if (isBackgroundTest() && process.env.ZTOOLS_E2E === '1') {
+      this.onIPC('super-panel:test-wire', (_event, line: string) => {
+        const edge = parseEdge(line, Date.now())
+        if (edge) this.wheelInput(edge, true)
+      })
       this.onIPC('super-panel:test-wheel', (_event, edge) => {
         if (edge.kind === 'prepare') this.prepareWheel()
         else if (edge.kind === 'move') this.moveWheel(edge)

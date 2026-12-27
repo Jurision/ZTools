@@ -8,6 +8,7 @@ export type RuntimePhase =
   | 'renderer-gone'
   | 'child-gone'
   | 'ready'
+  | 'search-ready'
   | 'started'
   | 'quit-requested'
   | 'quit-blocked'

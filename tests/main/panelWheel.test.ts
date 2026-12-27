@@ -5,6 +5,7 @@ import {
   mouseSettings,
   direction,
   wheelHit,
+  wheelPoint,
   dwellReady,
   wheelBounds,
   wheelLayout,
@@ -160,17 +161,49 @@ it('uses the displayed center at all four corners and never fires a stationary p
 })
 it('preserves the v1 defaults and prevents oversized controls on small wheels', () => {
   expect(wheelSettings()).toEqual(defaults)
+  expect(wheelSettings({ light: true, opacity: 1, accent: 'url(test)', showName: false })).toEqual({
+    ...defaults,
+    light: true,
+    opacity: 55,
+    showName: false
+  })
+  expect(wheelSettings({ accent: '#ae802e' }).accent).toBe('#ae802e')
   expect(wheelSettings({ holdMs: 4, diameter: 198, deadZone: 80, iconSize: 90 })).toEqual({
+    ...defaults,
     holdMs: 150,
     diameter: 200,
     deadZone: 47,
     iconSize: 36
   })
   expect(wheelSettings({ holdMs: 9999, diameter: 455, deadZone: 80, iconSize: 90 })).toEqual({
+    ...defaults,
     holdMs: 800,
     diameter: 450,
     deadZone: 80,
     iconSize: 72
   })
   expect(wheelSettings({ holdMs: NaN, diameter: Infinity })).toEqual(defaults)
+})
+
+it.each([1, 1.25, 1.5, 1.75, 2])('keeps physical wheel packets aligned at scale %s', (scale) => {
+  for (const left of [-1600, 0, 1600]) {
+    const area = { x: left, y: -80, width: 1600, height: 900 }
+    const anchor = { x: left + 1100, y: 540 }
+    const convert = (pixel: typeof p): typeof p => ({
+      x: left + Math.round((pixel.x - left) / scale),
+      y: Math.round(pixel.y / scale)
+    })
+    const packet = (kind: string, dx: number): typeof p => {
+      const line = `${kind} ${left + (1100 + dx) * scale} ${540 * scale} 33 1700000000000`
+      return wheelPoint(parseEdge(line, 1700000000000)!, convert)
+    }
+    const press = packet('begin', 0)
+    const box = wheelBounds(press, area)
+    const origin = { x: box.x + 152, y: box.y + 152 }
+    expect(origin).toEqual(anchor)
+    const state = { ...pointer(), press, origin }
+    expect(wheelHit(state, anchor)).toBe(-1)
+    expect(wheelHit(state, packet('end', 100))).toBe(2)
+    expect(wheelHit(state, packet('end', 144))).toBeNull()
+  }
 })

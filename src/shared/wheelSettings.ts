@@ -1,5 +1,14 @@
 export const wheelSettingsKey = 'super-panel-wheel-settings'
-export const defaults = { holdMs: 300, diameter: 304, deadZone: 38, iconSize: 40 }
+export const defaults = {
+  holdMs: 300,
+  diameter: 304,
+  deadZone: 38,
+  iconSize: 40,
+  light: false,
+  opacity: 100,
+  accent: '#397de4',
+  showName: true
+}
 export type WheelSettings = typeof defaults
 
 /**
@@ -27,7 +36,12 @@ export function wheelSettings(raw?: Partial<WheelSettings> | null): WheelSetting
    * @param step Granularity.
    * @returns Valid setting.
    */
-  function clamp(key: keyof WheelSettings, min: number, max: number, step = 1) {
+  function clamp(
+    key: 'holdMs' | 'diameter' | 'deadZone' | 'iconSize' | 'opacity',
+    min: number,
+    max: number,
+    step = 1
+  ) {
     const n = raw?.[key]
     return Math.min(
       max,
@@ -41,6 +55,13 @@ export function wheelSettings(raw?: Partial<WheelSettings> | null): WheelSetting
   const cap = limits(diameter)
   return {
     diameter,
+    light: raw?.light === true,
+    showName: raw?.showName !== false,
+    opacity: clamp('opacity', 55, 100),
+    accent:
+      typeof raw?.accent === 'string' && /^#[0-9a-f]{6}$/i.test(raw.accent)
+        ? raw.accent
+        : defaults.accent,
     holdMs: clamp('holdMs', 150, 800, 10),
     deadZone: clamp('deadZone', 15, cap.deadZone),
     iconSize: clamp('iconSize', 20, cap.iconSize)

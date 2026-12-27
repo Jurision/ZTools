@@ -4,6 +4,14 @@ if ($IsWindows) {
     & node (Join-Path $PSScriptRoot 'runtime-guard.test.cjs')
     if ($LASTEXITCODE) { throw 'Isolated Windows runtime guard checks failed' }
 }
+if (!(Test-StartupPhases @('ready') $false)) { throw 'Legacy rollback blocked' }
+if (Test-StartupPhases @('ready') $true) { throw 'Blank renderer accepted' }
+if (!(Test-StartupPhases @('search-ready','ready') $true)) { throw 'Healthy renderer rejected' }
+foreach ($failure in 'main-exception','renderer-gone','exit') {
+    $caught=$false
+    try { Test-StartupPhases @('ready','search-ready',$failure) $true } catch { $caught=$true }
+    if (!$caught) { throw "Startup failure ignored: $failure" }
+}
 # All mutable targets are isolated fixtures. Never consult the user profile or real startup.
 $testRoot=Join-Path ([IO.Path]::GetTempPath()) ('zt-recovery-'+[guid]::NewGuid())
 $work=Join-Path $testRoot '.local-work'

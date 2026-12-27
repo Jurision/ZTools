@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: Test Windows mouse helper and wheel transport
         shell: pwsh
+        env:
+          ZTOOLS_TEST_RUNNER: '1'
         run: ./tools/windows-input-helper/build.ps1 -Test -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ztools-helper-build')
       - uses: pnpm/action-setup@v4
         with:
@@ -54,3 +56,4 @@ jobs:
         run: pnpm exec playwright test --config=playwright.e2e.config.ts tests/e2e/ime-search.spec.ts tests/e2e/avatar-ai-chat.spec.ts tests/e2e/background-runtime.spec.ts tests/e2e/runtime-lifecycle.spec.ts tests/e2e/super-panel-layout.spec.ts tests/e2e/super-panel-send-to.spec.ts tests/e2e/quick-search.spec.ts tests/e2e/quick-provider-settings.spec.ts tests/e2e/file-search.spec.ts tests/e2e/application-discovery.spec.ts tests/e2e/installed-inventory.spec.ts tests/e2e/windows-launch-compatibility.spec.ts tests/e2e/home-lists.spec.ts tests/e2e/install-events.spec.ts tests/e2e/internal-api-permissions.spec.ts
         env:
           ZTOOLS_BACKGROUND_TEST: '1'
+          ZTOOLS_TEST_RUNNER: ${{ runner.temp }}/ztools-helper-build/WheelFixture.exe

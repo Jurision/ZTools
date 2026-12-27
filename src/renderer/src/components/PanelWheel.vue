@@ -1,10 +1,13 @@
 <template>
   <main
     class="dial"
+    :key="generation"
     @pointerdown.left="clickWheel"
-    :class="{ preview: !!preview }"
+    :class="{ preview: !!preview, light: settings.light, leaving }"
     aria-label="快捷轮盘"
     :style="{
+      '--accent': settings.accent,
+      opacity: settings.opacity / 100,
       '--icon': (100 * settings.iconSize) / (settings.diameter - 24) + '%',
       '--cancel': (200 * settings.deadZone) / (settings.diameter - 24) + '%'
     }"
@@ -69,7 +72,8 @@
           :style="{ animationDuration: delay + 'ms' }"
         />
       </svg>
-      <strong>{{ label }}</strong>
+      <strong>{{ current >= 0 && !settings.showName ? directions[current] : label }}</strong>
+      <i v-if="current >= 0" class="guide" :style="{ rotate: current * 45 + 'deg' }" />
       <small v-if="!preview && selected?.isFolder">展开分组</small>
       <small v-else-if="!preview && current < 0 && (group || pageLabel)"
         >{{ pageLabel }} {{ group ? '点中心返回' : '滚轮翻页' }}</small
@@ -130,6 +134,8 @@ function clickWheel(event: PointerEvent) {
     event.clientY - window.innerHeight / 2
   )
 }
+const generation = ref(0),
+  leaving = ref(false)
 const prefs = ref(defaults)
 const settings = computed(() => props.preview?.prefs ?? prefs.value)
 const current = computed(() => props.preview?.selected ?? active.value)
@@ -159,8 +165,14 @@ if (!props.preview)
       keep?: boolean
       dwellMs?: number
     }) => {
+      if (data.type === 'dismiss') {
+        leaving.value = true
+        return
+      }
       if (data.type === 'retain') retained.value = true
       if (data.type === 'wheel' || data.type === 'page') {
+        generation.value++
+        leaving.value = false
         pageLabel.value =
           (data.total ?? 1) > 1 ? String((data.page ?? 0) + 1) + '/' + data.total : ''
         group.value = data.group || ''
@@ -209,7 +221,7 @@ path {
   transition: fill 65ms;
 }
 .lit {
-  fill: #397de4;
+  fill: var(--accent);
   stroke: #92c6ff;
 }
 .spoke,
@@ -332,5 +344,52 @@ strong {
 small {
   font-size: 11px;
   color: #b7c1d3;
+}
+.dial.light {
+  background: radial-gradient(circle at 35% 20%, white, #dce3ef 78%);
+  color: #182337;
+}
+.light .hub {
+  background: #fffd;
+}
+.light small {
+  color: #495366;
+}
+.light path:not(.lit) {
+  fill: #2233440d;
+  stroke: #22334420;
+}
+.guide {
+  position: absolute;
+  inset: -6px;
+  pointer-events: none;
+}
+.guide::before {
+  content: '';
+  display: block;
+  width: 12px;
+  height: 6px;
+  background: var(--accent);
+  margin: auto;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dial:not(.preview) {
+    animation: enter-dial 105ms ease-out;
+  }
+  .dial.leaving {
+    animation: exit-dial 70ms ease-in forwards;
+  }
+}
+/* A prewarmed transparent window may pause on frame zero. Keep every frame visible. */
+@keyframes enter-dial {
+  from {
+    scale: 0.94;
+  }
+}
+@keyframes exit-dial {
+  to {
+    scale: 0.97;
+  }
 }
 </style>

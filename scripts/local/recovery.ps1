@@ -26,7 +26,15 @@ function Get-LocalFallback([string]$Source,[string]$Releases) {
 }
 
 # Require the intended host and a new readiness marker, not just a surviving GPU process.
+function Test-StartupPhases([string[]]$Phases,[bool]$SearchRequired) {
+    if ($Phases -contains 'main-exception' -or $Phases -contains 'renderer-gone' -or $Phases -contains 'exit') {
+        throw 'Startup exception or renderer loss'
+    }
+    return ($Phases -contains 'ready' -and (!$SearchRequired -or $Phases -contains 'search-ready'))
+}
+
 function Wait-ManagedReady([int]$HostId,[string]$Executable,[string]$Log,[long]$Since,[bool]$RequireReady) {
+    $requireSearch = Test-Path -LiteralPath (Join-Path (Split-Path (Split-Path $Executable)) 'search-ready-v1.txt')
     for ($i=0;$i -lt 80;$i++) {
         $hostProcess = Get-Process -Id $HostId -ErrorAction SilentlyContinue
         if (!$hostProcess -or $hostProcess.Path -ine $Executable) { throw 'Managed host stopped during startup' }
@@ -37,8 +45,7 @@ function Wait-ManagedReady([int]$HostId,[string]$Executable,[string]$Log,[long]$
                     $entry = $_ | ConvertFrom-Json -ErrorAction SilentlyContinue
                     if ($entry.pid -eq $HostId -and ([DateTimeOffset]$entry.at).ToUnixTimeMilliseconds() -ge $Since) { $entry.phase }
                 })
-                if ($phases -contains 'main-exception') { throw 'Startup exception' }
-                if ($phases -contains 'ready') { return }
+                if (Test-StartupPhases $phases $requireSearch) { return }
             }
         }
         Start-Sleep -Milliseconds 500

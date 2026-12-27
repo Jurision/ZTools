@@ -257,6 +257,18 @@ describe('windowManager Windows first shortcut activation', () => {
     vi.useRealTimers()
   })
 
+  it('recovers remembered coordinates after shrinking the display', async () => {
+    const { default: manager } = await import('../../src/main/managers/windowManager')
+    manager.createWindow()
+    manager.saveWindowPosition(1, -400, 2200)
+    manager['moveWindowToCursor']()
+    expect(mocks.latestWindow.current.setPosition).toHaveBeenCalledWith(
+      0,
+      900 - manager.getMainWindowHeaderHeight(),
+      false
+    )
+  })
+
   it('repaints an embedded plugin even when keyboard focus belongs to the host input', async () => {
     const { default: windowManager } = await import('../../src/main/managers/windowManager')
     const { default: plugins } = await import('../../src/main/managers/pluginManager')

@@ -53,6 +53,9 @@ if ($Test) {
     }
     $result = Get-Content -LiteralPath $stdout -Raw
     if ($result -notmatch '^PASS:') { throw "Self-test returned no passing summary; artifacts: $testRoot" }
+    if ($env:ZTOOLS_TEST_RUNNER) {
+        Copy-Item -LiteralPath $runner -Destination (Join-Path $output 'WheelFixture.exe') -Force
+    }
     Write-Output $result.Trim()
     Write-Output "Isolated test artifacts: $testRoot"
 }
