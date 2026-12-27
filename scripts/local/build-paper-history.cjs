@@ -1,18 +1,14 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type -- Local Node build script. */
 const fs = require('node:fs')
 const path = require('node:path')
-const crypto = require('node:crypto')
 const asar = require('@electron/asar')
 const root = path.resolve(__dirname, '../..')
-const source =
-  process.argv[2] || path.join(root, '.local-work/fixtures/calculation-paper-original.asar')
+const pinnedEditor = path.join(root, '.local-work/fixtures/calculation-paper-original.asar')
 const output = path.join(root, '.local-work/plugins/calculation-paper-next')
-const original = asar.extractFile(source, 'index.js')
-if (
-  crypto.createHash('sha256').update(original).digest('hex') !==
-  'f501c6389c211754cf459253c9e6f9d204b44d59cc65b08b29e30665a535a54a'
+const { source, original } = require('./paper-source.cjs').selectSource(
+  process.argv[2] || pinnedEditor,
+  pinnedEditor
 )
-  throw new Error('Unsupported original calculator build; no output written')
 /**
  * Apply one exact, version-guarded integration hook.
  * @param {string} text Original bundle.
@@ -66,7 +62,7 @@ for (const name of [
 }
 const manifest = JSON.parse(asar.extractFile(source, 'plugin.json').toString())
 manifest.name = 'calculation-paper-next'
-manifest.version = '0.2.11'
+manifest.version = '0.2.12'
 manifest.pluginName = manifest.title = '计算稿纸（本地历史增强）'
 manifest.description = '保留原版计算稿纸，新增自动保存和日期历史'
 fs.writeFileSync(path.join(output, 'plugin.json'), JSON.stringify(manifest, null, 2))

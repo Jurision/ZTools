@@ -339,3 +339,12 @@ body.paper-history-hidden {
 #paper-actions button:hover {
   background: #7297d72b;
 }
+
+#root .calc:focus-within {
+  box-shadow:
+    inset 3px 0 #548df385,
+    inset 0 0 0 100vmax #548df312;
+}
+#root .calc:focus-within textarea {
+  background-color: transparent;
+}

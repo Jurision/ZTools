@@ -512,3 +512,12 @@ it('ignores index reorder but notices new paths', () => {
   expect(sweepKey([a, b])).toBe(sweepKey([b, a]))
   expect(sweepKey([a, b])).not.toBe(sweepKey([b]))
 })
+
+it('promotes a standalone branded GUI when all three names differ but not ambiguous siblings', () => {
+  const one = entry('Bundle', { path: root + '\\Bundle\\hxcore.exe', product: 'Northern Light' })
+  expect(collect([one]).added.map((a) => a.name)).toEqual(['Northern Light'])
+  expect(collect([{ ...one, company: '' }]).added).toHaveLength(0)
+  expect(
+    collect([one, { ...one, path: root + '\\Bundle\\other.exe', product: 'Something else' }]).added
+  ).toHaveLength(0)
+})

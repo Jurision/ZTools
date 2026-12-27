@@ -187,7 +187,8 @@ export function primaryApplications<T extends ApplicationIdentity>(apps: T[]): T
 export function recentlyInstalledApps<T extends ApplicationIdentity>(
   apps: T[],
   preferences: Partial<HomePreferences> = {},
-  now = Date.now()
+  now = Date.now(),
+  corrections: Record<string, number | 'update' | 'hide'> = {}
 ): T[] {
   const { installDays, showAppUpdates } = normalizeHomePreferences(preferences)
   const start = new Date(now)
@@ -197,15 +198,20 @@ export function recentlyInstalledApps<T extends ApplicationIdentity>(
   const rows: { app: T; time: number; seen: number; updated: boolean }[] = []
   for (const app of primaryApplications(apps)) {
     // An empty history summary is an existing application with no verified install event.
-    const event = app.installActivity
-    const updated = !!event?.updated
+    const fix = corrections[(app.targetPath || app.path).toLowerCase()]
+    if (fix === 'hide') continue
+    const event =
+      typeof fix === 'number'
+        ? { installed: fix, updated: 0, estimated: 0, detected: 0 }
+        : app.installActivity
+    const updated = fix === 'update' || !!event?.updated
     if (updated && !showAppUpdates) continue
     const time = event
       ? event.updated || event.estimated || event.installed || event.detected
       : app.installedAtMs
     if (!time || !Number.isFinite(time) || time < cutoff || time > now || time < 1) continue
     rows.push({
-      app: event ? { ...app, installDisplay: updated ? 'update' : 'new' } : app,
+      app: event || updated ? { ...app, installDisplay: updated ? 'update' : 'new' } : app,
       time,
       seen: event?.estimated || event?.detected || 0,
       updated

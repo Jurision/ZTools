@@ -111,6 +111,12 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
         )
       )
       .toContain('200000*1.5')
+    expect(
+      await inPaper(
+        app!,
+        '(()=>{const input=document.querySelector(".calc textarea");input.focus();return getComputedStyle(input.closest(".calc")).boxShadow})()'
+      )
+    ).not.toBe('none')
     await expect
       .poll(() =>
         inPaper(

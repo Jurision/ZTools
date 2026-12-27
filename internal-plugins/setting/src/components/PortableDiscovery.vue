@@ -177,14 +177,49 @@ async function visibility(hide: boolean) {
       : paths.filter((x) => !keys.has(key(x)))
     if (next.length > 1000) {
       message.value = '已达 1000 条路径上限，请先减少隐藏项'
-      return
+      return false
     }
     await window.ztools.internal.updateSearchSources({ ...existing, hiddenApplicationPaths: next })
     emit('paths', next)
     await inspect()
     if (!hide) message.value = '已恢复路径。按名称排除的应用还需在搜索范围中移除相应名称。'
+    return true
   } catch {
     message.value = '无法更新，请刷新后重试'
+    return false
+  } finally {
+    busy.value = false
+  }
+}
+const repair = async (row: AppRow, remove = false) => {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const result = remove
+      ? null
+      : await window.ztools.internal.portableDiscovery('choose-executable')
+    if (!remove && !result) return
+    if (result && !['已添加为应用', '已在应用列表中'].includes(result.status)) {
+      message.value = result.status
+      return
+    }
+    const state = await window.ztools.internal.portableDiscovery()
+    const draft = state.options
+    const old = draft.accepted.find((p: string) => key(p) === key(row.path))
+    if (old) {
+      draft.accepted = draft.accepted.filter((p: string) => p !== old)
+      if (result?.status === '已添加为应用' && draft.appearance?.[old])
+        draft.appearance[result.file] = draft.appearance[old]
+      if (draft.appearance) delete draft.appearance[old]
+      await window.ztools.internal.portableDiscovery(draft)
+    }
+    checked.value = [row.path]
+    if (!(await visibility(true))) return
+    await load()
+    await inspect()
+    message.value = remove ? '已移除失效入口，磁盘文件未变动' : '已关联到 ' + result.file
+  } catch {
+    message.value = '未能完成修复，请刷新核对'
   } finally {
     busy.value = false
   }
@@ -250,6 +285,10 @@ onMounted(() => load())
             }}{{ row.broken ? ' · 可能失效' : '' }} <small>{{ row.path }}</small
             ><small v-if="row.path !== row.target">目标 {{ row.target }}</small>
           </span>
+          <template v-if="row.broken && !row.hidden"
+            ><button :disabled="busy" @click.prevent="repair(row)">重新定位</button
+            ><button :disabled="busy" @click.prevent="repair(row, true)">移除入口</button></template
+          >
         </label>
         <p v-if="!matches.length">没有符合条件的应用</p>
       </div>

@@ -755,3 +755,9 @@ test('lock survives reopening and duplication preserves rows without inheriting 
   assert.ok(history.toggleLock(id))
   assert.equal(records.get(id).locked, false)
 })
+
+test('unknown editor cannot overwrite a compatible source', () => {
+  const { selectSource } = require('../../scripts/local/paper-source.cjs')
+  const fail = () => Buffer.from('unrecognized editor')
+  require('node:assert/strict').throws(() => selectSource('unknown', 'base', fail), /Unsupported/)
+})

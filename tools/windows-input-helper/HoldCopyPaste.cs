@@ -93,7 +93,12 @@ class HoldCopyPaste : NativeWindow, IDisposable {
      * @param message Native message or message identifier.
      * @returns No value.
      */
+    // Window-message-only shutdown for managed upgrades. Never drop a pending release.
     protected override void WndProc(ref Message message){
+        if(message.Msg==0x10){
+            if(!gesture.Active&&!Held(4)&&!Held(0x79)&&!voice.PanelVisible)Application.ExitThread();
+            return;
+        }
         if(message.Msg==MiddleButtonInput.RefreshedMessage)Log("voice-search: middle interception refreshed after voice start");
         if(message.Msg==MiddleButtonInput.RefreshFailedMessage)Log("error: middle interception refresh failed; code="+message.WParam);
         if(message.Msg==MiddleButtonInput.Message&&!gesture.Active){Log("voice-search: physical middle request");voice.Start(watch.ElapsedMilliseconds,true);}

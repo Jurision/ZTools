@@ -133,13 +133,14 @@ export class SuperPanelManager {
    * @param app Optional foreground application name.
    * @returns Slots and import choices.
    */
-  private wheelData(app = '') {
+  private wheelData(app = '', editing = false) {
     const profiles = wheelProfiles(databaseAPI.dbGet(profileKey))
     const data = profiles[appKey(app)] ?? databaseAPI.dbGet(wheelKey)
     const result = wheelLayout(
       databaseAPI.dbGet('super-panel-pinned'),
       data,
-      pluginsAPI.getDisabledPluginSet()
+      pluginsAPI.getDisabledPluginSet(),
+      editing
     )
     if (!Array.isArray(data) && result.choices.length) databaseAPI.dbPut(wheelKey, result.slots)
     return result
@@ -1616,6 +1617,9 @@ export class SuperPanelManager {
         request?: {
           profile?: string
           reset?: boolean
+          group?: number[]
+          groupName?: string
+          openGroup?: boolean
           selection?: number[]
           prefs?: unknown
           draft?: PanelDraft
@@ -1634,7 +1638,7 @@ export class SuperPanelManager {
             if (!databaseAPI.dbPut(profileKey, profiles)?.ok) return null
           }
           this.editingProfile = request?.reset ? '' : key
-          const { slots, choices } = this.wheelData(this.editingProfile)
+          const { slots, choices } = this.wheelData(this.editingProfile, true)
           // Store action objects in the main process. Swapping, clearing and importing only send indices.
           this.wheelOptions = [...slots, ...choices]
           // Resolve both lists together so choices and slots share refreshed artwork and fallbacks.
@@ -1654,6 +1658,37 @@ export class SuperPanelManager {
         }
         const options = this.wheelOptions
         if (!options) return null
+        if (request.openGroup) {
+          const folder = options[request.index ?? -1]
+          if (folder?.path !== 'wheel-local:' || !folder.items || folder.items.length !== 8)
+            return null
+          const base = options.length
+          options.push(...folder.items)
+          return { base, items: this.resolveWheelIcons(folder.items) }
+        }
+        if (request.group) {
+          const name = request.groupName?.trim().slice(0, 20)
+          if (
+            !name ||
+            !Array.isArray(request.group) ||
+            request.group.length !== 8 ||
+            !request.group.every(
+              (n) =>
+                Number.isInteger(n) && (n === -1 || (options[n]?.path && !options[n]?.isFolder))
+            )
+          )
+            return null
+          const items = request.group.map((n) => options[n] || null)
+          if (!items.some(Boolean)) return null
+          const folder = {
+            name,
+            isFolder: true,
+            path: 'wheel-local:',
+            items: items as PanelEntry[]
+          }
+          const index = options.push(folder) - 1
+          return { index, item: { name, path: folder.path, isFolder: true } }
+        }
         if (request.draft) {
           try {
             const draft = request.draft
@@ -1688,7 +1723,7 @@ export class SuperPanelManager {
         try {
           const slots = ids.map((n) => {
             const item = options[n]
-            return item?.isFolder
+            return item?.isFolder && item.path !== 'wheel-local:'
               ? { name: item.name, path: item.path, id: item.id, isFolder: true }
               : (item ?? null)
           })
@@ -1930,7 +1965,13 @@ export class SuperPanelManager {
         current?.type !== 'text' ||
         !text?.trim() ||
         current.text !== text ||
-        !['翻译', '润色', '总结', '拟回复'].includes(action)
+        (!['翻译', '润色', '总结', '拟回复'].includes(action) &&
+          !(
+            typeof action === 'string' &&
+            action.startsWith('custom:') &&
+            action.length <= 1207 &&
+            action.slice(7).trim()
+          ))
       )
         return
       this.currentClipboardContent = null

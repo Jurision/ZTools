@@ -1079,10 +1079,22 @@ export class InternalPluginAPI {
       if (!requireInternalPlugin(this.pluginManager, event))
         throw new PermissionDeniedError('internal:portable-discovery')
       if (draft === 'inventory') {
-        return inventory(
-          databaseAPI.dbGet('cached-commands') || [],
-          databaseAPI.dbGet('settings-general')?.searchSources
+        const commands = [...(databaseAPI.dbGet('cached-commands') || [])]
+        const { options } = await portableDiscovery.configure()
+        const present = new Set(
+          commands
+            .flatMap((x) => [x?.path, x?.targetPath])
+            .filter(Boolean)
+            .map((p) => p.toLowerCase())
         )
+        for (const file of options.accepted) {
+          if (!present.has(file.toLowerCase()))
+            commands.push({
+              path: file,
+              name: options.appearance?.[file]?.name || file.split('\\').pop() || file
+            })
+        }
+        return inventory(commands, databaseAPI.dbGet('settings-general')?.searchSources)
       }
       if (draft?.action === 'export-settings' || draft?.action === 'restore-settings') {
         if (this.archiveBusy) return '已有备份操作正在进行'
@@ -1132,6 +1144,17 @@ export class InternalPluginAPI {
         } finally {
           this.archiveBusy = false
         }
+      }
+      if (draft === 'choose-executable') {
+        const result = await dialog.showOpenDialog({
+          properties: ['openFile'],
+          title: '重新定位应用',
+          filters: [{ name: '应用程序', extensions: ['exe'] }]
+        })
+        if (result.canceled) return null
+        const file = result.filePaths[0]
+        const status = await portableDiscovery.addApplication(file)
+        return { file, status }
       }
       if (draft === 'choose') {
         const result = await dialog.showOpenDialog({

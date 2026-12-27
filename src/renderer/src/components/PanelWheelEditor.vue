@@ -56,7 +56,15 @@
     </header>
     <div class="workspace">
       <div class="stage" @wheel.prevent="flip($event.deltaY > 0 ? 1 : -1)">
-        <div class="pager">
+        <div v-if="sub" class="pager">
+          <button @click="finishSub">← 返回</button
+          ><input v-model="sub.name" maxlength="20" aria-label="组名" style="width: 95px" /><button
+            @click="sub = null"
+          >
+            放弃
+          </button>
+        </div>
+        <div v-else class="pager">
           <button v-if="pages.length > 1" aria-label="上一页" @click="flip(-1)">‹</button>
           <span>{{ page + 1 }} / {{ pages.length }}</span>
           <button v-if="pages.length > 1" aria-label="下一页" @click="flip(1)">›</button>
@@ -103,6 +111,14 @@
           <p v-else>{{ directions[selected] }} · {{ title(slots[selected]) || '空位' }}</p>
           <div class="tools">
             <button @click="edit(false)">＋ 添加应用或快捷方式</button>
+            <button
+              v-if="
+                !sub && (!slots[selected]?.isFolder || slots[selected]?.path === 'wheel-local:')
+              "
+              @click="enterSub"
+            >
+              {{ slots[selected]?.isFolder ? '编辑组' : '建组' }}
+            </button>
             <button v-if="slots[selected] && !slots[selected]?.isFolder" @click="edit(true)">
               编辑
             </button>
@@ -178,12 +194,49 @@ const directions = ['上', '右上', '右', '右下', '下', '左下', '左', '�
 const options = ref<(Pin | null)[]>([])
 const page = ref(0),
   pages = ref([Array.from({ length: 8 }, (_, i) => i)])
-const indexes = computed(() => pages.value[page.value])
+const sub = ref<{ name: string; ids: number[]; sector: number } | null>(null)
+const indexes = computed(() => sub.value?.ids ?? pages.value[page.value])
+const enterSub = async () => {
+  const index = indexes.value[selected.value],
+    pin = options.value[index]
+  const ids = Array(8).fill(-1)
+  if (pin?.path === 'wheel-local:') {
+    const data = await window.ztools.panelWheel({ openGroup: true, index })
+    if (!data) return
+    data.items.forEach((item: Pin | null, i: number) => {
+      options.value[data.base + i] = item
+      if (item) ids[i] = data.base + i
+    })
+  } else if (pin) ids[0] = index
+  sub.value = { name: pin?.isFolder ? pin.name : '分组', ids, sector: selected.value }
+  selected.value = 0
+  menu.value = false
+  pending.value = null
+}
+const finishSub = async () => {
+  if (!sub.value) return true
+  const { name, ids, sector } = sub.value
+  const data = await window.ztools.panelWheel({
+    groupName: name,
+    group: [...ids].map((i) => (options.value[i] ? i : -1))
+  })
+  if (!data) {
+    error.value = '请填写组名并至少保留一个快捷方式'
+    return false
+  }
+  options.value[data.index] = data.item
+  pages.value[page.value][sector] = data.index
+  sub.value = null
+  selected.value = sector
+  error.value = ''
+  return true
+}
 /** Navigate within the unsaved profile without persisting other changes.
  * @param step Requested navigation.
  * @returns Nothing.
  */
 function flip(step: number) {
+  if (sub.value) return
   menu.value = false
   pending.value = null
   page.value = (page.value + step + pages.value.length) % pages.value.length
@@ -219,8 +272,10 @@ const editor = ref<InstanceType<typeof SuperPanelShortcutEditor>>()
 const choices = ref<{ id: number; item: Pin }[]>([])
 const failedIcons = ref(new Set<number>())
 const filtered = computed(() =>
-  choices.value.filter((c) =>
-    title(c.item).toLowerCase().includes(query.value.trim().toLowerCase())
+  choices.value.filter(
+    (c) =>
+      (!sub.value || !c.item.isFolder) &&
+      title(c.item).toLowerCase().includes(query.value.trim().toLowerCase())
   )
 )
 const controls = computed(() => {
@@ -267,7 +322,7 @@ const available = computed(() => [
   ...new Set([...profiles.value, active.value, profile.value].filter(Boolean))
 ])
 let snapshot = ''
-const fingerprint = () => JSON.stringify([indexes.value, prefs.value])
+const fingerprint = () => JSON.stringify([pages.value, sub.value, prefs.value])
 /**
  * Prevent silent loss of pending edits on switching applications.
  * @param event Application picker change.
@@ -311,6 +366,7 @@ async function openProfile(name: string, remove = false) {
     profile.value = data.profile || ''
     profiles.value = data.profiles || []
     active.value = data.active || ''
+    sub.value = null
     page.value = 0
     pages.value = Array.from({ length: data.slots.length / 8 }, (_, n) =>
       Array.from({ length: 8 }, (_, i) => n * 8 + i)
@@ -551,6 +607,7 @@ function escape() {
  * @returns Completion of the database update.
  */
 async function save() {
+  if (!(await finishSub())) return
   ready.value = false
   try {
     if (

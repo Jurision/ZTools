@@ -339,7 +339,6 @@ class PluginAiAPI {
 
     const abortController = new AbortController()
     this.abortControllers.set(requestId, abortController)
-
     try {
       this.notifyAiStatus('sending', webContents, requestId)
       // 按供应商配置的接口格式选择适配器，统一工具调用循环。
@@ -529,6 +528,15 @@ class PluginAiAPI {
     const abortController = new AbortController()
     this.abortControllers.set(requestId, abortController)
 
+    const helper = this.pluginManager?.getPluginInfoByWebContents(webContents)?.name === 'ai-helper'
+    let expired = false,
+      received = false
+    const idle = helper
+      ? setTimeout(() => {
+          expired = true
+          abortController.abort()
+        }, 120000)
+      : undefined
     try {
       this.notifyAiStatus('sending', webContents, requestId)
       // 按供应商配置的接口格式选择适配器，统一工具调用循环。
@@ -549,6 +557,8 @@ class PluginAiAPI {
               receivingNotified = true
               this.notifyAiStatus('receiving', webContents, requestId)
             }
+            idle?.refresh()
+            if (delta.content) received = true
             onChunk({
               role: 'assistant',
               content: delta.content ?? '',
@@ -582,11 +592,20 @@ class PluginAiAPI {
       throw new Error('工具调用轮次超过限制')
     } catch (error: unknown) {
       this.notifyAiStatus('idle', webContents, requestId)
+      if (helper && !webContents.isDestroyed() && (expired || !abortController.signal.aborted)) {
+        const status = expired
+          ? '等待回答超时'
+          : received
+            ? '回答中断'
+            : '请求失败，请检查网络和模型配置'
+        onChunk({ role: 'assistant', content: '\n\n' + status + '，点击下方「重新生成」重试。' })
+      }
       if (error instanceof Error && error.name === 'AbortError') {
         throw new Error('AI 调用已中止')
       }
       throw error
     } finally {
+      clearTimeout(idle)
       this.abortControllers.delete(requestId)
     }
   }
