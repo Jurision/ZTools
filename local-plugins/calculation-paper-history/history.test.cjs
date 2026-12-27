@@ -780,3 +780,31 @@ test('live revision refresh preserves local edits and follows a remote deletion'
   assert.ok(history.sync())
   assert.notEqual(store.currentId, id)
 })
+
+test('reference FX never sends a formula and rejects malformed or stale data', async () => {
+  const api = globalThis.PaperHistory
+  const now = Date.UTC(2026, 11, 28)
+  const rates = { USD: 1.25, CNY: 8 }
+  const data = { base: 'EUR', date: '2026-12-24', rates }
+  const table = await api.loadRates(async (url, options) => {
+    assert.equal(url, 'https://api.frankfurter.dev/v1/latest')
+    assert.equal(options.body, undefined)
+    assert.equal(options.credentials, 'omit')
+    return { ok: true, json: async () => data }
+  }, now)
+  assert.equal(api.conversion('100 USD to CNY'.match(api.money), table), '(100)*8/1.25')
+  assert.equal(api.conversion('单价×数量 USD 转 RMB'.match(api.money), table), '(单价×数量)*8/1.25')
+  assert.equal(api.conversion('500 eur to USD'.match(api.money), table), '(500)*1.25/1')
+  assert.equal(api.conversion('1 USD to ZZZ'.match(api.money), table), '')
+  assert.equal(api.validTable(data, now + 9 * 86400000), false)
+  assert.equal(api.validTable({ ...data, rates: { ...rates, USD: 0 } }, now), false)
+  await assert.rejects(api.loadRates(async () => ({ ok: false }), now))
+  assert.equal(api.money.test('2 kg to g'), false)
+})
+
+test('FX rounds decimal amounts without changing the ordinary calculator', () => {
+  const display = globalThis.PaperHistory.moneyDisplay
+  assert.equal(display('1.005'), '1.01')
+  assert.equal(display('-999.999'), '-1000.00')
+  assert.equal(display(''), '')
+})

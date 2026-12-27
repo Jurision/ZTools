@@ -36,7 +36,7 @@ script = once(script, 'window.ztools.db.remove(a).ok', '!a.locked&&window.ztools
 script = once(
   script,
   'const n=this.state.calcList;if("regex"!==t)',
-  'const n="regex"===t&&this.history?.store.current().locked?[]:this.state.calcList;if("regex"!==t)'
+  'this.history && window.PaperHistory.guide();const n="regex"===t&&this.history?.store.current().locked?[]:this.state.calcList;if("regex"!==t)'
 )
 script = once(
   script,
@@ -68,7 +68,7 @@ for (const name of [
 }
 const manifest = JSON.parse(asar.extractFile(source, 'plugin.json').toString())
 manifest.name = 'calculation-paper-next'
-manifest.version = '0.2.13'
+manifest.version = '0.2.14'
 manifest.pluginName = manifest.title = '计算稿纸（本地历史增强）'
 manifest.description = '保留原版计算稿纸，新增自动保存和日期历史'
 fs.writeFileSync(path.join(output, 'plugin.json'), JSON.stringify(manifest, null, 2))

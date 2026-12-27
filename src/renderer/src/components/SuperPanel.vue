@@ -7,6 +7,11 @@
     @pointerup="finishSwipe"
     @keydown="handleKeydown"
   >
+    <FeatureGuide
+      v-show="!editingWheel && !showFolderPopup"
+      :key="guideOpening + mode"
+      :topic="mode === 'pinned' ? 'panel' : 'selection'"
+    />
     <PanelWheelEditor ref="wheelEditor" v-if="editingWheel" @close="editingWheel = false" />
     <!-- 宫格模式：无剪贴板数据，显示固定指令 -->
     <template v-if="mode === 'pinned'">
@@ -656,6 +661,7 @@
 </template>
 
 <script setup lang="ts">
+import FeatureGuide from './FeatureGuide.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import {
   actionId,
@@ -760,6 +766,7 @@ type FileLocationAddressBarTarget = Pick<
 >
 
 const mode = ref<'pinned' | 'search' | 'loading'>('loading')
+const guideOpening = ref(0)
 const editingWheel = ref(false)
 const wheelEditor = ref<InstanceType<typeof PanelWheelEditor>>()
 /**
@@ -2098,6 +2105,7 @@ let cleanupContextMenuListener: (() => void) | null = null
 onMounted(() => {
   // 监听超级面板数据（从主进程发送）
   window.ztools.onSuperPanelData((data) => {
+    guideOpening.value++
     editingSelection.value = false
     movingId.value = ''
     selectionRequest++

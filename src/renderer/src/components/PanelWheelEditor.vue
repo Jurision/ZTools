@@ -166,6 +166,7 @@
         </template>
       </aside>
     </div>
+    <FeatureGuide v-show="!error && !settings" topic="wheel" />
     <footer :role="error ? 'alert' : undefined">
       {{
         error ||
@@ -178,6 +179,7 @@
   </section>
 </template>
 <script setup lang="ts">
+import FeatureGuide from './FeatureGuide.vue'
 import { ref, computed, onBeforeUnmount } from 'vue'
 import { defaults, limits, wheelSettings, type WheelSettings } from '../../../shared/wheelSettings'
 import PanelWheel from './PanelWheel.vue'
@@ -824,6 +826,9 @@ p {
 footer {
   border-top: 1px solid var(--wheel-border);
   padding: 6px 12px;
+}
+.feature-guide:not([style*='display: none']) + footer {
+  display: none;
 }
 footer[role='alert'] {
   color: #da5343;

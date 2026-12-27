@@ -560,10 +560,14 @@ export class FileSearchEngine {
         const children: { items: EverythingRawItem[] } = { items: [] }
         const verified = new Set<string>()
         for (const group of batches) {
-          const response = await fetch(
-            '<' + [...group].map((dir) => 'parent:"' + dir + '"').join('|') + '> ' + chinese,
-            4096
-          )
+          const query =
+            '<' + [...group].map((dir) => 'parent:"' + dir + '"').join('|') + '> ' + chinese
+          let response = await fetch(query, 4096)
+          // A large move can fill one page even when the other parents are small.
+          // Retry only this indexed batch, once. Never prune using an incomplete list.
+          if (response.total > response.items.length && response.total <= 32768) {
+            response = await fetch(query, response.total)
+          }
           if (
             response.total !== response.items.length ||
             !response.items.every((child) => group.has(child.dir.toLowerCase()))

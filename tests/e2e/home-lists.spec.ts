@@ -26,6 +26,25 @@ test('home title cycles independent row limits and works even without any histor
   try {
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
+    const guide = host.locator('.feature-guide')
+    await expect(guide).toBeAttached()
+    await host.locator('.search-input').fill('1+2')
+    await expect(guide).toHaveCount(0)
+    await expect(host.locator('.scrollable-content > :first-child')).toHaveClass(
+      /quick-calculation/
+    )
+    await host.locator('.search-input').fill('')
+    await guide.getByText('知道了').dispatchEvent('click')
+    await expect(guide).toHaveCount(0)
+    await host.locator('.search-input').fill('1+2')
+    await host.locator('.search-input').fill('')
+    await expect(guide).toHaveCount(0)
+    await host.reload()
+    await expect(guide).toBeAttached()
+    await guide.getByText('不再显示').dispatchEvent('click')
+    await host.reload()
+    await expect(host.locator('.search-input')).toBeAttached()
+    await expect(guide).toHaveCount(0)
     const fixtures = Array.from({ length: 32 }, (_, i) => ({
       name: 'Sample ' + i,
       path: 'C:/Fixture/App' + i + '.exe',
