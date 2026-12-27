@@ -761,3 +761,22 @@ test('unknown editor cannot overwrite a compatible source', () => {
   const fail = () => Buffer.from('unrecognized editor')
   require('node:assert/strict').throws(() => selectSource('unknown', 'base', fail), /Unsupported/)
 })
+
+test('live revision refresh preserves local edits and follows a remote deletion', () => {
+  const { app, store, history, records } = fixture()
+  app.state.calcList = [{ expression: '1+1' }, { expression: '' }]
+  assert.ok(history.flush())
+  const id = store.currentId
+  const next = structuredClone(records.get(id))
+  next._rev = '2-remote'
+  next.calcList[0].expression = '3+4'
+  records.set(id, next)
+  assert.ok(history.sync())
+  assert.equal(app.state.calcList[0].expression, '3+4')
+  app.state.calcList[0].expression = '5'
+  records.delete(id)
+  assert.equal(history.sync(), false)
+  app.state.calcList[0].expression = '3+4'
+  assert.ok(history.sync())
+  assert.notEqual(store.currentId, id)
+})

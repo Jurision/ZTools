@@ -48,6 +48,12 @@ for (const argument of ['t', 'e']) {
   const evaluate = `Iw.evaluate(${argument})`
   script = once(script, evaluate, `Iw.evaluate(${argument}.replace(/×/g,"*").replace(/÷/g,"/"))`)
 }
+script = once(script, 'class qw extends', 'window.PaperHistory.evaluate=Lw;class qw extends')
+script = once(
+  script,
+  'key:e.key,calc:e,onFocus:',
+  'key:e.key,calc:e,computedResult:e.result,onFocus:'
+)
 fs.mkdirSync(output, { recursive: true })
 for (const name of [
   'logo.png',
@@ -62,7 +68,7 @@ for (const name of [
 }
 const manifest = JSON.parse(asar.extractFile(source, 'plugin.json').toString())
 manifest.name = 'calculation-paper-next'
-manifest.version = '0.2.12'
+manifest.version = '0.2.13'
 manifest.pluginName = manifest.title = '计算稿纸（本地历史增强）'
 manifest.description = '保留原版计算稿纸，新增自动保存和日期历史'
 fs.writeFileSync(path.join(output, 'plugin.json'), JSON.stringify(manifest, null, 2))
