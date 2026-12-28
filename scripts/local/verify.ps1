@@ -13,6 +13,13 @@ try {
         if ($LASTEXITCODE) { throw 'Settings dependency installation failed' }
     }
     if ($IsWindows) {
+        # Only a signed-in desktop can exercise the actual Explorer launch broker.
+        if (!$env:CI -and (Get-Process explorer -ErrorAction SilentlyContinue |
+            Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId))) {
+            New-Item -ItemType Directory -Path '.local-work' -Force | Out-Null
+            & pwsh -NoProfile -File scripts/local/independent-session.test.ps1
+            if ($LASTEXITCODE) { throw 'Desktop launch isolation failed' }
+        }
         & pwsh -NoProfile -File scripts/local/selection.test.ps1
         if ($LASTEXITCODE) { throw 'Selection tests failed' }
         $env:ZTOOLS_TEST_RUNNER = Join-Path $root '.local-work/helper-check/WheelFixture.exe'

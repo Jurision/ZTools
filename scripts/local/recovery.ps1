@@ -34,6 +34,9 @@ function Test-StartupPhases([string[]]$Phases,[bool]$SearchRequired) {
 }
 
 function Wait-ManagedReady([int]$HostId,[string]$Executable,[string]$Log,[long]$Since,[bool]$RequireReady) {
+    $observer = Join-Path (Split-Path $Executable) 'resources\app.asar.unpacked\out\main\RuntimeGuard.exe'
+    $requireObserver = Test-Path -LiteralPath $observer
+    $observerLog = Join-Path (Split-Path $Log) 'runtime-recovery.jsonl'
     $requireSearch = Test-Path -LiteralPath (Join-Path (Split-Path (Split-Path $Executable)) 'search-ready-v1.txt')
     for ($i=0;$i -lt 80;$i++) {
         $hostProcess = Get-Process -Id $HostId -ErrorAction SilentlyContinue
@@ -45,7 +48,19 @@ function Wait-ManagedReady([int]$HostId,[string]$Executable,[string]$Log,[long]$
                     $entry = $_ | ConvertFrom-Json -ErrorAction SilentlyContinue
                     if ($entry.pid -eq $HostId -and ([DateTimeOffset]$entry.at).ToUnixTimeMilliseconds() -ge $Since) { $entry.phase }
                 })
-                if (Test-StartupPhases $phases $requireSearch) { return }
+                if (Test-StartupPhases $phases $requireSearch) {
+                    if (!$requireObserver) { return }
+                    # A previous release or an old PID must never satisfy today's readiness check.
+                    if (Test-Path -LiteralPath $observerLog) {
+                        $armed = Get-Content -LiteralPath $observerLog -Tail 16 | ForEach-Object {
+                            $entry = $_ | ConvertFrom-Json -ErrorAction SilentlyContinue
+                            if ($entry.pid -eq $HostId -and $entry.phase -eq 'armed' -and
+                                ([DateTimeOffset]$entry.at).ToUnixTimeMilliseconds() -ge $Since) { $true }
+                        }
+                        if ($armed -and (Get-Process RuntimeGuard -ErrorAction SilentlyContinue |
+                            Where-Object { $_.Path -eq $observer -and $_.SessionId -eq $hostProcess.SessionId })) { return }
+                    }
+                }
             }
         }
         Start-Sleep -Milliseconds 500
