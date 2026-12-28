@@ -74,6 +74,16 @@ class SelectionCheck {
                 plain.Select(0,0);
                 if(PanelSelection.Read(plainNodes)!=null)throw new Exception("caret only");
             }
+            // Check a multiline selection and the length boundary without touching the real clipboard.
+            editor.Text="甲乙\n丙丁";
+            editor.Select(1,3);
+            var multiline=PanelSelection.Read(nodes);
+            if(multiline==null || multiline.Replace("\r\n","\n").Replace("\r","\n")!="乙\n丙")throw new Exception("multiline");
+            editor.Text=new String('x',32769);
+            editor.SelectAll();
+            if(PanelSelection.Read(nodes)!=null)throw new Exception("oversize");
+            editor.Select(0,32768);
+            if((PanelSelection.Read(nodes)??"").Length!=32768)throw new Exception("boundary");
             editor.Select(4,0);
             if(PanelSelection.Read(nodes)!=null)throw new Exception("no selection");
         }

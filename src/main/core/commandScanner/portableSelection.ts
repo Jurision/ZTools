@@ -255,7 +255,7 @@ export function reconcile(
     .filter(
       (e) =>
         !good.has(key(e.root)) ||
-        (groups.has(key(e.root)) &&
+        (!!groups.get(key(e.root))?.size &&
           !groups.get(key(e.root))!.has((e.group || win.basename(e.path)).toLowerCase()))
     )
     .concat(incoming.filter((e) => good.has(key(e.root))))

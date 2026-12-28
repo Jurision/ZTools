@@ -665,3 +665,66 @@ it.runIf(process.platform === 'win32')(
     }
   }
 )
+
+it('refreshes dotted application directories without following ordinary metadata writes', () => {
+  expect(changedGroup('rename', 'Collection\\Suite.Pro')).toBe('collection')
+  expect(changedGroup('change', 'Collection\\Suite.Pro')).toBe('')
+  expect(changedGroup('rename', 'Collection\\notes.log')).toBe('')
+})
+
+it('replaces all rows for a fully retried root including an empty uninstall result', () => {
+  const old = entry('Missing')
+  expect(reconcile([old], [], [old.root], new Map([[key(old.root), new Set()]]))).toEqual([])
+  expect(reconcile([old], [], [], new Map([[key(old.root), new Set()]]))).toEqual([old])
+})
+
+it.runIf(process.platform === 'win32')(
+  'checks a large manual binary and reuses unchanged metadata',
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'zt-check-large-'))
+    try {
+      const file = path.join(dir, 'Large.exe')
+      writeFileSync(file, 'example')
+      const { truncate } = await import('node:fs/promises')
+      await truncate(file, 65 * 1024 * 1024)
+      const s = await stat(file, { bigint: true })
+      const id = [s.dev, s.ino, s.birthtimeNs].join(':')
+      const proof = await moveProof(file, id)
+      expect(proof?.digest).toHaveLength(64)
+      const spent = { left: 0 }
+      expect(await moveProof(file, id, proof, spent)).toBe(proof)
+      expect(await moveProof(file, id, undefined, spent)).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  30000
+)
+
+it('retries slow inventory by source, keeps the failed root and checks the index last', async () => {
+  const watcher = new PortableDiscovery()
+  watcher['active'] = true
+  watcher['options'] = settings({ ...opts, roots: [root, 'E:\\SampleApps'] }, [])
+  const seen: string[] = []
+  watcher['scan'] = async (changes, store, _periodic, retry) => {
+    expect(retry).toBe(true)
+    seen.push(store ? 'store' : [...changes!.keys()][0] || 'index')
+    watcher['failed'] = seen.length === 2
+  }
+  await watcher['retrySources'](0)
+  expect(seen).toEqual(['store', key(root), key('E:\\SampleApps'), 'index'])
+  expect(watcher['failed']).toBe(true)
+  watcher.stop()
+})
+
+it('abandons a split retry when the watcher is stopped', async () => {
+  const watcher = new PortableDiscovery()
+  watcher['active'] = true
+  watcher['options'] = settings({ ...opts, roots: [root] }, [])
+  const scan = vi.fn(async () => {
+    watcher.stop()
+  })
+  watcher['scan'] = scan
+  await watcher['retrySources'](0)
+  expect(scan).toHaveBeenCalledTimes(1)
+})
