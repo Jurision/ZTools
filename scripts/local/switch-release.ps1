@@ -40,6 +40,8 @@ if ($SeedInstallHistory) {
     Write-Output "Installation history prepared: $($seedInfo.records.Count) records (including existing applications)"
 }
 if ($Action -eq 'Preview') { Write-Output "Ready: $exe`nOriginal: $InstalledExe`nActivate requires ZTools to be closed. No automatic process termination."; return }
+# Check the independent launch path before asking the previous instance to exit.
+& (Join-Path $PSScriptRoot 'start-release-process.ps1') -Executable $exe -Probe
 if (!$ManagedUpdate -and (Get-Process -Name ZTools -ErrorAction SilentlyContinue)) { throw 'Close ZTools normally first, so pending plugin data can be saved. No process was stopped.' }
 try {
 if ($Action -eq 'Activate') {

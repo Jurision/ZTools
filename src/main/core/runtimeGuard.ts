@@ -15,27 +15,69 @@ export function startRuntimeGuard(directory: string, failed: () => void): () => 
     'main',
     'RuntimeGuard.exe'
   )
-  try {
-    // Keep the observer independent of console windows. The pipe carries only a stop byte.
-    const guard = spawn(exe, [String(process.pid), directory], {
+  let stopped = false
+  let retries = 0
+  let retry: NodeJS.Timeout | undefined
+  let current: ReturnType<typeof launch> | undefined
+
+  /**
+   * Keep the stop pipe private to one observer. It must survive a host crash.
+   * @returns Detached Windows child with only stdin connected.
+   * @throws If Windows cannot create the child.
+   */
+  function launch(): import('node:child_process').ChildProcessByStdio<
+    import('node:stream').Writable,
+    null,
+    null
+  > {
+    return spawn(exe, [String(process.pid), directory], {
       windowsHide: true,
       detached: true,
       stdio: ['pipe', 'ignore', 'ignore']
     })
-    let stopped = false
-    guard.on('error', failed)
-    guard.stdin.on('error', failed)
-    guard.once('exit', () => {
-      if (!stopped) failed()
-    })
-    guard.unref()
-    return () => {
-      if (stopped) return
-      stopped = true
-      guard.stdin.end(Buffer.from([1]))
+  }
+
+  /**
+   * Replace an unexpectedly lost observer without creating a restart loop.
+   * @returns Nothing. Shutdown cancels any pending retry.
+   */
+  function monitor(): void {
+    if (stopped) return
+    const started = Date.now()
+    let handled = false
+    /**
+     * Coalesce spawn errors and exits. A pipe error alone cannot prove the child exited.
+     * @returns Nothing. Only the current observer may schedule another launch.
+     */
+    function lost(): void {
+      if (handled || stopped) return
+      handled = true
+      current = undefined
+      failed()
+      if (Date.now() - started >= 600_000) retries = 0
+      if (retries < 3) retry = setTimeout(monitor, 1000 * 2 ** retries++).unref()
     }
-  } catch {
-    failed()
-    return () => {}
+    try {
+      const guard = launch()
+      current = guard
+      guard.on('error', () => {
+        if (!guard.pid) lost()
+        else if (!stopped) failed()
+      })
+      guard.stdin.on('error', () => {
+        if (!stopped) failed()
+      })
+      guard.once('exit', lost)
+      guard.unref()
+    } catch {
+      lost()
+    }
+  }
+  monitor()
+  return () => {
+    if (stopped) return
+    stopped = true
+    clearTimeout(retry)
+    current?.stdin.end(Buffer.from([1]))
   }
 }

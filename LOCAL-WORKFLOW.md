@@ -18,6 +18,10 @@ Windows 上的 verify 会在 .local-work/helper-check 编译独立助手和测�
 
 带 search-ready-v1.txt 的发布版需同时确认主进程就绪和搜索框加载。启动阶段如出现异常、渲染进程丢失或超时，沿用已有安全回退流程。回退到旧包按其原有能力核对。
 
+更新和回退由当前用户的 Windows 桌面启动程序。退出旧版前先检查桌面可用性。带 RuntimeGuard 的版本还要核对本次启动的守护记录和进程。需要从终端独立启动时，使用 `pwsh -File scripts/local/start-release-process.ps1 -Executable <完整的 ZTools.exe 路径>`，避免直接从会统一清理子进程的构建会话运行可执行文件。
+
+在有交互桌面的本机，完整验证包含 `scripts/local/independent-session.test.ps1`。它只对测试进程关闭终端和结束作业，随后用异常退出验证恢复。正式切换后另核实更新终端退出、主进程和守护进程持续运行。
+
 ## 切换与回退
 
 本机默认在完整验证、打包及预览后自动切换。统一在 ZTools-unified 运行 `pwsh -File scripts/local/switch-release.ps1 -Action Activate -ManagedUpdate`。版本、状态和备份均使用本仓库的 `.local-work`。首次迁移仅从同级 ZTools-dev 读取活动状态，核实本仓库有完整同版副本才允许退出和切换。保留旧仓库供历史恢复，勿再向两处发布。。只有带 update-quit-v1.txt 的运行版本支持后台正常退出，旧版首次过渡需走托盘退出。正常更新无需等待用户回复，遇到编辑中、独立窗口、异常退出或备份校验失败时停止，不强杀。脚本在新版启动后核对进程和 Run，另核对快捷方式、发送到和运行日志。
