@@ -180,7 +180,6 @@ export class FileSearchEngine {
        * Score and keep one candidate unless it is excluded or already present.
        * @param raw Item returned by the index.
        * @param literal Whether the index matched it literally (kept even if rescoring disagrees).
-       * @param indexedKey Cached lowercase path key for an in-memory index entry.
        * @returns No return value.
        */
       const add = (
@@ -578,7 +577,8 @@ export class FileSearchEngine {
             !response.items.every((child) => group.has(child.dir.toLowerCase()))
           )
             continue
-          children.items.push(...response.items)
+          // Large responses exceed V8's argument limit when spread into push.
+          for (const item of response.items) children.items.push(item)
           for (const dir of group) verified.add(dir)
         }
         if (verified.size) {

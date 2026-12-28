@@ -129,6 +129,10 @@ export async function previousPresence(
   }
   return bounds
 }
+export interface MoveProof {
+  stamp: string
+  digest: string
+}
 export interface Options {
   rootsVersion?: number
   enabled: boolean
@@ -136,7 +140,7 @@ export interface Options {
   launchers: boolean
   hideTools: boolean
   appearance?: Record<string, { name?: string; icon?: string }>
-  tracked?: Record<string, { id: string; previous: string[] }>
+  tracked?: Record<string, { id: string; previous: string[]; proof?: MoveProof }>
   accepted: string[]
   ignored: string[]
 }
@@ -690,62 +694,92 @@ export function selectApps(
 }
 
 /**
- * Carry explicit approval only across a unique same-volume rename. Never guess from labels.
+ * Carry explicit approval only across a unique file identity or a verified cross-volume move. Never guess from labels.
  * @param options Local user choices.
  * @param rows Verified discovery results.
  * @param identify File identity, empty for missing and null for inaccessible.
+ * @param fingerprint Optional bounded full-content check for explicitly imported files.
  * @returns Resolves after refreshing local identities and aliases.
  */
 export async function repairMoves(
   options: Options,
   rows: Entry[],
-  identify: (p: string) => Promise<string | null>
+  identify: (p: string) => Promise<string | null>,
+  fingerprint?: (file: string, id: string, prior?: MoveProof) => Promise<MoveProof | undefined>
 ) {
   const byPath = new Map(rows.map((r) => [key(r.path), r]))
   const tracked: NonNullable<Options['tracked']> = {}
   const reserved = new Set([...options.accepted, ...options.ignored].map(key))
   const cache = new Map<string, Promise<string | null>>()
+  // Match renames by file identity. Only a previously verified import is eligible across drives.
+  const candidates = [...byPath.values()].filter((r) => manualExecutable(r.path))
+  const comparable = (a: string, b: string) =>
+    a.slice(0, 2).toLowerCase() === b.slice(0, 2).toLowerCase() &&
+    (win.basename(a).toLowerCase() === win.basename(b).toLowerCase() ||
+      key(win.dirname(a)) === key(win.dirname(b)))
   for (const [i, file] of options.accepted.entries()) {
     if (!manualExecutable(file)) continue
     const prior = options.tracked?.[file]
+    const cross =
+      prior?.proof && fingerprint && !byPath.has(key(file))
+        ? candidates.filter(
+            (r) =>
+              r.path.slice(0, 2).toLowerCase() !== file.slice(0, 2).toLowerCase() &&
+              win.basename(r.path).toLowerCase() === win.basename(file).toLowerCase()
+          )
+        : []
     if (!byPath.has(key(file))) {
       if (!prior) continue
       tracked[file] = prior
       // Do not wake a sleeping disk merely because an old entry was not enumerated.
-      if (
-        !rows.some(
-          (r) =>
-            r.path.slice(0, 2).toLowerCase() === file.slice(0, 2).toLowerCase() &&
-            win.basename(file).toLowerCase() === win.basename(r.path).toLowerCase()
-        )
-      )
-        continue
+      if (!cross.length && !candidates.some((r) => comparable(file, r.path))) continue
     }
     const id = await identify(file)
     if (id) {
-      tracked[file] = { id, previous: prior?.previous || [] }
+      const proof =
+        byPath.has(key(file)) && fingerprint
+          ? await fingerprint(file, id, prior?.proof)
+          : prior?.id === id
+            ? prior.proof
+            : undefined
+      tracked[file] = { id, previous: prior?.previous || [], proof }
       continue
     }
     if (!prior) continue
     tracked[file] = prior
     if (id === null || byPath.has(key(file))) continue
     const matches: string[] = []
-    for (const r of byPath.values()) {
-      if (
-        reserved.has(key(r.path)) ||
-        !manualExecutable(r.path) ||
-        win.basename(r.path).toLowerCase() !== win.basename(file).toLowerCase()
-      )
-        continue
+    for (const r of candidates) {
+      if (!comparable(file, r.path)) continue
       if (!cache.has(r.path)) cache.set(r.path, identify(r.path))
       if ((await cache.get(r.path)) === prior.id) matches.push(r.path)
     }
-    if (matches.length !== 1) continue
+    // A missing drive, copied sibling, ignored route or different build must not inherit a shortcut.
+    let nextId = prior.id
+    let proof = prior.proof
+    if (
+      !matches.length &&
+      cross.length === 1 &&
+      proof &&
+      fingerprint &&
+      !reserved.has(key(cross[0].path))
+    ) {
+      const candidate = cross[0].path
+      const candidateId = await identify(candidate)
+      if (!candidateId) continue
+      const checked = await fingerprint(candidate, candidateId)
+      if (!checked || checked.digest !== proof.digest || (await identify(file)) !== '') continue
+      nextId = candidateId
+      proof = checked
+      matches.push(candidate)
+    }
+    if (matches.length !== 1 || reserved.has(key(matches[0]))) continue
     const dest = matches[0]
     options.accepted[i] = dest
     reserved.add(key(dest))
     tracked[dest] = {
-      id: prior.id,
+      id: nextId,
+      proof,
       previous: [file, ...prior.previous.filter((p) => key(p) !== key(dest))].slice(0, 16)
     }
     delete tracked[file]

@@ -34,7 +34,7 @@ sealed class MiddleButtonInput : IDisposable {
      * Pure middle-button routing: never consumes left/right/scroll/side-button events.
      */
     internal sealed class Filter {
-        bool down,native,wheel,cancelled;long pressedAt;IntPtr origin;
+        bool down,native,wheel,cancelled,swiped;long pressedAt;IntPtr origin;
         int heldThreshold=300;
         public int HoldMs=300;
         public bool Pressed {get{return down;}}
@@ -50,6 +50,8 @@ sealed class MiddleButtonInput : IDisposable {
         public bool StartWheel(long now,bool busy,IntPtr foreground,bool connected,bool swipe=false){
             if(!down||native||cancelled)return false;
             if(busy||foreground!=origin){cancelled=true;wheel=false;return false;}
+            // Keep the original hold and jitter thresholds. A fast drag is never a voice tap.
+            if(connected&&swipe)swiped=true;
             if(!connected||wheel||(now-pressedAt<heldThreshold&&(!swipe||now-pressedAt<55)))return false;
             wheel=true;return true;
         }
@@ -80,7 +82,7 @@ sealed class MiddleButtonInput : IDisposable {
                 if(down)return new Decision{Swallow=true};
                 if(busy||foreground==IntPtr.Zero)return new Decision();
                 heldThreshold=Math.Max(150,Math.Min(800,HoldMs));
-                down=true;wheel=cancelled=native=false;pressedAt=now;origin=foreground;
+                down=true;wheel=cancelled=native=swiped=false;pressedAt=now;origin=foreground;
                 return new Decision{Swallow=true};
             }
             if(!down)return new Decision();
@@ -88,7 +90,7 @@ sealed class MiddleButtonInput : IDisposable {
             if(native)return new Decision{Swallow=true,NativeRelease=true};
             bool valid=!cancelled&&!busy&&foreground==origin;
             if(wheel){wheel=false;return new Decision{Swallow=true,WheelRelease=valid};}
-            return new Decision{Swallow=true,Notify=valid&&now-pressedAt<heldThreshold,NativeClick=valid&&now-pressedAt>=heldThreshold};
+            return new Decision{Swallow=true,Notify=valid&&!swiped&&now-pressedAt<heldThreshold,NativeClick=valid&&now-pressedAt>=heldThreshold};
         }
     }
 
@@ -444,6 +446,13 @@ sealed class MiddleButtonInput : IDisposable {
         f.Route(0,Down,false,false,a,10000);
         check(!f.StartWheel(10030,false,a,true,true)&&f.StartWheel(10100,false,a,true,true),"swipe early but reject jitter");
         check(f.Route(0,Up,false,false,a,10101).WheelRelease,"single immediate release");
+        f.Route(0,Down,false,false,a,10200);
+        f.StartWheel(10240,false,a,true,true);
+        check(!f.Route(0,Up,false,false,a,10240).Notify,"a fast swipe cannot start voice");
+        f.Route(0,Down,false,false,a,10300);
+        check(f.Route(0,Up,false,false,a,10340).Notify,"fresh short tap after a swipe starts voice");
+        f.Route(0,Down,false,false,a,10400);
+        check(f.StartWheel(10455,false,a,true,true)&&f.Route(0,Up,false,false,a,10455).WheelRelease,"55ms swipe releases once");
         var oldDpi=UseMonitorPixels();
         try{check(oldDpi!=IntPtr.Zero&&GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())==2,"wheel uses monitor pixels");}
         finally{if(oldDpi!=IntPtr.Zero)SetThreadDpiAwarenessContext(oldDpi);}
