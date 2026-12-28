@@ -215,9 +215,31 @@ export class FileSearchEngine {
           score
         })
       }
+      // Learn newly seen names with preserved timestamps from explicit results.
+      // Bound preparation per query and leave the independent delta clock untouched.
+      let learned = 0
       queries.forEach((query, index) => {
         const literal = query.id !== 'gap' && query.id !== 'typo'
-        for (const raw of results[index].items) add(raw, literal)
+        for (const raw of results[index].items) {
+          add(raw, literal)
+          if (
+            !literal ||
+            !this.nameIndexBuiltAt ||
+            this.nameIndexBuilding ||
+            learned >= 128 ||
+            this.nameIndex.size >= NAME_INDEX_LIMIT ||
+            !hasChinese(raw.name)
+          )
+            continue
+          const path = joinPath(raw.dir, raw.name)
+          const id = path.toLowerCase()
+          if (!found.has(id) || this.nameIndex.has(id)) continue
+          this.nameIndex.set(id, {
+            ...raw,
+            prepared: prepareFileName({ name: raw.name, path, isFolder: raw.isFolder })
+          })
+          learned++
+        }
       })
       if (fuzzy) {
         // Pinyin, inserted and wrong characters for Chinese names are matched in memory.

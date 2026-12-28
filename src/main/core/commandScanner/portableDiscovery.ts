@@ -67,7 +67,9 @@ export function changedGroup(event: string, relative: string): string {
     event === 'rename' &&
     (parts.length === 1 ||
       (parts.length === 2 &&
-        (!parts[1].includes('.') || /\.\d+(?:[-_](?:x64|x86|arm64))?$/i.test(parts[1]))) ||
+        !/\.(?:log|tmp|bak|old|txt|json|cfg|xml|ini|db|dat|zip|7z|rar|png|jpg|dll|md|csv|pdf|html|js|css)$/i.test(
+          parts[1]
+        )) ||
       (parts.length === 3 && /^(bin|win64|x64|app|application|browser)$/i.test(parts[2])))
   // A sidecar can be extracted after the executable. Ignore ordinary INI writes.
   const sidecar =
@@ -81,24 +83,31 @@ export function changedGroup(event: string, relative: string): string {
  * @param file Verified local application path.
  * @param id Volume, file number and creation stamp.
  * @param prior Previously verified content for an unchanged file.
+ * @param budget Shared allowance for newly hashed large files in a scan.
  * @returns A stable content proof, or undefined for unsupported files.
  */
 export async function moveProof(
   file: string,
   id: string,
-  prior?: MoveProof
+  prior?: MoveProof,
+  budget = { left: 256 * 1024 * 1024 }
 ): Promise<MoveProof | undefined> {
   try {
     const info = await lstat(file, { bigint: true })
     if (
       !info.isFile() ||
       info.size < 1n ||
-      info.size > 64n * 1024n * 1024n ||
+      info.size > 256n * 1024n * 1024n ||
       [info.dev, info.ino, info.birthtimeNs].join(':') !== id
     )
       return
     const stamp = [id, info.size, info.mtimeNs, info.ctimeNs].join(':')
     if (prior?.stamp === stamp) return prior
+    // Unchanged files cost nothing. Defer excess large reads to later scans.
+    if (info.size > 64n * 1024n * 1024n) {
+      if (Number(info.size) > budget.left) return
+      budget.left -= Number(info.size)
+    }
     const handle = await open(file, 'r')
     try {
       const hash = createHash('sha256')
@@ -234,6 +243,27 @@ export class PortableDiscovery {
     this.timeoutRetry = undefined
   }
   /**
+   * Publish complete sources individually after a combined timeout.
+   * @param generation Owning watcher generation.
+   * @returns Completes when all sources were attempted or the watcher was stopped.
+   */
+  private async retrySources(generation: number): Promise<void> {
+    const roots = [...this.options.roots]
+    let incomplete = false
+    // Keep package updates independent from slow physical disks.
+    await this.scan(new Map(), true, false, true)
+    for (const root of roots) {
+      if (!this.active || generation !== this.generation) return
+      incomplete ||= this.failed
+      await this.scan(new Map([[key(root), new Set<string>()]]), false, false, true)
+    }
+    if (!this.active || generation !== this.generation) return
+    incomplete ||= this.failed
+    // Defer cross-volume matching until all root snapshots have been reconciled.
+    await this.scan(new Map(), false, false, true)
+    if (this.active && generation === this.generation && incomplete) this.failed = true
+  }
+  /**
    * Coalesce simultaneous timeouts into one delayed scan.
    * @param generation Watch session that launched the process.
    * @returns Nothing.
@@ -304,6 +334,9 @@ export class PortableDiscovery {
     retry = false
   ): Promise<void> {
     const generation = this.generation
+    // Isolate retry budgets only after a full scan exceeded its deadline.
+    if (retry && !changes && this.active && this.options.enabled)
+      return this.retrySources(generation)
     this.running = this.running
       .then(async () => {
         if (!this.active || generation !== this.generation) return
@@ -331,11 +364,19 @@ export class PortableDiscovery {
           // Probe the running index on full scans, coalesced changes and low-frequency sweeps.
           let indexed: ReturnType<typeof indexedCandidates> | undefined
           // Keep user selections independent of Everything availability and its candidate budget.
-          const manual = indexedCandidates([], options.roots, options.accepted).map((e) => ({
-            ...e,
-            manual: true
-          }))
-          if (!storeOnly && (!changes || Date.now() - this.lastIndexScan >= 60000)) {
+          const isolatedRoot = retry && !!changes?.size
+          const manual =
+            isolatedRoot || storeOnly
+              ? []
+              : indexedCandidates([], options.roots, options.accepted).map((e) => ({
+                  ...e,
+                  manual: true
+                }))
+          if (
+            !storeOnly &&
+            !isolatedRoot &&
+            (retry || !changes || Date.now() - this.lastIndexScan >= 60000)
+          ) {
             this.lastIndexScan = Date.now()
             try {
               const endpoint = await loadEverythingEndpoint()
@@ -455,12 +496,13 @@ export class PortableDiscovery {
             ],
             checked: Date.now()
           }
-          if (!storeOnly) {
+          if (!storeOnly && !isolatedRoot) {
             const snapshot = {
               ...options,
               accepted: [...options.accepted],
               appearance: { ...options.appearance }
             }
+            const budget = { left: 256 * 1024 * 1024 }
             await repairMoves(
               snapshot,
               this.inventory.rows,
@@ -474,7 +516,7 @@ export class PortableDiscovery {
                   return (await stat(path.win32.parse(file).root).catch(() => null)) ? '' : null
                 }
               },
-              moveProof
+              (file, id, prior) => moveProof(file, id, prior, budget)
             )
             if (!this.active || generation !== this.generation) return
             Object.assign(options, snapshot)

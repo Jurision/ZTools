@@ -252,3 +252,15 @@ describe('worker engine index refresh lifecycle', () => {
     expect(fake.searches.filter((q) => q === 'regex:[㐀-鿿]')).toHaveLength(3)
   })
 })
+
+it('learns old dated Chinese paths from explicit results without another index fetch', async () => {
+  const endpoint = (await loadEverythingEndpoint())!
+  await engine.refreshIndex(endpoint, true, Date.now())
+  items.push({ path: 'E:\\Archive\\蓝莓派送.txt', modified: 1, created: 1 })
+  const visible = await engine.search({ query: '蓝莓派送', mode: 'exact' })
+  expect(visible.items).toHaveLength(1)
+  expect(
+    (await engine.search({ query: 'lmps', mode: 'fuzzy' })).items.map((x) => x.name)
+  ).toContain('蓝莓派送.txt')
+  expect(fake.searches.filter((s) => s === 'regex:[㐀-鿿]')).toHaveLength(1)
+})
