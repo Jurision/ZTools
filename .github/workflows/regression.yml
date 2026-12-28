@@ -18,18 +18,21 @@ jobs:
         run: |
           "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
           "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Check selection in hidden Windows controls with a simulated clipboard
+        shell: pwsh
+        run: ./scripts/local/selection.test.ps1
       - name: Test Windows mouse helper and wheel transport
         shell: pwsh
         env:
           ZTOOLS_TEST_RUNNER: '1'
         run: ./tools/windows-input-helper/build.ps1 -Test -OutputDirectory (Join-Path $env:RUNNER_TEMP 'ztools-helper-build')
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
         with:
           version: 10.33.0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: pnpm
@@ -63,7 +66,7 @@ jobs:
         run: pnpm build:win
       - name: Archive Windows installer
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ZTools-Windows-${{ github.sha }}
           path: dist/*-setup.exe

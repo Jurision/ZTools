@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('../../src/main/core/native/index', () => ({
   MuiResolver: { resolve: vi.fn(() => new Map()) }
 }))
+import { stat, rename, unlink, copyFile } from 'node:fs/promises'
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -23,6 +24,7 @@ import {
 } from '../../src/main/core/commandScanner/portableSelection'
 import {
   changedGroup,
+  moveProof,
   PortableDiscovery
 } from '../../src/main/core/commandScanner/portableDiscovery'
 import {
@@ -486,6 +488,11 @@ describe('directory discovery', () => {
           )
         expect(scan().rows).toHaveLength(2)
         expect(scan(['elsewhere']).rows).toEqual([])
+        // Removing a real temporary program must evict its result on the next grouped scan.
+        rmSync(path.join(dir, group, 'Example.exe'))
+        expect(scan([group.toLowerCase()]).rows.map((r: Entry) => path.basename(r.path))).toEqual([
+          'launch.bat'
+        ])
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
@@ -582,3 +589,79 @@ it('promotes a standalone branded GUI when all three names differ but not ambigu
     collect([one, { ...one, path: root + '\\Bundle\\other.exe', product: 'Something else' }]).added
   ).toHaveLength(0)
 })
+
+it('repairs a renamed executable only with unique matching file identity', async () => {
+  const from = entry('Original')
+  const to = { ...from, path: root + '\\Original\\Renamed.exe' }
+  const config = settings({ ...opts, accepted: [from.path] }, [])
+  await repairMoves(config, [from], async () => 'volume:123')
+  await repairMoves(config, [to], async (p) => (p === to.path ? 'volume:123' : ''))
+  expect(config.accepted).toEqual([to.path])
+})
+
+it('notices a companion ini created after an unbranded executable', () => {
+  expect(changedGroup('rename', 'Suite\\Editor\\Editor2.ini')).toBe('suite')
+})
+
+it('preserves a manual import across volumes only for a unique identical file and online origin', async () => {
+  const from = entry('Example')
+  const to = { ...from, path: 'E:\\SampleApps\\Example.exe' }
+  const config = settings({ ...opts, accepted: [from.path] }, [])
+  const proof = { stamp: 'v1', digest: 'confirmed' }
+  const fingerprint = async () => proof
+  await repairMoves(config, [from], async () => 'old', fingerprint)
+  await repairMoves(config, [to], async () => null, fingerprint)
+  const identify = async (p: string) => (p === from.path ? '' : 'new')
+  await repairMoves(config, [to], identify, async () => ({ ...proof, digest: 'other' }))
+  await repairMoves(config, [to, { ...to, path: 'E:\\Other\\Example.exe' }], identify, fingerprint)
+  expect(config.accepted).toEqual([from.path])
+  await repairMoves(config, [to], identify, fingerprint)
+  expect(config.accepted).toEqual([to.path])
+  expect(config.tracked?.[to.path].id).toBe('new')
+})
+
+it.runIf(process.platform === 'win32')(
+  'verifies real renames, copied siblings and moves with temporary binaries',
+  async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ztools-move-'))
+    const other = mkdtempSync(
+      path.join(
+        process.env.ZTOOLS_MOVE_FIXTURE === '1' ? path.resolve('.local-work') : tmpdir(),
+        'ztools-copy-'
+      )
+    )
+    try {
+      const start = path.join(dir, 'Source.exe')
+      const renamed = path.join(dir, 'Renamed.exe')
+      const target = path.join(other, 'Renamed.exe')
+      const identify = async (file: string) => {
+        const s = await stat(file, { bigint: true }).catch(() => null)
+        return s ? [s.dev, s.ino, s.birthtimeNs].join(':') : ''
+      }
+      writeFileSync(start, 'synthetic executable data')
+      const config = settings({ ...opts, accepted: [start] }, [])
+      const update = async (...files: string[]) =>
+        repairMoves(
+          config,
+          files.map((file) => entry('Tool', { path: file })),
+          identify,
+          moveProof
+        )
+      await update(start)
+      expect(config.tracked?.[start].proof?.digest).toHaveLength(64)
+      await rename(start, renamed)
+      await update(renamed)
+      expect(config.accepted).toEqual([renamed])
+      await copyFile(renamed, target)
+      await update(renamed, target)
+      expect(config.accepted).toEqual([renamed])
+      await unlink(renamed)
+      await update(target)
+      const differentDrive = path.parse(target).root !== path.parse(start).root
+      expect(config.accepted).toEqual([differentDrive ? target : renamed])
+      if (differentDrive) expect(config.tracked?.[target].previous).toEqual([renamed, start])
+    } finally {
+      for (const temp of [dir, other]) rmSync(temp, { recursive: true, force: true })
+    }
+  }
+)

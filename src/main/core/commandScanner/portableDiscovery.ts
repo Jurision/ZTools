@@ -1,6 +1,7 @@
 import { loadEverythingEndpoint, queryEverything } from '../fileSearch/everythingClient'
 import { app } from 'electron'
-import { stat } from 'node:fs/promises'
+import { stat, open, lstat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { watch, type FSWatcher } from 'node:fs'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
@@ -18,6 +19,7 @@ import {
   reconcile,
   selectApps,
   previousPresence,
+  type MoveProof,
   type Options,
   type Inventory,
   type Choice
@@ -67,8 +69,64 @@ export function changedGroup(event: string, relative: string): string {
       (parts.length === 2 &&
         (!parts[1].includes('.') || /\.\d+(?:[-_](?:x64|x86|arm64))?$/i.test(parts[1]))) ||
       (parts.length === 3 && /^(bin|win64|x64|app|application|browser)$/i.test(parts[2])))
-  if (!/\.(exe|cmd|bat|lnk)$/i.test(relative) && !movedFolder) return ''
+  // A sidecar can be extracted after the executable. Ignore ordinary INI writes.
+  const sidecar =
+    event === 'rename' && parts.length === 3 && /^[a-z]{3,}[0-9_. -].*\.ini$/i.test(parts[2])
+  if (!/\.(exe|cmd|bat|lnk)$/i.test(relative) && !movedFolder && !sidecar) return ''
   return parts[0].toLowerCase()
+}
+
+/**
+ * Cache complete hashes for manual imports only. Bound I/O and discard files changed during reads.
+ * @param file Verified local application path.
+ * @param id Volume, file number and creation stamp.
+ * @param prior Previously verified content for an unchanged file.
+ * @returns A stable content proof, or undefined for unsupported files.
+ */
+export async function moveProof(
+  file: string,
+  id: string,
+  prior?: MoveProof
+): Promise<MoveProof | undefined> {
+  try {
+    const info = await lstat(file, { bigint: true })
+    if (
+      !info.isFile() ||
+      info.size < 1n ||
+      info.size > 64n * 1024n * 1024n ||
+      [info.dev, info.ino, info.birthtimeNs].join(':') !== id
+    )
+      return
+    const stamp = [id, info.size, info.mtimeNs, info.ctimeNs].join(':')
+    if (prior?.stamp === stamp) return prior
+    const handle = await open(file, 'r')
+    try {
+      const hash = createHash('sha256')
+      let count = 0
+      for await (const chunk of handle.createReadStream({
+        autoClose: false,
+        end: Number(info.size) - 1
+      })) {
+        hash.update(chunk)
+        count += chunk.length
+      }
+      const after = await handle.stat({ bigint: true })
+      if (
+        count !== Number(info.size) ||
+        after.ino !== info.ino ||
+        after.dev !== info.dev ||
+        after.size !== info.size ||
+        after.mtimeNs !== info.mtimeNs ||
+        after.ctimeNs !== info.ctimeNs
+      )
+        return
+      return { stamp, digest: hash.digest('hex') }
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return undefined
+  }
 }
 
 export class PortableDiscovery {
@@ -170,10 +228,7 @@ export class PortableDiscovery {
     for (const w of this.watchers.values()) w.close()
     this.watchers.clear()
   }
-  /**
-   * Discard recovery when settings change or a full inventory succeeds.
-   * @returns Nothing.
-   */
+  /** Discard recovery when settings change or a full inventory succeeds. */
   private cancelTimeoutRetry(): void {
     clearTimeout(this.timeoutRetry)
     this.timeoutRetry = undefined
@@ -406,14 +461,21 @@ export class PortableDiscovery {
               accepted: [...options.accepted],
               appearance: { ...options.appearance }
             }
-            await repairMoves(snapshot, this.inventory.rows, async (file) => {
-              try {
-                const s = await stat(file, { bigint: true })
-                return s.isFile() && s.ino !== 0n ? [s.dev, s.ino, s.birthtimeNs].join(':') : null
-              } catch (err) {
-                return (err as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null
-              }
-            })
+            await repairMoves(
+              snapshot,
+              this.inventory.rows,
+              async (file) => {
+                try {
+                  const s = await stat(file, { bigint: true })
+                  return s.isFile() && s.ino !== 0n ? [s.dev, s.ino, s.birthtimeNs].join(':') : null
+                } catch (err) {
+                  if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null
+                  // A disconnected source is not an uninstall.
+                  return (await stat(path.win32.parse(file).root).catch(() => null)) ? '' : null
+                }
+              },
+              moveProof
+            )
             if (!this.active || generation !== this.generation) return
             Object.assign(options, snapshot)
           }

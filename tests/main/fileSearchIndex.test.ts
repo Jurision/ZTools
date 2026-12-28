@@ -96,12 +96,12 @@ describe('worker engine index refresh lifecycle', () => {
     ).toContain('朱元欣末页.txt')
   })
 
-  it('keeps moved names past 32768 without a second full scan and reuses unchanged readings', async () => {
+  it('handles the entire 131072-row budget without overflowing the stack or rebuilding unchanged names', async () => {
     const endpoint = { ...(await loadEverythingEndpoint())!, dateCreatedIndexed: false }
     const now = Date.now() - 120000
     await engine.refreshIndex(endpoint, true, now)
     items.push({ path: 'E:\\batch', folder: true, modified: now + 1000 })
-    for (let i = 0; i < 32768; i++)
+    for (let i = 0; i < 131071; i++)
       items.push({ path: 'E:\\batch\\存档' + i + '.txt', modified: 1 })
     items.push({ path: 'E:\\batch\\朱元欣末页.txt', modified: 1 })
     await engine.refreshIndex(endpoint, false, now + 60000)

@@ -62,6 +62,18 @@ class SelectionCheck {
             if(result!="two")throw new Exception("real selection");
             nodes.Insert(0,root);
             if(PanelSelection.Read(nodes)!="two")throw new Exception("ancestor");
+            editor.Text="前缀 中文选区 后缀";
+            editor.Select(3,4);
+            if(PanelSelection.Read(nodes)!="中文选区")throw new Exception("unicode selection");
+            using(var plain=new TextBox()){
+                host.Controls.Add(plain);
+                plain.Text="abc中文def";
+                plain.Select(3,2);
+                var plainNodes=PanelSelection.Chain(AutomationElement.FromHandle(plain.Handle),root);
+                if(PanelSelection.Read(plainNodes)!="中文")throw new Exception("plain text selection");
+                plain.Select(0,0);
+                if(PanelSelection.Read(plainNodes)!=null)throw new Exception("caret only");
+            }
             editor.Select(4,0);
             if(PanelSelection.Read(nodes)!=null)throw new Exception("no selection");
         }

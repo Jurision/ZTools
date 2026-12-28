@@ -13,6 +13,8 @@ try {
         if ($LASTEXITCODE) { throw 'Settings dependency installation failed' }
     }
     if ($IsWindows) {
+        & pwsh -NoProfile -File scripts/local/selection.test.ps1
+        if ($LASTEXITCODE) { throw 'Selection tests failed' }
         $env:ZTOOLS_TEST_RUNNER = Join-Path $root '.local-work/helper-check/WheelFixture.exe'
         & pwsh -NoProfile -File tools/windows-input-helper/build.ps1 -Test -OutputDirectory (Split-Path $env:ZTOOLS_TEST_RUNNER)
         if ($LASTEXITCODE) { throw 'Mouse helper tests failed' }
