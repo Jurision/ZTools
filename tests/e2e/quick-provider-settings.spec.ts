@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import { expect, test, _electron as electron, type ElectronApplication } from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -114,10 +114,7 @@ test('translation settings opens directly and saves isolated provider configurat
       .poll(() => inSettings(app, `document.querySelector('.tab-btn.active')?.textContent.trim()`))
       .toBe('翻译')
 
-    await fillProvider(app, 'youdao-translation-settings', [
-      'fixture-youdao-app',
-      'fixture-youdao-secret-not-real'
-    ])
+    await fillProvider(app, 'youdao-translation-settings', ['fixture-youdao-app', 'mock-youdao'])
     await inSettings(
       app,
       `document.querySelector('[data-testid="youdao-translation-settings"] button').click()`
@@ -129,11 +126,11 @@ test('translation settings opens directly and saves isolated provider configurat
           `(async () => (await window.ztools.internal.providers.getSettings()).data.params['builtin-youdao'])()`
         )
       )
-      .toEqual({ appKey: 'fixture-youdao-app', appSecret: 'fixture-youdao-secret-not-real' })
+      .toEqual({ appKey: 'fixture-youdao-app', appSecret: 'mock-youdao' })
 
     await fillProvider(app, 'openai-translation-settings', [
       'https://translation.example.test/v1',
-      'fixture-openai-secret-not-real',
+      'mock-openai',
       'fixture-model'
     ])
     await inSettings(
@@ -155,7 +152,7 @@ test('translation settings opens directly and saves isolated provider configurat
       )
     ).toEqual({
       baseUrl: 'https://translation.example.test/v1',
-      apiKey: 'fixture-openai-secret-not-real',
+      apiKey: 'mock-openai',
       model: 'fixture-model'
     })
     expect(

@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type Page } from '@playwright/test'
+import { expect, test, _electron as electron, type Page } from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -634,13 +634,13 @@ test('isolated file search ranking, navigation, filters and safe actions', async
 
     // Clipboard reads are mocked; the native clipboard is never touched.
     await app.evaluate(() => {
-      ;(globalThis as any).__fileTest.clipboard = { type: 'text', data: '备份\\惠普备份\\家人' }
+      ;(globalThis as any).__fileTest.clipboard = { type: 'text', data: '示例库\\测试归档\\家人' }
     })
     await input(host, '')
     await host.locator('.search-input').dispatchEvent('paste')
-    await expect(host.locator('.search-input')).toHaveValue('备份\\惠普备份\\家人')
+    await expect(host.locator('.search-input')).toHaveValue('示例库\\测试归档\\家人')
     await expect(rows).toHaveCount(1)
-    await expect(rows.first()).toHaveAttribute('data-path', 'E:\\备份\\惠普备份\\家人')
+    await expect(rows.first()).toHaveAttribute('data-path', 'E:\\示例库\\测试归档\\家人')
 
     const explicitDirectory = path.join(dataRoot, 'Family Photos')
     const explicitPath = path.join(explicitDirectory, 'memo note.txt')
@@ -719,8 +719,8 @@ test('isolated file search ranking, navigation, filters and safe actions', async
     }
 
     // A path plus a filename searches all descendant levels, including after a literal path paste.
-    const nestedQuery = 'D:\\APP\\Aurora\\Aurora mods.txt'
-    const nestedTarget = 'D:\\APP\\Aurora\\Aurora\\Bin\\nte\\Lua\\ue4ss\\Mods\\mods.txt'
+    const nestedQuery = 'D:\\Fixture\\Aurora\\Aurora mods.txt'
+    const nestedTarget = 'D:\\Fixture\\Aurora\\Aurora\\Bin\\nte\\Lua\\ue4ss\\Mods\\mods.txt'
     for (const mode of ['fuzzy', 'exact']) {
       await click(host, `[data-mode="${mode}"]`)
       await input(host, nestedQuery)

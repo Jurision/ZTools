@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import { expect, test, _electron as electron, type ElectronApplication } from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -53,7 +53,7 @@ test('可以启动主窗口、打开内置设置插件并截图', async ({}, tes
     })
 
     // 搜索并点击内置设置指令，验证插件 WebContentsView 能被真实启动。
-    await searchInput.fill('通用设置')
+    await searchInput.fill('>通用设置')
     const settingsResult = page
       .locator('.app-item, .list-item')
       .filter({ hasText: '通用设置' })
@@ -92,6 +92,6 @@ test('可以启动主窗口、打开内置设置插件并截图', async ({}, tes
   } finally {
     // 无论断言是否成功，都关闭测试实例并清理明确创建的临时数据目录。
     await electronApp?.close()
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })

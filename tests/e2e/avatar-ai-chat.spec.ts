@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron } from '@playwright/test'
+import { expect, test, _electron as electron } from './managed-test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -89,7 +89,7 @@ test('avatar explicitly opens AI, preserves empty settings and streams a fake pr
         enabled: true,
         apiFormat: 'openai-chat',
         apiUrl: `http://127.0.0.1:${address.port}`,
-        apiKey: 'fake-local-test-key',
+        apiKey: 'mock-local',
         selectedModels: [{ ref: 'fake-flash', modelId: 'deepseek-flash' }]
       }
     ]

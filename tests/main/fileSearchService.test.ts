@@ -57,11 +57,11 @@ afterEach(async () => {
 
 describe('FileSearchService with authenticated fake Everything', () => {
   it('finds path plus filename queries at any descendant depth in both modes', async () => {
-    const target = 'D:\\APP\\Aurora\\Aurora\\Bin\\nte\\Lua\\ue4ss\\Mods\\mods.txt'
+    const target = 'D:\\Fixture\\Aurora\\Aurora\\Bin\\nte\\Lua\\ue4ss\\Mods\\mods.txt'
     for (const mode of ['fuzzy', 'exact'] as const) {
       for (const query of [
-        'D:\\APP\\Aurora\\Aurora mods.txt',
-        '"D:\\APP\\Aurora\\Aurora\\" mods.txt'
+        'D:\\Fixture\\Aurora\\Aurora mods.txt',
+        '"D:\\Fixture\\Aurora\\Aurora\\" mods.txt'
       ]) {
         const result = await search(query, { mode })
         expect(result.status).toBe('ok')
@@ -212,16 +212,13 @@ describe('FileSearchService with authenticated fake Everything', () => {
     const badIni = path.join(directory, 'wrong-password.ini')
     await fs.writeFile(
       badIni,
-      (await fs.readFile(fake.iniPath, 'latin1')).replace(
-        'fixture-only-password',
-        'wrong-fixture-password'
-      ),
+      (await fs.readFile(fake.iniPath, 'latin1')).replace('demo-login', 'wrong-fixture-password'),
       'latin1'
     )
     vi.stubEnv('ZTOOLS_EVERYTHING_INI', badIni)
     const result = await search('家人')
     expect(result.status).toBe('unavailable')
-    expect(JSON.stringify(result)).not.toMatch(/wrong-fixture-password|fixture-only-password/)
+    expect(JSON.stringify(result)).not.toMatch(/wrong-fixture-password|demo-login/)
   })
   it.each([
     { query: '', status: 'ok' },

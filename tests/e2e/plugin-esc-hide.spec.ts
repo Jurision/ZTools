@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import { expect, test, _electron as electron, type ElectronApplication } from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -118,7 +118,7 @@ test('插件内 ESC 可直接隐藏主窗口并立即返回搜索', async ({
 
     // 打开通用设置并等待新行为设置项渲染完成。
     await expect(searchInput).toBeVisible()
-    await searchInput.fill('通用设置')
+    await searchInput.fill('>通用设置')
     const settingsResult = page
       .locator('.app-item, .list-item')
       .filter({ hasText: '通用设置' })
@@ -211,7 +211,7 @@ test('插件内 ESC 可直接隐藏主窗口并立即返回搜索', async ({
     await expect(page.locator('.plugin-tag')).toHaveCount(0)
 
     // 再次进入插件，宿主顶部输入有内容时第一次 ESC 只清空，不提前隐藏。
-    await searchInput.fill('通用设置')
+    await searchInput.fill('>通用设置')
     await expect(settingsResult).toBeVisible()
     await settingsResult.click()
     await expect
@@ -245,6 +245,6 @@ test('插件内 ESC 可直接隐藏主窗口并立即返回搜索', async ({
       })
   } finally {
     await electronApp?.close()
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })

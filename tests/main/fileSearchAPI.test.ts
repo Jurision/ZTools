@@ -172,8 +172,8 @@ describe('file result actions with fake filesystem and database', () => {
     expect(mocks.search.mock.calls[0][0].query).toBe(query)
   })
   it('retains descendant matches when path plus filename is not an existing literal path', async () => {
-    const query = 'D:\\APP\\Aurora\\Aurora mods.txt'
-    const target = 'D:\\APP\\Aurora\\Aurora\\Bin\\nte\\Lua\\ue4ss\\Mods\\mods.txt'
+    const query = 'D:\\Fixture\\Aurora\\Aurora mods.txt'
+    const target = 'D:\\Fixture\\Aurora\\Aurora\\Bin\\nte\\Lua\\ue4ss\\Mods\\mods.txt'
     mocks.stat.mockRejectedValue({ code: 'ENOENT' })
     mocks.search.mockResolvedValue({ status: 'ok', items: [{ path: target }], total: 1 })
     const result = await (new FileSearchAPI() as any).search({ query })

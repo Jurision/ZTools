@@ -95,3 +95,11 @@ Windows 应用索引还会补查 App Paths、安装注册信息及用户 Program
 排查时按 PID 和 UTC 时间对照 logs/runtime-lifecycle.jsonl 与 logs/runtime-recovery.jsonl。后者仅记录固定阶段、时间、进程号、退出码和存活秒数。restart-requested 表示已发起恢复，应另查新 PID 的 ready。Windows 若同时结束两个进程，观察程序也无法恢复。scripts/local/recovery.test.ps1 使用临时假程序验证，不能强制终止真实用户进程做测试。
 
 安装登记仍每 5 分钟核对一次。应用宝使用只读工作线程比对排序后的包名、名称、版本、引擎和状态，忽略 WAL 写入时间。原有快照升级后首次完整刷新一次。快捷方式扫描子进程等待主进程收到结果后断开，避免提前退出引发重试。
+
+## Windows 测试进程回收
+
+所有 Electron 用例从 tests/e2e/managed-test.ts 导入 test 和 \_electron。保留各自的 finally 和 app.close()。Windows 测试需要 PowerShell 7（pwsh.exe）。测试 worker 首次启动前由外部观察器验证父子关系，握手后再启动 Electron。每个 worker 进入独立的、最后一个句柄关闭即清理的 Windows Job，运行器、正式版和其他测试组不在其中。观察器启动失败会阻止测试应用启动。
+
+用例结束先等待正常关闭，随后检查作业仅剩 worker。若仍有子进程则报告失败，并在短暂等待报告写出后回收该作业。运行器或 worker 异常中断时也会回收。不要用全局进程名、端口号或历史 PID 进行清理。
+
+作业证据位于 Playwright 输出目录的 worker-jobs 下。已有开发构建时在项目根目录运行 pwsh -NoProfile -File scripts/local/worker-job.test.ps1 进行隔离故障演练。演练下的失败、超时和中断是故意触发的，以外层脚本的退出码及 test-results/jobs-\*/ 下的 JSON 为准。报告同时检查原进程句柄及其监听端口。新增用例不要直接从 @playwright/test 引用启动器。

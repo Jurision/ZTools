@@ -4,7 +4,7 @@ import {
   _electron as electron,
   type ElectronApplication,
   type Locator
-} from '@playwright/test'
+} from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import { execFileSync } from 'node:child_process'

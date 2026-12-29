@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import { expect, test, _electron as electron, type ElectronApplication } from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -25,7 +25,7 @@ interface DetachedWindowLayoutSnapshot {
  */
 async function launchTestApp(dataRoot: string, legacyRoot: string): Promise<ElectronApplication> {
   return await electron.launch({
-    args: [projectRoot],
+    args: [projectRoot, '--force-device-scale-factor=1'],
     cwd: projectRoot,
     env: {
       ...Object.fromEntries(
@@ -145,7 +145,7 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
     await expect(searchBox).toHaveCSS('height', '58px')
 
     // 进入通用设置并等待正文稳定内容出现。
-    await searchInput.fill('通用设置')
+    await searchInput.fill('>通用设置')
     const settingsResult = page
       .locator('.app-item, .list-item')
       .filter({ hasText: '通用设置' })
@@ -278,7 +278,7 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
     })
 
     // 再次进入设置并分离，验证新窗口直接使用紧凑标题栏。
-    await searchInput.fill('通用设置')
+    await searchInput.fill('>通用设置')
     const detachedSettingsResult = page
       .locator('.app-item, .list-item')
       .filter({ hasText: '通用设置' })
@@ -353,6 +353,6 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
     await expect(page.locator('.search-box')).toHaveCSS('height', '44px')
   } finally {
     await electronApp?.close()
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })
