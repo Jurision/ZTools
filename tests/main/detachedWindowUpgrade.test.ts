@@ -168,6 +168,43 @@ describe('DetachedWindowManager plugin upgrade surface', () => {
     }
   })
 
+  it.runIf(process.platform === 'win32')(
+    'keeps the Windows frame inset across repeated header changes',
+    () => {
+      const manager = detachedWindowManager as any
+      const original = manager.compactWindowHeader
+      let height = 582
+      let body = { x: 0, y: 40, width: 794, height: 539 }
+      const window = {
+        isDestroyed: () => false,
+        getContentBounds: () => ({ width: 794, height: height - 3 }),
+        getSize: () => [800, height],
+        setSize: (width: number, next: number) => {
+          expect(width).toBe(800)
+          height = next
+        },
+        setMinimumSize: vi.fn(),
+        webContents: new MockContents()
+      }
+      manager.detachedWindowMap.set('header', {
+        window,
+        view: { getBounds: () => body, setBounds: (bounds: typeof body) => (body = bounds) }
+      })
+      try {
+        manager.compactWindowHeader = true
+        for (const compact of [false, true, false, true]) {
+          detachedWindowManager.setCompactWindowHeader(compact)
+          expect(body.y).toBe(compact ? 40 : 52)
+          expect(body.height).toBe(539)
+          expect(window.getContentBounds().height).toBe(body.height + body.y)
+        }
+      } finally {
+        manager.compactWindowHeader = original
+        manager.detachedWindowMap.delete('header')
+      }
+    }
+  )
+
   it('collapses only the matching detached titlebar and restores its original size', () => {
     const setContentSize = vi.fn()
     const show = vi.fn()

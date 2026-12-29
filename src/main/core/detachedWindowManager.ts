@@ -114,7 +114,15 @@ class DetachedWindowManager {
         info.window.setWindowButtonPosition(this.resolveTrafficLightPosition(titlebarHeight))
       }
       info.window.setMinimumSize(WINDOW_WIDTH, titlebarHeight)
-      info.window.setContentSize(windowBounds.width, viewBounds.height + titlebarHeight)
+      const targetHeight = viewBounds.height + titlebarHeight
+      if (process.platform === 'win32') {
+        // Preserve the actual non-client inset of the frameless Windows window.
+        // setContentSize can subtract the resize border again on every toggle.
+        const [width, height] = info.window.getSize()
+        info.window.setSize(width, height + targetHeight - windowBounds.height)
+      } else {
+        info.window.setContentSize(windowBounds.width, targetHeight)
+      }
       info.view.setBounds({
         x: 0,
         y: titlebarHeight,
