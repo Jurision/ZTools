@@ -54,6 +54,16 @@ script = once(
   'key:e.key,calc:e,onFocus:',
   'key:e.key,calc:e,computedResult:e.result,onFocus:'
 )
+script = once(
+  script,
+  'className:"result"},t.createElement(nn',
+  'className:"result"},t.createElement("span",{className:"paper-row-grip",draggable:!!e.expression,title:"拖动调整行序"}),t.createElement(nn'
+)
+script = once(
+  script,
+  'if(""===a.result||r[n+1].expression',
+  'if(""===a.result||a.result.includes("；")||r[n+1].expression'
+)
 fs.mkdirSync(output, { recursive: true })
 for (const name of [
   'logo.png',
@@ -68,7 +78,7 @@ for (const name of [
 }
 const manifest = JSON.parse(asar.extractFile(source, 'plugin.json').toString())
 manifest.name = 'calculation-paper-next'
-manifest.version = '0.2.14'
+manifest.version = '0.2.15'
 manifest.pluginName = manifest.title = '计算稿纸（本地历史增强）'
 manifest.description = '保留原版计算稿纸，新增自动保存和日期历史'
 fs.writeFileSync(path.join(output, 'plugin.json'), JSON.stringify(manifest, null, 2))

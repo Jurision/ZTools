@@ -563,7 +563,81 @@
    */
   function protect(history) {
     const locked = !!history.store.current()?.locked
+    for (const grip of document.querySelectorAll('#root .paper-row-grip')) {
+      const editable = !locked && !!grip.closest('.calc')?.querySelector('textarea')?.value.trim()
+      if (grip.draggable !== editable) grip.draggable = editable
+    }
     for (const field of document.querySelectorAll('#root textarea')) field.readOnly = locked
+  }
+  function moveRows(rows, source, target, after) {
+    const from = rows.indexOf(source)
+    if (from < 0 || !source.expression?.trim() || source === target || !rows.includes(target))
+      return rows
+    const next = rows.slice()
+    next.splice(from, 1)
+    const at = next.indexOf(target) + (after && target.expression?.trim() ? 1 : 0)
+    if (at === from) return rows
+    next.splice(at, 0, source)
+    return next
+  }
+  function bindRowDrag(history) {
+    const root = document.getElementById('root')
+    if (!root) return
+    let drag, mark
+    const rowFor = (el) =>
+      history.app.state.calcList.find((row) => row.key === el.querySelector('textarea')?.id)
+    const clearMark = () => {
+      mark?.classList.remove('paper-before', 'paper-after')
+      mark = null
+    }
+    const cancel = () => {
+      clearMark()
+      drag = null
+    }
+    root.addEventListener('dragstart', (event) => {
+      if (!event.target.closest('.paper-row-grip')) return
+      const row = rowFor(event.target.closest('.calc'))
+      const paper = history.store.current()
+      if (paper.locked || !row?.expression?.trim()) {
+        event.preventDefault()
+        return
+      }
+      drag = { paper, row }
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-paper-row', row.key)
+    })
+    function locate(event) {
+      clearMark()
+      if (!drag || drag.paper !== history.store.current() || drag.paper.locked) return
+      const el = event.target.closest('.calc')
+      if (!el) return
+      const target = rowFor(el)
+      if (!target || target === drag.row) return
+      const rect = el.getBoundingClientRect()
+      const after = !!target.expression?.trim() && event.clientY > rect.top + rect.height / 2
+      event.preventDefault()
+      return { el, target, after }
+    }
+    root.addEventListener('dragover', (event) => {
+      const hit = locate(event)
+      if (!hit) return
+      event.dataTransfer.dropEffect = 'move'
+      mark = hit.el
+      mark.classList.add(hit.after ? 'paper-after' : 'paper-before')
+    })
+    root.addEventListener('drop', (event) => {
+      const hit = locate(event)
+      const row = drag?.row
+      cancel()
+      if (!hit) return
+      const app = history.app
+      const rows = moveRows(app.state.calcList, row, hit.target, hit.after)
+      if (rows === app.state.calcList) return
+      recalculate(rows, scope.PaperHistory.evaluate)
+      app.setState({ calcList: rows }, () => history.flush())
+    })
+    document.addEventListener('dragend', cancel, true)
+    scope.addEventListener('blur', cancel)
   }
   /**
    * Mount a narrow date sidebar without replacing original editor markup.
@@ -571,6 +645,7 @@
    * @returns {Function} Feedback renderer.
    */
   function mount(history) {
+    bindRowDrag(history)
     const popup = document.createElement('div')
     popup.id = 'paper-actions'
     popup.hidden = true
@@ -1162,7 +1237,7 @@
           })
           return
         }
-        owner = this
+        owner = this.history.app
         this.historyFeedback = mount(this.history)
         if (this.channel) {
           let timer
@@ -1211,9 +1286,9 @@
   }
   // All scale factors are exact decimal strings. Arithmetic stays in the original engine.
   const fxKey = 'paper.fx.ecb.v1'
-  const hintKey = 'paper.guide.fx.v1'
+  const hintKey = 'paper.guide.rows.v1'
   const money =
-    /^(.+?)\s*(USD|EUR|CNY|RMB|GBP|HKD|JPY|CAD|AUD|SGD|CHF|NZD|INR|KRW|THB|MXN|BRL|TRY|ZAR|IDR|PHP|MYR|PLN|SEK|NOK|DKK|CZK|HUF|RON|ILS|ISK)\s*(?:to|转换为|换算成|转为|转|→|->)\s*([A-Z]{3})$/i
+    /^(.*?)\s*(USD|EUR|CNY|RMB|GBP|HKD|JPY|CAD|AUD|SGD|CHF|NZD|INR|KRW|THB|MXN|BRL|TRY|ZAR|IDR|PHP|MYR|PLN|SEK|NOK|DKK|CZK|HUF|RON|ILS|ISK)(?:\s*(?:to|转换为|换算成|转为|转|→|->)\s*|\s+)([A-Z]{3})$/i
   const code = (s) => s.toUpperCase().replace(/^RMB$/, 'CNY')
   function validTable(data, now) {
     if (data?.base !== 'EUR' || !/^\d{4}-\d{2}-\d{2}$/.test(data.date)) return false
@@ -1232,7 +1307,7 @@
     const rate = (k) => (code(k) === 'EUR' ? 1 : table?.rates[code(k)])
     const a = rate(match[2]),
       b = rate(match[3])
-    return a && b ? '(' + match[1].trim() + ')*' + b + '/' + a : ''
+    return a && b ? '(' + (match[1].trim() || '1') + ')*' + b + '/' + a : ''
   }
   let table,
     pending,
@@ -1253,11 +1328,13 @@
     if (!scope.document?.body || document.getElementById('paper-guide')) return
     try {
       if (scope.localStorage.getItem(hintKey)) return
-    } catch {}
+    } catch {
+      /* Storage may be unavailable. Continue in memory. */
+    }
     const box = document.createElement('aside')
     box.id = 'paper-guide'
     box.textContent =
-      '试试输入 100 USD to CNY 或 2 kg to g。先写「单价=5」，下一行可以直接用「单价×3」。'
+      '输入 usd cny 查汇率。可同一行写「单价=5，数量=6」，下一行写「单价×数量」。拖动等号调整行序。'
     for (const label of ['知道了', '不再显示']) {
       const button = document.createElement('button')
       button.textContent = label
@@ -1266,7 +1343,9 @@
         if (label === '不再显示')
           try {
             scope.localStorage.setItem(hintKey, '1')
-          } catch {}
+          } catch {
+            /* Storage may be unavailable. Continue in memory. */
+          }
         box.remove()
       }
       box.append(button)
@@ -1274,22 +1353,27 @@
     document.body.append(box)
   }
   // Round the displayed monetary amount in decimal, retaining full precision for variables.
-  function moneyDisplay(value) {
+  function moneyDisplay(value, places = 2) {
     const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value)
     if (!match) return value
-    const fraction = (match[3] || '').padEnd(3, '0')
-    const pennies = BigInt(match[2] + fraction.slice(0, 2)) + (fraction[2] >= '5' ? 1n : 0n)
+    const fraction = (match[3] || '').padEnd(places + 1, '0')
+    const pennies =
+      BigInt(match[2] + fraction.slice(0, places)) + (fraction[places] >= '5' ? 1n : 0n)
+    const scale = 10n ** BigInt(places)
     return (
       (pennies && match[1] ? '-' : '') +
-      String(pennies / 100n) +
+      String(pennies / scale) +
       '.' +
-      String(pennies % 100n).padStart(2, '0')
+      String(pennies % scale).padStart(places, '0')
     )
   }
   function ratesFor(rows) {
     if (!scope.document?.body || !owner) return
     let tag = document.getElementById('paper-fx')
-    const requested = rows.map((r) => (r.expression || '').trim().match(money)).filter(Boolean)
+    const requested = rows
+      .flat()
+      .map((entry) => entry.pair)
+      .filter(Boolean)
     if (!requested.length) {
       tag?.remove()
       return
@@ -1300,7 +1384,9 @@
       try {
         const saved = JSON.parse(scope.localStorage.getItem(fxKey))
         if (validTable(saved, now)) table = saved
-      } catch {}
+      } catch {
+        /* Storage may be unavailable. Continue in memory. */
+      }
     }
     if (!tag) {
       tag = document.createElement('button')
@@ -1309,7 +1395,7 @@
       tag.onclick = () => {
         retry = 0
         if (table) table.checked = 0
-        ratesFor(owner.state.calcList)
+        ratesFor(owner.state.calcList.map((row) => statements(row.expression)))
       }
       document.body.append(tag)
     }
@@ -1320,7 +1406,9 @@
           retry = 0
           try {
             scope.localStorage.setItem(fxKey, JSON.stringify(data))
-          } catch {}
+          } catch {
+            /* Storage may be unavailable. Continue in memory. */
+          }
         })
         .catch(() => {
           retry = Date.now() + 60000
@@ -1380,46 +1468,69 @@
   const units = [...measures.keys()].sort((a, b) => b.length - a.length)
   // Original rows are mutable. Reuse results only when the resolved expression still matches.
   const computedRows = new WeakMap()
+  const definitionPattern = /^([\p{L}_][\p{L}_0-9]*)\s*[=＝](?!=)(.*)$/u
+  function statements(raw) {
+    const text = (raw || '').trim()
+    // Split only before another assignment. Preserve function arguments and thousands separators.
+    const parts = definitionPattern.test(text)
+      ? text.split(/[,，;；]\s*(?=[\p{L}_][\p{L}_0-9]*\s*[=＝](?!=))/u)
+      : [text]
+    return parts.map((part) => {
+      const definition = part.trim().match(definitionPattern)
+      const value = definition ? definition[2].trim() : part.trim()
+      return { definition, value, pair: value.match(money) }
+    })
+  }
   function recalculate(rows, evaluate) {
-    ratesFor(rows)
+    const parsed = rows.map((row) => statements(row.expression))
+    ratesFor(parsed)
     const vars = new Map()
-    for (const row of rows) {
-      const raw = (row.expression || '').trim()
-      const definition = raw.match(/^([\p{L}_][\p{L}_0-9]*)\s*[=＝](?!=)(.*)$/u)
-      const value = definition ? definition[2].trim() : raw
-      const parts = value.split(/转换为|换算成|转为|转|→|->|\s+to\s+/i)
-      let expression = value
-      const pair = value.match(money)
-      if (pair) expression = conversion(pair, table)
-      else if (parts.length === 2) {
-        const target = measures.get(parts[1].trim().toLowerCase())
-        const left = parts[0].trim()
-        const unit = units.find((name) => left.toLowerCase().endsWith(name))
-        const source = measures.get(unit)
-        if (source || target)
-          expression =
-            source && target && source.dimension === target.dimension
-              ? '(' + left.slice(0, -unit.length) + ')*' + source.factor + '/' + target.factor
+    for (const [index, row] of rows.entries()) {
+      const entries = parsed[index]
+      const cache = []
+      const values = entries.map(({ definition, value, pair }, slot) => {
+        const parts = value.split(/转换为|换算成|转为|转|→|->|\s+to\s+/i)
+        let expression = value
+        if (pair) expression = conversion(pair, table)
+        else if (parts.length === 2) {
+          const target = measures.get(parts[1].trim().toLowerCase())
+          const left = parts[0].trim()
+          const unit = units.find((name) => left.toLowerCase().endsWith(name))
+          const source = measures.get(unit)
+          if (source || target)
+            expression =
+              source && target && source.dimension === target.dimension
+                ? '(' + left.slice(0, -unit.length) + ')*' + source.factor + '/' + target.factor
+                : ''
+        }
+        expression = expression.replace(/[\p{L}_][\p{L}_0-9]*/gu, (name) =>
+          vars.has(name) ? '(' + vars.get(name) + ')' : name
+        )
+        const cached = computedRows.get(row)?.[slot]
+        const result =
+          cached?.expression === expression && cached.evaluate === evaluate
+            ? cached.result
+            : expression
+              ? evaluate(expression)
               : ''
-      }
-      expression = expression.replace(/[\p{L}_][\p{L}_0-9]*/gu, (name) =>
-        vars.has(name) ? '(' + vars.get(name) + ')' : name
-      )
-      const cached = computedRows.get(row)
-      const result =
-        cached?.expression === expression && cached.evaluate === evaluate
-          ? cached.result
-          : expression
-            ? evaluate(expression)
-            : ''
-      computedRows.set(row, { expression, evaluate, result })
-      row.result = (pair ? moneyDisplay(result) : result).replace(/\d+/, (digits) =>
-        digits.replace(/(\d)(?=(\d{3})+$)/g, '$1,')
-      )
-      if (definition) vars.set(definition[1], result || '!')
+        cache.push({ expression, evaluate, result })
+        if (definition) vars.set(definition[1], result || '!')
+        let display = result
+        if (pair && result) {
+          display = pair[1].trim()
+            ? moneyDisplay(result)
+            : moneyDisplay(result, 8)
+                .replace(/(\.\d*?)0+$/, '$1')
+                .replace(/\.$/, '')
+        }
+        return display.replace(/\d+/, (digits) => digits.replace(/(\d)(?=(\d{3})+$)/g, '$1,'))
+      })
+      computedRows.set(row, cache)
+      row.result = values.length === 1 ? values[0] : values.map((v) => v || '…').join('；')
     }
   }
   scope.PaperHistory = {
+    moveRows,
     moneyDisplay,
     loadRates,
     validTable,
