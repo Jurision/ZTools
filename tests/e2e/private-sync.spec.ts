@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import { expect, test, _electron as electron, type ElectronApplication } from './managed-test'
 import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import http, { type Server as HttpServer } from 'node:http'
@@ -218,7 +218,7 @@ test('可以切换私有部署、登录并开启同步', async ({ browserName: _
     // 始终关闭 Electron、临时服务和明确创建的隔离测试目录。
     await electronApp?.close()
     await stopHttpServer(syncServer)
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })
 
@@ -320,7 +320,7 @@ test('个人中心确认删除账号后退出登录', async ({ browserName: _bro
   } finally {
     // 始终关闭隔离 Electron，并且只清理本用例创建的数据目录。
     await electronApp?.close()
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })
 
@@ -408,7 +408,7 @@ test('个人中心修改密码后退出登录并保留本地账号数据', async
   } finally {
     // 始终关闭 Electron，并清理当前用例创建的隔离数据目录。
     await electronApp?.close()
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })
 
@@ -424,7 +424,7 @@ async function startPrivateSyncServer(): Promise<HttpServer> {
         JSON.stringify({
           isNew: false,
           token: createFutureJwt('private-root'),
-          refreshToken: 'private-refresh-token'
+          refreshToken: 'mock-renew'
         })
       )
       return
@@ -502,7 +502,7 @@ async function openSettingsPlugin(electronApp: ElectronApplication): Promise<voi
   const page = await electronApp.firstWindow()
   const searchInput = page.locator('.search-input')
   await expect(searchInput).toBeVisible()
-  await searchInput.fill('通用设置')
+  await searchInput.fill('>通用设置')
   const result = page.locator('.app-item, .list-item').filter({ hasText: '通用设置' }).first()
   await expect(result).toBeVisible()
   await result.click()

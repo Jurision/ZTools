@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron } from '@playwright/test'
+import { expect, test, _electron as electron } from './managed-test'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'

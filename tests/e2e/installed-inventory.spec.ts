@@ -1,12 +1,18 @@
-import { expect, test, _electron as electron } from '@playwright/test'
+import { expect, test, _electron as electron } from './managed-test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { builtinModules } from 'node:module'
+import { builtinModules, createRequire } from 'node:module'
 import { build } from 'vite'
 
 const projectRoot = path.resolve(__dirname, '../..')
 test.use({ screenshot: 'off', trace: 'off' })
+
+// Vite starts a persistent esbuild service in this worker. Stop its own copy
+// before the process boundary checks for leaked test descendants.
+test.afterEach(async () => {
+  await createRequire(require.resolve('vite'))('esbuild').stop()
+})
 
 test('installed inventory uses real Windows links and SQLite without taking focus', async () => {
   test.skip(process.platform !== 'win32')

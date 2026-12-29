@@ -1,4 +1,4 @@
-import { expect, test, _electron as electron, type ElectronApplication } from '@playwright/test'
+import { expect, test, _electron as electron, type ElectronApplication } from './managed-test'
 import fs from 'node:fs/promises'
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import os from 'node:os'
@@ -600,7 +600,7 @@ test('第三方插件通过宿主 aiChat 流式调用且自行管理工具循环
 
     const page = await electronApp.firstWindow()
     await expect(page.locator('.search-input')).toBeVisible()
-    await page.locator('.search-input').fill('通用设置')
+    await page.locator('.search-input').fill('>通用设置')
     await page.locator('.app-item, .list-item').filter({ hasText: '通用设置' }).first().click()
     await expect
       .poll(() => readSettingsText(electronApp!), { timeout: 15_000 })
@@ -900,7 +900,7 @@ test('第三方插件通过宿主 aiChat 流式调用且自行管理工具循环
         const anthropic = await window.ztools.internal.aiProviders.add(${JSON.stringify({
           name: 'AI Chat Anthropic Provider',
           apiUrl: mock.baseUrl,
-          apiKey: 'anthropic-token',
+          apiKey: 'mock-claude',
           apiFormat: 'anthropic-messages',
           selectedModels: [
             {
@@ -917,7 +917,7 @@ test('第三方插件通过宿主 aiChat 流式调用且自行管理工具循环
         const responses = await window.ztools.internal.aiProviders.add(${JSON.stringify({
           name: 'AI Chat Responses Provider',
           apiUrl: mock.baseUrl,
-          apiKey: 'responses-token',
+          apiKey: 'mock-resp',
           apiFormat: 'openai-responses',
           selectedModels: [
             {
@@ -1000,7 +1000,7 @@ test('第三方插件通过宿主 aiChat 流式调用且自行管理工具循环
     })
 
     expect(mock.requests.find((item) => item.url === '/v1/messages')).toMatchObject({
-      apiKey: 'anthropic-token',
+      apiKey: 'mock-claude',
       body: {
         model: 'claude-e2e',
         max_tokens: 8192,
@@ -1009,7 +1009,7 @@ test('第三方插件通过宿主 aiChat 流式调用且自行管理工具循环
       }
     })
     expect(mock.requests.find((item) => item.url === '/v1/responses')).toMatchObject({
-      authorization: 'Bearer responses-token',
+      authorization: 'Bearer mock-resp',
       body: {
         model: 'gpt-responses-e2e',
         stream: true,
@@ -1062,6 +1062,6 @@ test('第三方插件通过宿主 aiChat 流式调用且自行管理工具循环
     // 先关闭 Electron 释放挂起请求，再关闭模拟服务和临时数据目录。
     await electronApp?.close()
     await closeServer(mock.server)
-    await fs.rm(dataRoot, { recursive: true, force: true })
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 10 })
   }
 })
