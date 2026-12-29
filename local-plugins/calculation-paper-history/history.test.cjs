@@ -825,3 +825,53 @@ test('implicit unit amount and insertion between rows', () => {
   assert.deepEqual(api.moveRows(moved, rows[3], rows[4], true), rows)
   assert.equal(api.moveRows(rows, rows[4], rows[1], false), rows)
 })
+
+test('business fallback is scoped, follows row order and invalidates after reassignment', () => {
+  const api = globalThis.PaperHistory
+  const rows = [
+    '利润',
+    '成本单价=5，单价=6，数量=10',
+    '利润',
+    '数量=2',
+    '利润',
+    '数量=',
+    '利润'
+  ].map((expression) => ({ expression }))
+  const calc = (s) =>
+    ({
+      '(5)*(10)': '50',
+      '(6)*(10)': '60',
+      '(60)-(50)': '10',
+      '(5)*(2)': '10',
+      '(6)*(2)': '12',
+      '(12)-(10)': '2'
+    })[s] || (/^\(?\d+\)?$/.test(s) ? s.replace(/[()]/g, '') : '')
+  api.recalculate(rows, calc)
+  assert.deepEqual(
+    rows.map((r) => r.result),
+    ['', '5；6；10', '10', '2', '2', '', '']
+  )
+  rows.splice(1, 1)
+  api.recalculate(rows, calc)
+  assert.equal(rows[1].result, '')
+})
+
+test('names keep exact custom values and unresolved inputs cannot invent rates or fees', () => {
+  const rows = [
+    '售价=6，单价=5',
+    '售价',
+    '单价',
+    '美元单价',
+    '含运费成本',
+    '扣运费后利润',
+    '汇率=0',
+    '美元单价'
+  ].map((expression) => ({ expression }))
+  globalThis.PaperHistory.recalculate(rows, (s) =>
+    /^\(?\d+\)?$/.test(s) ? s.replace(/[()]/g, '') : ''
+  )
+  assert.deepEqual(
+    rows.map((r) => r.result),
+    ['6；5', '6', '5', '', '', '', '0', '']
+  )
+})

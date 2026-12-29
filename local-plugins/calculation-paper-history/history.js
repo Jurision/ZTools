@@ -1481,7 +1481,124 @@
       return { definition, value, pair: value.match(money) }
     })
   }
+  // Business names are a fallback only. Never persist derived values into the paper.
+  const businessNames = new Map()
+  for (const group of [
+    '出厂价 工厂价 采购价 成本单价 单件成本',
+    '售价 单价 报价 销售单价 客户单价',
+    '加价率',
+    '利润率 毛利率',
+    '数量 件数 qty QTY',
+    '总成本 采购总额',
+    '销售额 总价 订单金额 销售总额',
+    '单件利润 单件毛利',
+    '利润 毛利 总利润 总毛利',
+    '汇率',
+    '美元单价 美元售价 美元报价',
+    '美元总价 美元销售额',
+    '长 箱长',
+    '宽 箱宽',
+    '高 箱高',
+    '每箱装量 每箱数量 装箱数',
+    '箱数 总箱数',
+    '单箱体积',
+    '总体积 总方数 CBM cbm',
+    '运费 总运费',
+    '单件运费 每件运费',
+    '每箱运费 单箱运费',
+    '含运费成本 含运费单件成本',
+    '含运费总成本',
+    '扣运费后利润 扣运费后毛利'
+  ]) {
+    const names = group.split(' ')
+    for (const name of names) businessNames.set(name, names[0])
+  }
+  const positiveInputs = new Set(['数量', '箱数', '每箱装量', '长', '宽', '高', '汇率'])
+  const ratioNames = new Set(['加价率', '利润率'])
+  // Evaluate with the original decimal calculator. Rules are ordered by preference.
+  const relations = new Map(
+    Object.entries({
+      售价: ['出厂价*(1+加价率)', '出厂价/(1-利润率)', '美元单价*汇率', '销售额/数量'],
+      出厂价: ['售价/(1+加价率)', '售价*(1-利润率)', '总成本/数量'],
+      单件利润: ['售价-出厂价'],
+      加价率: ['单件利润/出厂价'],
+      利润率: ['单件利润/售价'],
+      总成本: ['出厂价*数量'],
+      销售额: ['售价*数量', '美元总价*汇率'],
+      利润: ['销售额-总成本'],
+      美元单价: ['售价/汇率'],
+      美元总价: ['销售额/汇率', '美元单价*数量'],
+      箱数: ['ceil(数量/每箱装量)'],
+      单箱体积: ['长*宽*高/1000000'],
+      总体积: ['单箱体积*箱数'],
+      运费: ['单件运费*数量', '每箱运费*箱数'],
+      单件运费: ['运费/数量'],
+      每箱运费: ['运费/箱数'],
+      含运费成本: ['出厂价+单件运费'],
+      含运费总成本: ['总成本+运费'],
+      扣运费后利润: ['利润-运费']
+    })
+  )
+  function businessScope(evaluate) {
+    const explicit = new Map()
+    const derived = new Map()
+    const sources = new Map()
+    const resolving = new Set()
+    function resolve(key) {
+      if (explicit.has(key)) return explicit.get(key)
+      if (derived.has(key)) return derived.get(key)
+      if (resolving.has(key)) return ''
+      resolving.add(key)
+      try {
+        for (const rule of relations.get(key) || []) {
+          let valid = true
+          const formula = rule.replace(/[\u4e00-\u9fff]+/g, (dep) => {
+            if (!valid) return ''
+            const raw = resolve(dep)
+            const n = Number(raw)
+            if (
+              !raw ||
+              !Number.isFinite(n) ||
+              (positiveInputs.has(dep) && n <= 0) ||
+              (dep === '利润率' && n >= 1) ||
+              (dep === '加价率' && n <= -1) ||
+              (rule.includes('/' + dep) && !n)
+            )
+              valid = false
+            return '(' + raw + ')'
+          })
+          if (!valid) continue
+          const value = evaluate(formula)
+          if (value && Number.isFinite(Number(value))) {
+            derived.set(key, value)
+            return value
+          }
+        }
+        return ''
+      } finally {
+        resolving.delete(key)
+      }
+    }
+    return {
+      assign(name, value) {
+        const key = businessNames.get(name)
+        if (!key) return
+        // Different explicitly assigned aliases may mean different things on an old sheet.
+        // Keep both usable verbatim but do not select one silently for other formulas.
+        if (!sources.has(key)) sources.set(key, new Map())
+        const group = sources.get(key)
+        group.set(name, value)
+        explicit.set(key, new Set(group.values()).size === 1 ? value : '')
+        derived.clear()
+      },
+      read(name) {
+        const key = businessNames.get(name)
+        return key ? resolve(key) : ''
+      }
+    }
+  }
   function recalculate(rows, evaluate) {
+    const business = businessScope(evaluate)
     const parsed = rows.map((row) => statements(row.expression))
     ratesFor(parsed)
     const vars = new Map()
@@ -1490,7 +1607,7 @@
       const cache = []
       const values = entries.map(({ definition, value, pair }, slot) => {
         const parts = value.split(/转换为|换算成|转为|转|→|->|\s+to\s+/i)
-        let expression = value
+        let expression = value.replaceAll('％', '%')
         if (pair) expression = conversion(pair, table)
         else if (parts.length === 2) {
           const target = measures.get(parts[1].trim().toLowerCase())
@@ -1503,9 +1620,10 @@
                 ? '(' + left.slice(0, -unit.length) + ')*' + source.factor + '/' + target.factor
                 : ''
         }
-        expression = expression.replace(/[\p{L}_][\p{L}_0-9]*/gu, (name) =>
-          vars.has(name) ? '(' + vars.get(name) + ')' : name
-        )
+        expression = expression.replace(/[\p{L}_][\p{L}_0-9]*/gu, (name) => {
+          const raw = vars.get(name) || business.read(name)
+          return raw ? '(' + raw + ')' : name
+        })
         const cached = computedRows.get(row)?.[slot]
         const result =
           cached?.expression === expression && cached.evaluate === evaluate
@@ -1514,8 +1632,20 @@
               ? evaluate(expression)
               : ''
         cache.push({ expression, evaluate, result })
-        if (definition) vars.set(definition[1], result || '!')
+        if (definition) {
+          vars.set(definition[1], result || '!')
+          business.assign(definition[1], result)
+        }
         let display = result
+        const ratio = businessNames.get(definition?.[1] || value)
+        if (result && ratioNames.has(ratio)) {
+          const percent = evaluate('(' + result + ')*100')
+          if (percent)
+            display =
+              moneyDisplay(percent)
+                .replace(/(\.\d*?)0+$/, '$1')
+                .replace(/\.$/, '') + '%'
+        }
         if (pair && result) {
           display = pair[1].trim()
             ? moneyDisplay(result)

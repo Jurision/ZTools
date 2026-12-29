@@ -233,6 +233,90 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
     expect(await inPaper(app!, 'PaperHistory.active.store.current().calcList[1].expression')).toBe(
       'usd cny'
     )
+    await enterFormula(1, '出厂价=5，数量=10000，加价率=30%')
+    await enterFormula(2, '利润')
+    await enterFormula(3, '毛利率')
+    await expect.poll(results).toBe('6.4|5；10,000；30%|15,000|23.08%|')
+    await enterFormula(1, '出厂价=5，数量=10000，售价=6')
+    await expect.poll(results).toBe('6.4|5；10,000；6|10,000|16.67%|')
+    const checkPaper = async (expressions: string[], expected: string[]) => {
+      const actual = await inPaper(
+        app!,
+        `(()=>{const rows=${JSON.stringify(expressions)}.map(expression=>({expression}));PaperHistory.recalculate(rows,PaperHistory.evaluate);return rows.map(r=>r.result)})()`
+      )
+      expect(actual).toEqual(expected)
+    }
+    await checkPaper(
+      [
+        '采购价=5，毛利率=20％',
+        '单价',
+        '加价率',
+        '数量=10000，运费=200',
+        '销售额',
+        '总成本',
+        '单件利润',
+        '利润-运费',
+        '利润×0.8',
+        '销售额÷数量',
+        '扣运费后利润',
+        '含运费成本'
+      ],
+      [
+        '5；20%',
+        '6.25',
+        '25%',
+        '10,000；200',
+        '62,500',
+        '50,000',
+        '1.25',
+        '12,300',
+        '10,000',
+        '6.25',
+        '12,300',
+        '5.02'
+      ]
+    )
+    await checkPaper(
+      [
+        '报价=10，利润率=30%',
+        '工厂价',
+        '单件利润',
+        '汇率=usd cny',
+        '美元单价',
+        '件数=16',
+        '美元总价'
+      ],
+      ['10；30%', '7', '3', '6.4', '1.5625', '16', '25']
+    )
+    await checkPaper(
+      ['长=60，宽=40，高=30，箱数=100', '单箱体积', '总体积', '运费=500', '每箱运费'],
+      ['60；40；30；100', '0.072', '7.2', '500', '5']
+    )
+    await checkPaper(
+      ['qty=10001，每箱装量=200', '箱数', '汇率=6.4，美元单价=2', '销售单价', '订单金额'],
+      ['10,001；200', '51', '6.4；2', '12.8', '128,012.8']
+    )
+    await checkPaper(
+      ['售价=0，数量=0，运费=4', '单件运费', '美元单价', '利润率', '利润', '汇率=0', '美元单价'],
+      ['0；0；4', '', '', '', '', '0', '']
+    )
+    await checkPaper(
+      ['成本单价=5，单价=4，数量=10', '利润', '利润率', '加价率', '运费=20', '扣运费后利润'],
+      ['5；4；10', '-10', '-25%', '-20%', '20', '-30']
+    )
+    await checkPaper(
+      ['报价=5，单价=7，数量=10', '销售额', '报价×数量', '单价×数量'],
+      ['5；7；10', '', '50', '70']
+    )
+    await checkPaper(
+      ['售价=3，出厂价=2，数量=300', '利润率', 'round(利润率×销售额,2)', '数量=600', '利润'],
+      ['3；2；300', '33.33%', '300', '600', '600']
+    )
+    await checkPaper(
+      ['出厂价=5，利润率=100%', '售价', '售价=6，数量=10', '利润', '利润=4', '利润×2'],
+      ['5；100%', '', '6；10', '10', '4', '8']
+    )
+
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((win) => win.isVisible())
