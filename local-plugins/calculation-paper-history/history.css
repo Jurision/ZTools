@@ -388,3 +388,30 @@ body.paper-history-hidden {
 #paper-guide button {
   pointer-events: auto;
 }
+
+#root .calc .result::before {
+  content: none;
+}
+.paper-row-grip {
+  display: inline-block;
+  margin-right: 8px;
+  color: #888;
+  font-size: 42px;
+  user-select: none;
+  cursor: default;
+}
+.paper-row-grip::before {
+  content: '=';
+}
+.paper-row-grip[draggable='true'] {
+  cursor: grab;
+}
+.paper-row-grip[draggable='true']:hover {
+  color: #4089e6;
+}
+#root .calc.paper-before {
+  box-shadow: inset 0 2px #4089e6;
+}
+#root .calc.paper-after {
+  box-shadow: inset 0 -2px #4089e6;
+}

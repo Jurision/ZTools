@@ -134,7 +134,7 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
       })
     })
     await inPaper(app!, `window.PaperHistory.active.flush();true`)
-    const menu = async (label: string) =>
+    const menu = async (label: string): Promise<boolean> =>
       inPaper(
         app!,
         `(()=>{
@@ -172,7 +172,7 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
       .poll(() => inPaper(app!, 'document.querySelector(".calc .result").textContent'))
       .toContain('300,000')
 
-    const enterFormula = async (index: number, value: string) => {
+    const enterFormula = async (index: number, value: string): Promise<void> => {
       await inPaper(
         app!,
         `(()=>{
@@ -204,6 +204,35 @@ test('Enter on a quick calculation continues it as a row of the calculation pape
     })()`
       )
     ).toEqual(['2.35', '5,000', '600', '12,350', '100', '0.5', '10,000', '2,000', '', '15,600'])
+    await inPaper(
+      app!,
+      "localStorage.setItem('paper.fx.ecb.v1',JSON.stringify({base:'EUR',date:new Date().toISOString().slice(0,10),rates:{USD:1.25,CNY:8},checked:Date.now()}))"
+    )
+    await enterFormula(0, 'usd to cny')
+    await enterFormula(1, '单价=5，出厂价=6')
+    await inPaper(
+      app!,
+      "document.querySelectorAll('.calc textarea')[1].dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}))"
+    )
+    expect(await inPaper(app!, "document.querySelectorAll('.calc textarea')[2].value")).toBe('')
+    await enterFormula(2, '单价*出厂价')
+    await enterFormula(3, 'usd cny')
+    const results = (): Promise<string> =>
+      inPaper(
+        app!,
+        '[...document.querySelectorAll(".calc .result")].map(el=>el.textContent).join("|")'
+      )
+    await expect.poll(results).toBe('6.4|5；6|30|6.4|')
+    await enterFormula(1, '单价=4, 出厂价=单价+2')
+    await expect.poll(results).toBe('6.4|4；6|24|6.4|')
+    await inPaper(
+      app!,
+      "(()=>{const els=document.querySelectorAll('.calc'), grip=els[3].querySelector('.paper-row-grip'), dataTransfer=new DataTransfer();for(const [type,el] of [['dragstart',grip],['dragover',els[1]],['drop',els[1]],['dragend',grip]])el.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer,clientY:els[1].getBoundingClientRect().top+1}));})()"
+    )
+    await expect.poll(results).toBe('6.4|6.4|4；6|24|')
+    expect(await inPaper(app!, 'PaperHistory.active.store.current().calcList[1].expression')).toBe(
+      'usd cny'
+    )
     expect(
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().some((win) => win.isVisible())

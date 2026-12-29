@@ -808,3 +808,20 @@ test('FX rounds decimal amounts without changing the ordinary calculator', () =>
   assert.equal(display('-999.999'), '-1000.00')
   assert.equal(display(''), '')
 })
+
+test('implicit unit amount and insertion between rows', () => {
+  const api = globalThis.PaperHistory
+  for (const text of ['usd to cny', 'USD CNY', 'Usd   rmb', 'usd→CNY']) {
+    assert.equal(
+      api.conversion(text.match(api.money), { rates: { USD: 1.25, CNY: 8 } }),
+      '(1)*8/1.25'
+    )
+  }
+  assert.equal('USDCNY'.match(api.money), null)
+  const rows = ['a', 'b', 'c', 'd', ''].map((expression) => ({ expression, remark: expression }))
+  const moved = api.moveRows(rows, rows[3], rows[1], false)
+  assert.equal(moved.map((x) => x.remark).join(''), 'adbc')
+  assert.deepEqual(api.moveRows(moved, rows[3], rows[2], true), rows)
+  assert.deepEqual(api.moveRows(moved, rows[3], rows[4], true), rows)
+  assert.equal(api.moveRows(rows, rows[4], rows[1], false), rows)
+})
