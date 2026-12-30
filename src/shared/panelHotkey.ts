@@ -72,3 +72,54 @@ export function parsePanelHotkey(
     name: path === 'Win+Ctrl+O' ? '屏幕键盘' : path
   }
 }
+
+export const maxPanelSteps = 8
+export const maxPanelDelay = 5000
+export interface PanelKeyStep {
+  chord: string
+  delay: number
+}
+
+/**
+ * Keep existing chord identities intact. Only the gaps between keys are stored.
+ * @param steps Ordered chords with their post-key waits in milliseconds.
+ * @returns Stable shortcut identity including the timing.
+ */
+export function panelKeyPath(steps: PanelKeyStep[]): string {
+  if (steps.length === 1) return steps[0].chord
+  return (
+    'seq:' +
+    steps.map((step, i) => step.chord + (i === steps.length - 1 ? '' : '@' + step.delay)).join(';')
+  )
+}
+
+/**
+ * Validate stored sequences and editor drafts with the same chord allowlist.
+ * @param value Saved identity or untrusted editor input.
+ * @returns Canonical identity and steps, or null if any step is malformed.
+ */
+export function parsePanelKeys(
+  value: unknown
+): { steps: PanelKeyStep[]; path: string; name: string } | null {
+  if (typeof value !== 'string' || value.length > 512) return null
+  const sequence = value.startsWith('seq:')
+  const raw = sequence ? value.slice(4).split(';') : [value]
+  if (sequence && (raw.length < 2 || raw.length > maxPanelSteps)) return null
+  const steps: PanelKeyStep[] = []
+  for (const [i, part] of raw.entries()) {
+    const pieces = part.split('@')
+    const last = i === raw.length - 1
+    if (pieces.length !== (last ? 1 : 2)) return null
+    const key = parsePanelHotkey(pieces[0])
+    const delay = last ? 0 : Number(pieces[1])
+    if (!key || (!last && !/^(0|[1-9][0-9]{0,3})$/.test(pieces[1])) || delay > maxPanelDelay)
+      return null
+    steps.push({ chord: key.path, delay })
+  }
+  const path = panelKeyPath(steps)
+  return {
+    steps,
+    path,
+    name: sequence ? steps.map((step) => step.chord).join(' → ') : parsePanelHotkey(path)!.name
+  }
+}

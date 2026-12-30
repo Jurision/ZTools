@@ -58,6 +58,41 @@
         </template>
       </template>
       <template v-if="kind === 'hotkey'">
+        <div v-if="steps.length > 1" class="steps">
+          <div
+            v-for="(step, i) in steps"
+            :key="step.id"
+            class="step"
+            @dragover.prevent
+            @drop.prevent.stop="moveStep(i)"
+          >
+            <span
+              draggable="true"
+              title="拖动排序"
+              @dragstart.stop="dragIndex = i"
+              @dragend="dragIndex = -1"
+              >⠿</span
+            >
+            <button type="button" :aria-pressed="selected === step.id" @click="selected = step.id">
+              {{ i + 1 }}. {{ step.chord }}
+            </button>
+            <template v-if="i < steps.length - 1">
+              <input
+                v-model.number="step.delay"
+                type="number"
+                required
+                min="0"
+                :max="maxPanelDelay"
+                :aria-label="'第' + (i + 1) + '步后延迟'"
+              />
+              毫秒
+            </template>
+            <span v-else class="last-step"></span>
+            <button type="button" :aria-label="'删除第' + (i + 1) + '步'" @click="removeStep(i)">
+              ×
+            </button>
+          </div>
+        </div>
         <div class="modifiers" role="group" aria-label="修饰键">
           <button type="button" :aria-pressed="!mods.length" @click="selectSingleKey">单键</button>
           <button
@@ -104,7 +139,10 @@
             </button>
           </div>
         </div>
-        <label
+        <button v-if="steps.length < maxPanelSteps" type="button" class="add-step" @click="addStep">
+          ＋ 添加下一步
+        </button>
+        <label v-if="steps.length === 1"
           >执行方式<select v-if="windowOnlyKeys.has(combination)" disabled>
             <option>当前窗口快捷键</option></select
           ><select v-else v-model="hotkeyMode">
@@ -113,9 +151,10 @@
             <option value="window">当前窗口快捷键</option>
           </select></label
         >
-        <small>点击图标发送 {{ combination }}</small>
+        <small v-if="steps.length === 1">点击图标发送 {{ combination }}</small>
         <small v-if="collision" role="status" style="color: #ce7300">{{ collision }}</small>
-        <small v-if="windowOnlyKeys.has(combination)">焦点回到原窗口后发送。</small>
+        <small v-if="steps.length > 1">连续按键仅发到原窗口，切换窗口后停止。</small>
+        <small v-else-if="windowOnlyKeys.has(combination)">焦点回到原窗口后发送。</small>
         <small v-else-if="hotkeyMode === 'global'">直接触发系统或常驻应用，不等待原窗口。</small>
         <small v-else-if="hotkeyMode === 'window'"
           >仅在焦点回到原窗口后发送，适合复制、粘贴。</small
@@ -151,6 +190,10 @@ import {
   windowOnlyKeys,
   panelKeys,
   keyboardIcon,
+  parsePanelKeys,
+  panelKeyPath,
+  maxPanelSteps,
+  maxPanelDelay,
   parsePanelHotkey
 } from '../../../shared/panelHotkey'
 
@@ -175,8 +218,64 @@ async function checkBindings(): Promise<void> {
   )
 }
 const isWindows = window.ztools.getPlatform() === 'win32'
-const mods = ref<string[]>(['Win', 'Ctrl'])
-const primary = ref('O')
+let nextId = 0
+const steps = ref([{ id: 0, chord: 'Win+Ctrl+O', delay: 150 }])
+const selected = ref(0)
+const dragIndex = ref(-1)
+const current = computed(
+  () => steps.value.find((step) => step.id === selected.value) ?? steps.value[0]
+)
+const combination = computed(() => current.value.chord)
+const pathForKeys = computed(() => panelKeyPath(steps.value))
+const primary = computed({
+  get: () => combination.value.split('+').pop()!,
+  set: (key: string) => {
+    current.value.chord = [...mods.value, key].join('+')
+  }
+})
+const mods = computed({
+  get: () => combination.value.split('+').slice(0, -1),
+  set: (values: string[]) => {
+    current.value.chord = [...panelModifiers.filter((m) => values.includes(m)), primary.value].join(
+      '+'
+    )
+  }
+})
+/**
+ * Edit the appended key immediately, with Enter as the default follow-up.
+ * @returns No value.
+ */
+function addStep(): void {
+  if (steps.value.length >= maxPanelSteps) return
+  steps.value.push({ id: ++nextId, chord: 'Enter', delay: 150 })
+  selected.value = nextId
+  keysOpen.value = false
+  error.value = ''
+}
+/**
+ * Keep at least one editable step.
+ * @param i Position to delete.
+ * @returns No value.
+ */
+function removeStep(i: number): void {
+  if (steps.value.length <= 1) return
+  const [removed] = steps.value.splice(i, 1)
+  if (selected.value === removed.id)
+    selected.value = steps.value[Math.min(i, steps.value.length - 1)].id
+  error.value = ''
+}
+/**
+ * Move the chord and its trailing delay together, keeping the active editor.
+ * @param i Drop position.
+ * @returns No value.
+ */
+function moveStep(i: number): void {
+  const from = dragIndex.value
+  dragIndex.value = -1
+  if (from < 0 || from >= steps.value.length || from === i) return
+  const [moving] = steps.value.splice(from, 1)
+  steps.value.splice(i, 0, moving)
+}
 const keysOpen = ref(false)
 const keyTrigger = ref<HTMLButtonElement>()
 const keyList = ref<HTMLDivElement>()
@@ -252,9 +351,7 @@ function navigateKeys(event: KeyboardEvent): void {
   options[next[event.key]]?.focus()
 }
 const hotkeyMode = ref<HotkeyMode>('auto')
-const combination = computed(() =>
-  [...panelModifiers.filter((m) => mods.value.includes(m)), primary.value].join('+')
-)
+
 /**
  * Clear the chord and start with Tab when the current key requires modifiers.
  * @returns No value.
@@ -312,9 +409,7 @@ const matches = computed(() =>
 const url = computed(() => (kind.value === 'website' ? parsePanelWebsite(target.value) : null))
 const defaultName = computed(
   () =>
-    (kind.value === 'hotkey'
-      ? parsePanelHotkey(combination.value)?.name || combination.value
-      : '') ||
+    (kind.value === 'hotkey' ? parsePanelKeys(pathForKeys.value)?.name || combination.value : '') ||
     original.value?.name ||
     appChoice.value?.name ||
     url.value?.hostname ||
@@ -345,9 +440,14 @@ function open(selection: string, destination?: string, entry?: Editable, initial
   folderId.value = destination
   if (isWindows) void checkBindings().catch(() => {})
   kind.value = entry?.type === 'panel-hotkey' ? 'hotkey' : (initialKind ?? 'website')
-  const keys = (kind.value === 'hotkey' ? entry?.path : 'Win+Ctrl+O')?.split('+') ?? []
-  primary.value = keys.pop() || 'O'
-  mods.value = keys
+  const plan = parsePanelKeys(kind.value === 'hotkey' ? entry?.path : undefined)
+  steps.value = (plan?.steps ?? [{ chord: 'Win+Ctrl+O', delay: 150 }]).map((step, i, all) => ({
+    id: ++nextId,
+    chord: step.chord,
+    delay: i === all.length - 1 ? 150 : step.delay
+  }))
+  selected.value = steps.value[0].id
+  dragIndex.value = -1
   hotkeyMode.value = entry?.hotkeyMode ?? 'auto'
   target.value = selection && parsePanelWebsite(selection) ? selection.trim() : ''
   name.value = entry?.panelName ?? (kind.value === 'hotkey' ? '' : (entry?.name ?? ''))
@@ -481,6 +581,22 @@ async function browse(choice: 'file' | 'folder' | 'app' | 'icon'): Promise<void>
  */
 async function save(): Promise<void> {
   if (busy.value || pickingIcon.value) return
+  if (kind.value === 'hotkey') {
+    for (const [i, step] of steps.value.entries()) {
+      if (!parsePanelHotkey(step.chord)) {
+        selected.value = step.id
+        error.value = '第' + (i + 1) + '步请选择有效单键或组合键'
+        return
+      }
+      if (
+        i < steps.value.length - 1 &&
+        (!Number.isInteger(step.delay) || step.delay < 0 || step.delay > maxPanelDelay)
+      ) {
+        error.value = '延迟请输入 0 到 5000 的整数毫秒'
+        return
+      }
+    }
+  }
   if (!original.value && kind.value === 'website' && !url.value) {
     error.value = '请输入有效的网页地址'
     addressInput.value?.focus()
@@ -497,11 +613,11 @@ async function save(): Promise<void> {
       kind: kind.value,
       hotkeyMode:
         kind.value === 'hotkey'
-          ? windowOnlyKeys.has(combination.value)
+          ? steps.value.length > 1 || windowOnlyKeys.has(combination.value)
             ? 'window'
             : hotkeyMode.value
           : undefined,
-      path: kind.value === 'hotkey' ? combination.value : target.value,
+      path: kind.value === 'hotkey' ? pathForKeys.value : target.value,
       name: name.value,
       icon: icon.value,
       folderId: folderId.value,
@@ -584,6 +700,39 @@ button {
 }
 button:hover {
   background: var(--hover-bg);
+}
+.steps {
+  display: grid;
+  gap: 4px;
+}
+.step {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 64px auto 26px;
+  align-items: center;
+  gap: 4px;
+}
+.step [draggable] {
+  cursor: grab;
+  user-select: none;
+  font-size: 16px;
+}
+.step button[aria-pressed] {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+.step button[aria-pressed='true'] {
+  color: white;
+  background: var(--primary-color);
+}
+.last-step {
+  grid-column: 3/5;
+}
+.add-step {
+  justify-self: start;
+  border: none;
+  color: var(--primary-color);
 }
 .primary-picker {
   display: grid;

@@ -296,6 +296,9 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
       await dialog.getByRole('button', { name: '单键', exact: true }).click()
       await chooseTabWithMouse(dialog)
       await expect(dialog.getByLabel('执行方式')).toBeDisabled()
+      await dialog.getByText('＋ 添加下一步').click()
+      await expect(dialog.getByLabel('第1步后延迟')).toHaveValue('150')
+      await dialog.getByLabel('删除第2步').click()
       await dialog.getByRole('button', { name: '保存' }).click()
       await expect(root.locator('.grid-item').filter({ hasText: 'Tab' })).toBeAttached()
       const pins = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
@@ -1199,7 +1202,10 @@ test('wheel saves independent directions and launches once on release without ta
       await dialog.getByRole('menuitem', { name: '编辑名称和图标' }).click()
       await expect(form.getByRole('button', { name: '主键' })).toContainText('Tab')
       await chooseTabWithMouse(form)
+      await form.getByText('＋ 添加下一步').click()
+      await form.getByLabel('第1步后延迟').fill('175')
       await form.getByText('保存', { exact: true }).click()
+      await expect(slot(4)).toHaveAttribute('title', 'Tab → Enter')
       await slot(6).click()
     }
     await dialog.getByText('手感与大小').click()
@@ -1307,7 +1313,11 @@ test('wheel saves independent directions and launches once on release without ta
     expect(saved).toHaveLength(8)
     expect(saved[0]).toBeNull()
     if (process.platform === 'win32')
-      expect(saved[4]).toMatchObject({ type: 'panel-hotkey', path: 'Tab', hotkeyMode: 'window' })
+      expect(saved[4]).toMatchObject({
+        type: 'panel-hotkey',
+        path: 'seq:Tab@175;Enter',
+        hotkeyMode: 'window'
+      })
     expect(saved[1].hotkeyMode).toBe('global')
     expect(saved[2].name).toBe('Docs')
     expect(saved[2].panelIcon).toMatch(/^data:image\/png;base64,/)
