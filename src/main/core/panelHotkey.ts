@@ -1,4 +1,4 @@
-import { parsePanelHotkey, parseHotkeyMode } from '../../shared/panelHotkey'
+import { parsePanelHotkey, parseHotkeyMode, windowOnlyKeys } from '../../shared/panelHotkey'
 import type { PanelEntry } from './superPanelShortcuts'
 
 interface Focus {
@@ -40,7 +40,10 @@ export async function sendPanelHotkey(
   const target = handle && handle !== io.panelHandle ? handle : undefined
   // Explicit global bindings do not need a destination. With no target, auto
   // may dispatch a Windows chord but must never type into an unrelated application.
-  if (mode === 'global' || (mode === 'auto' && !target && parsed.modifiers.includes('win'))) {
+  if (
+    (mode === 'global' && !windowOnlyKeys.has(path)) ||
+    (mode === 'auto' && !target && parsed.modifiers.includes('win'))
+  ) {
     const sent = io.tap(parsed.key, ...parsed.modifiers)
     if (sent) io.hide()
     return sent

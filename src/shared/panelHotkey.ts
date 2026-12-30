@@ -10,6 +10,16 @@ export function parseHotkeyMode(value: unknown): HotkeyMode | null {
   return value === 'global' || value === 'window' || value === 'auto' ? value : null
 }
 
+export const windowOnlyKeys = new Set([
+  'Tab',
+  'Enter',
+  'Escape',
+  'Space',
+  'Left',
+  'Right',
+  'Up',
+  'Down'
+])
 export const panelModifiers = ['Win', 'Ctrl', 'Alt', 'Shift']
 export const panelKeys = [
   ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
@@ -49,7 +59,11 @@ export function parsePanelHotkey(
   const key = parts.pop()
   if (!key || !panelKeys.includes(key)) return null
   const mods = panelModifiers.filter((m) => parts.includes(m))
-  if (mods.length !== parts.length || (!mods.length && !/^F\d+$/.test(key))) return null
+  if (
+    mods.length !== parts.length ||
+    (!mods.length && !windowOnlyKeys.has(key) && !/^F\d+$/.test(key))
+  )
+    return null
   const path = [...mods, key].join('+')
   return {
     path,

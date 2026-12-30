@@ -5,7 +5,7 @@
     :aria-labelledby="submitWheel ? 'wheel-shortcut-heading' : 'editor-heading'"
     @keydown.stop
   >
-    <form @submit.prevent="save" novalidate>
+    <form novalidate @submit.prevent="save">
       <strong :id="submitWheel ? 'wheel-shortcut-heading' : 'editor-heading'">{{
         original ? '编辑快捷方式' : '添加快捷方式'
       }}</strong>
@@ -59,6 +59,7 @@
       </template>
       <template v-if="kind === 'hotkey'">
         <div class="modifiers" role="group" aria-label="修饰键">
+          <button type="button" :aria-pressed="!mods.length" @click="selectSingleKey">单键</button>
           <button
             v-for="mod in panelModifiers"
             :key="mod"
@@ -69,13 +70,44 @@
             {{ mod }}
           </button>
         </div>
+        <!-- Native popups can extend beyond the panel's outside-click boundary. -->
+        <div class="primary-picker" @keydown="navigateKeys" @focusout="leaveKeys">
+          主键
+          <button
+            ref="keyTrigger"
+            type="button"
+            aria-label="主键"
+            aria-haspopup="listbox"
+            :aria-expanded="keysOpen"
+            @click="toggleKeys"
+          >
+            {{ primary }}<span aria-hidden="true">⌄</span>
+          </button>
+          <div
+            v-if="keysOpen"
+            ref="keyList"
+            class="primary-list"
+            role="listbox"
+            aria-label="主键列表"
+            @wheel.stop
+          >
+            <button
+              v-for="key in panelKeys"
+              :key="key"
+              type="button"
+              role="option"
+              :aria-selected="primary === key"
+              tabindex="-1"
+              @click="pickKey(key)"
+            >
+              {{ key }}
+            </button>
+          </div>
+        </div>
         <label
-          >主键<select v-model="primary" @change="error = ''">
-            <option v-for="key in panelKeys" :key="key">{{ key }}</option>
-          </select></label
-        >
-        <label
-          >执行方式<select v-model="hotkeyMode">
+          >执行方式<select v-if="windowOnlyKeys.has(combination)" disabled>
+            <option>当前窗口快捷键</option></select
+          ><select v-else v-model="hotkeyMode">
             <option value="auto">自动（推荐）</option>
             <option value="global">全局快捷键</option>
             <option value="window">当前窗口快捷键</option>
@@ -83,7 +115,8 @@
         >
         <small>点击图标发送 {{ combination }}</small>
         <small v-if="collision" role="status" style="color: #ce7300">{{ collision }}</small>
-        <small v-if="hotkeyMode === 'global'">直接触发系统或常驻应用，不等待原窗口。</small>
+        <small v-if="windowOnlyKeys.has(combination)">焦点回到原窗口后发送。</small>
+        <small v-else-if="hotkeyMode === 'global'">直接触发系统或常驻应用，不等待原窗口。</small>
         <small v-else-if="hotkeyMode === 'window'"
           >仅在焦点回到原窗口后发送，适合复制、粘贴。</small
         >
@@ -115,6 +148,7 @@ import { parsePanelWebsite, makePanelWebsite } from '../../../shared/superPanelW
 import {
   type HotkeyMode,
   panelModifiers,
+  windowOnlyKeys,
   panelKeys,
   keyboardIcon,
   parsePanelHotkey
@@ -134,7 +168,7 @@ const collision = computed(() =>
 /** Read only local shortcut assignments when opening this editor.
  * @returns Completion of the advisory check.
  */
-async function checkBindings() {
+async function checkBindings(): Promise<void> {
   const keys = ['settings-general', 'global-shortcuts', 'app-shortcuts', mouseKey]
   bindings.value = Object.fromEntries(
     await Promise.all(keys.map(async (key) => [key, await window.ztools.dbGet(key)]))
@@ -143,10 +177,93 @@ async function checkBindings() {
 const isWindows = window.ztools.getPlatform() === 'win32'
 const mods = ref<string[]>(['Win', 'Ctrl'])
 const primary = ref('O')
+const keysOpen = ref(false)
+const keyTrigger = ref<HTMLButtonElement>()
+const keyList = ref<HTMLDivElement>()
+
+/**
+ * Keep the scrollable choices inside the dialog even on short panels.
+ * @returns Completion after Vue renders the choices.
+ */
+async function toggleKeys(): Promise<void> {
+  keysOpen.value = !keysOpen.value
+  await nextTick()
+  const list = keyList.value
+  if (!list) return
+  list.scrollIntoView({ block: 'nearest' })
+  list.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus()
+}
+
+/**
+ * Commit only the clicked key, leaving the editor open for saving.
+ * @param key Key from the validated list.
+ * @returns No value.
+ */
+function pickKey(key: string): void {
+  primary.value = key
+  error.value = ''
+  keysOpen.value = false
+  keyTrigger.value?.focus()
+}
+
+/**
+ * Ignore temporary focus loss while interacting with the scrollbar.
+ * @param event Focus transition within the form.
+ * @returns No value.
+ */
+function leaveKeys(event: FocusEvent): void {
+  if (
+    event.relatedTarget instanceof Node &&
+    !(event.currentTarget as HTMLElement).contains(event.relatedTarget)
+  )
+    keysOpen.value = false
+}
+
+/**
+ * Support keyboard browsing without submitting the shortcut or closing the panel.
+ * @param event Picker key press.
+ * @returns No value.
+ */
+function navigateKeys(event: KeyboardEvent): void {
+  if (!keysOpen.value) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      void toggleKeys()
+    }
+    return
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    keysOpen.value = false
+    keyTrigger.value?.focus()
+    return
+  }
+  const options = Array.from(keyList.value?.querySelectorAll('button') ?? [])
+  const index = options.indexOf(event.target as HTMLButtonElement)
+  const next: Record<string, number> = {
+    ArrowUp: index - 1,
+    ArrowDown: index + 1,
+    Home: 0,
+    End: options.length - 1
+  }
+  if (typeof next[event.key] !== 'number') return
+  event.preventDefault()
+  options[next[event.key]]?.focus()
+}
 const hotkeyMode = ref<HotkeyMode>('auto')
 const combination = computed(() =>
   [...panelModifiers.filter((m) => mods.value.includes(m)), primary.value].join('+')
 )
+/**
+ * Clear the chord and start with Tab when the current key requires modifiers.
+ * @returns No value.
+ */
+function selectSingleKey(): void {
+  mods.value = []
+  if (!parsePanelHotkey(primary.value)) primary.value = 'Tab'
+  error.value = ''
+}
 /**
  * Select modifiers without registering or firing a real shortcut.
  * @param mod Modifier button label.
@@ -223,6 +340,7 @@ let generation = 0
  */
 function open(selection: string, destination?: string, entry?: Editable, initialKind?: Kind): void {
   generation++
+  keysOpen.value = false
   original.value = entry ?? null
   folderId.value = destination
   if (isWindows) void checkBindings().catch(() => {})
@@ -249,6 +367,7 @@ function open(selection: string, destination?: string, entry?: Editable, initial
  */
 function close(): void {
   generation++
+  keysOpen.value = false
   dialog.value?.close()
 }
 /**
@@ -273,6 +392,7 @@ function clearSelection(): void {
  * @returns Completion of any required catalog read.
  */
 async function changeKind(): Promise<void> {
+  keysOpen.value = false
   clearSelection()
   query.value = ''
   if (kind.value !== 'app') return
@@ -375,7 +495,12 @@ async function save(): Promise<void> {
       panelEditor: true,
       panelPage: props.panelPage,
       kind: kind.value,
-      hotkeyMode: kind.value === 'hotkey' ? hotkeyMode.value : undefined,
+      hotkeyMode:
+        kind.value === 'hotkey'
+          ? windowOnlyKeys.has(combination.value)
+            ? 'window'
+            : hotkeyMode.value
+          : undefined,
       path: kind.value === 'hotkey' ? combination.value : target.value,
       name: name.value,
       icon: icon.value,
@@ -459,6 +584,33 @@ button {
 }
 button:hover {
   background: var(--hover-bg);
+}
+.primary-picker {
+  display: grid;
+  gap: 4px;
+}
+.primary-picker button {
+  text-align: left;
+  width: 100%;
+}
+.primary-picker span {
+  float: right;
+}
+.primary-list {
+  max-height: min(132px, 36vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--divider-color);
+  border-radius: 5px;
+}
+.primary-list button {
+  display: block;
+  border: none;
+  outline-offset: -2px;
+}
+.primary-list button[aria-selected='true'] {
+  color: white;
+  background: var(--primary-color);
 }
 .modifiers {
   display: flex;

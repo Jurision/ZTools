@@ -32,6 +32,34 @@ describe('panel keyboard shortcuts', () => {
     ])
       expect(parsePanelHotkey(bad)).toBeNull()
   })
+  it.each(['Tab', 'Enter', 'Space', 'Escape', 'Left', 'Right', 'Up', 'Down'])(
+    'stores and sends %s once without modifiers after restoring focus',
+    async (path) => {
+      const item = await preparePanelShortcut({ ...draft, path, hotkeyMode: 'global' })
+      expect(item).toMatchObject({ path, hotkeyMode: 'window', name: path })
+      const io = {
+        hide: vi.fn(),
+        panelHandle: 7,
+        active: vi.fn().mockReturnValueOnce({ hwnd: 7 }).mockReturnValue({ hwnd: 42, pid: 99 }),
+        tap: vi.fn(() => true)
+      }
+      expect(await sendPanelHotkey(path, [item], { hwnd: 42, pid: 99 }, io)).toBe(true)
+      expect(io.active).toHaveBeenCalledTimes(2)
+      expect(io.tap.mock.calls).toEqual([[path.toLowerCase()]])
+      expect(io.hide.mock.invocationCallOrder[0]).toBeLessThan(io.tap.mock.invocationCallOrder[0])
+    }
+  )
+  it('never sends standalone Tab to a missing or changed target even with a global mode from import', async () => {
+    const item = {
+      ...(await preparePanelShortcut({ ...draft, path: 'Tab' })),
+      hotkeyMode: 'global' as const
+    }
+    const io = { hide: vi.fn(), active: () => ({ hwnd: 42, pid: 8 }), tap: vi.fn(() => true) }
+    for (const previous of [null, { hwnd: 43 }, { hwnd: 42, pid: 7 }])
+      expect(await sendPanelHotkey('Tab', [item], previous, io)).toBe(false)
+    expect(io.tap).not.toHaveBeenCalled()
+    expect(parsePanelHotkey('Shift+Tab')?.modifiers).toEqual(['shift'])
+  })
   it('edits a grouped shortcut while keeping its custom label and artwork and prevents duplicates', async () => {
     const original = await preparePanelShortcut(draft)
     const group = { name: 'Test', id: 'g', isFolder: true, items: [original] }
