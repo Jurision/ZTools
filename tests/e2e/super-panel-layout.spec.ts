@@ -1062,9 +1062,12 @@ test('edits panel presentation and adds files, directories and installed apps', 
     await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 })
   }
 })
-test('wheel saves independent directions and launches once on release without taking focus', async () => {
-  test.setTimeout(process.env.ZTOOLS_LOW_IMPACT === '1' ? 240000 : 150000)
-  if (process.platform !== 'win32') return
+/**
+ * Launch an isolated hidden instance for a single wheel scenario.
+ * @returns The managed Electron instance and its temporary profile path.
+ */
+async function launchWheelFixture() {
+  // Never share the installed profile or the legacy database.
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-wheel-'))
   const legacyRoot = path.join(dataRoot, 'legacy')
   await fs.mkdir(legacyRoot)
@@ -1081,6 +1084,73 @@ test('wheel saves independent directions and launches once on release without ta
       ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot
     }
   })
+  return { app, dataRoot }
+}
+
+test('wheel edits a single Tab into a delayed sequence and persists it', async () => {
+  test.setTimeout(150000)
+  if (process.platform !== 'win32') return
+  const { app, dataRoot } = await launchWheelFixture()
+  try {
+    const host = await app.firstWindow()
+    await expect(host.locator('.search-input')).toBeAttached()
+    await host.evaluate(() =>
+      (window as any).ztools.dbPut('super-panel-pinned', [
+        { name: 'Docs', type: 'panel-website', path: 'https://example.org/' },
+        { type: 'panel-hotkey', path: 'Win+V', name: 'Clipboard', hotkeyMode: 'global' }
+      ])
+    )
+    await preparePanel(app)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const panel = app.windows().find((w) => w !== host)!
+    await expect(panel.locator('.super-panel')).toBeAttached()
+    await panel.evaluate(() => (window as any).ztools.superPanelShowPinned())
+    const dialog = panel.locator('.wheel-editor')
+    /**
+     * Locate a direction in the live editor.
+     * @param i Clockwise position from the top.
+     * @returns Interactive slot.
+     */
+    const slot = (i: number) => dialog.locator('[data-wheel-slot="' + i + '"]')
+    const btn = panel.getByRole('button', { name: '快捷轮盘', exact: true })
+    // Test editing independently of the drag, appearance and gesture sequence.
+    await btn.click()
+    const form = dialog.locator('dialog[open]')
+    await slot(4).click()
+    await dialog.getByText('＋ 添加应用或快捷方式').click()
+    await form.getByLabel('类型').selectOption('hotkey')
+    await form.getByRole('button', { name: '单键', exact: true }).click()
+    await chooseTabWithMouse(form)
+    await expect(form.getByText('点击图标发送 Tab')).toBeAttached()
+    await form.getByText('保存', { exact: true }).click()
+    await expect(slot(4)).toHaveAttribute('title', 'Tab')
+    await slot(4).click({ button: 'right' })
+    await dialog.getByRole('menuitem', { name: '编辑名称和图标' }).click()
+    await expect(form.getByRole('button', { name: '主键' })).toContainText('Tab')
+    await chooseTabWithMouse(form)
+    await form.getByText('＋ 添加下一步').click()
+    await form.getByLabel('第1步后延迟').fill('175')
+    await form.getByText('保存', { exact: true }).click()
+    await expect(slot(4)).toHaveAttribute('title', 'Tab → Enter')
+    await dialog.locator('header .save').click()
+    await expect(dialog).not.toBeAttached()
+    const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-v1'))
+    expect(saved[4]).toMatchObject({
+      type: 'panel-hotkey',
+      path: 'seq:Tab@175;Enter',
+      hotkeyMode: 'window'
+    })
+  } finally {
+    // Release windows before removing their temporary profile.
+    await app.close()
+    await fs.rm(dataRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 })
+  }
+})
+
+test('wheel saves independent directions and launches once on release without taking focus', async () => {
+  test.setTimeout(process.env.ZTOOLS_LOW_IMPACT === '1' ? 240000 : 150000)
+  if (process.platform !== 'win32') return
+  const { app, dataRoot } = await launchWheelFixture()
   try {
     const host = await app.firstWindow()
     await expect(host.locator('.search-input')).toBeAttached()
@@ -1189,25 +1259,6 @@ test('wheel saves independent directions and launches once on release without ta
     await form.locator('.choices button').filter({ hasText: 'WheelFixture' }).first().click()
     await form.getByText('保存', { exact: true }).click()
     await expect(slot(6)).toHaveAttribute('title', 'WheelFixture')
-    if (process.platform === 'win32') {
-      await slot(4).click()
-      await dialog.getByText('＋ 添加应用或快捷方式').click()
-      await form.getByLabel('类型').selectOption('hotkey')
-      await form.getByRole('button', { name: '单键', exact: true }).click()
-      await chooseTabWithMouse(form)
-      await expect(form.getByText('点击图标发送 Tab')).toBeAttached()
-      await form.getByText('保存', { exact: true }).click()
-      await expect(slot(4)).toHaveAttribute('title', 'Tab')
-      await slot(4).click({ button: 'right' })
-      await dialog.getByRole('menuitem', { name: '编辑名称和图标' }).click()
-      await expect(form.getByRole('button', { name: '主键' })).toContainText('Tab')
-      await chooseTabWithMouse(form)
-      await form.getByText('＋ 添加下一步').click()
-      await form.getByLabel('第1步后延迟').fill('175')
-      await form.getByText('保存', { exact: true }).click()
-      await expect(slot(4)).toHaveAttribute('title', 'Tab → Enter')
-      await slot(6).click()
-    }
     await dialog.getByText('手感与大小').click()
     await dialog.getByLabel('浅色外观').check()
     await dialog.getByLabel('显示名称').uncheck()
@@ -1312,12 +1363,6 @@ test('wheel saves independent directions and launches once on release without ta
     const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-v1'))
     expect(saved).toHaveLength(8)
     expect(saved[0]).toBeNull()
-    if (process.platform === 'win32')
-      expect(saved[4]).toMatchObject({
-        type: 'panel-hotkey',
-        path: 'seq:Tab@175;Enter',
-        hotkeyMode: 'window'
-      })
     expect(saved[1].hotkeyMode).toBe('global')
     expect(saved[2].name).toBe('Docs')
     expect(saved[2].panelIcon).toMatch(/^data:image\/png;base64,/)
