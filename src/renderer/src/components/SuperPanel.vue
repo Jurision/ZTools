@@ -2,6 +2,7 @@
   <div
     class="super-panel"
     :class="{ 'wheel-open': editingWheel && !isDragging }"
+    @click="windowFocusForNavigation"
     @wheel="pageWheel"
     @pointerdown="beginSwipe"
     @pointerup="finishSwipe"
@@ -662,7 +663,7 @@
 
 <script setup lang="ts">
 import FeatureGuide from './FeatureGuide.vue'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   actionId,
   matchingActions,
@@ -767,6 +768,20 @@ type FileLocationAddressBarTarget = Pick<
 
 const mode = ref<'pinned' | 'search' | 'loading'>('loading')
 const guideOpening = ref(0)
+/**
+ * Opt in to keyboard navigation on a click in the unused grid area.
+ * @param event Panel click, excluding shortcut tiles and controls.
+ * @returns No value.
+ */
+function windowFocusForNavigation(event: MouseEvent): void {
+  if (
+    !(event.target instanceof Element) ||
+    !event.target.matches('.super-panel,.pinned-grid,.search-list,.folder-popup-grid')
+  )
+    return
+  window.ztools.superPanelFocusEditor()
+  document.querySelector<HTMLElement>('.super-panel')?.focus({ preventScroll: true })
+}
 const editingWheel = ref(false)
 const wheelEditor = ref<InstanceType<typeof PanelWheelEditor>>()
 /**
@@ -1114,6 +1129,7 @@ let menuShortcut: CommandItem | null = null
  * @returns No value.
  */
 function openShortcutForm(item?: CommandItem): void {
+  window.ztools.superPanelFocusEditor()
   shortcutEditor.value?.open(
     currentClipboardContent.value?.text ?? '',
     currentFolder.value?.id,
@@ -1148,6 +1164,14 @@ const currentFolder = ref<FolderItem | null>(null)
 const currentFolderIndex = ref(-1)
 const folderSelection = ref(0)
 const isRenamingFolder = ref(false)
+// Request keyboard focus only for editing, never for a tap on a saved command.
+watch(
+  [editingWheel, editingSelection, isRenamingFolder],
+  (flags) => {
+    if (flags.some(Boolean)) window.ztools.superPanelFocusEditor()
+  },
+  { flush: 'sync' }
+)
 const folderNameInput = ref('')
 const folderNameInputRef = ref<HTMLInputElement | null>(null)
 

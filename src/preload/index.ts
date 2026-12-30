@@ -630,6 +630,7 @@ const api = {
     ipcRenderer.on('super-panel-data', (_event, data) => callback(data))
   },
   superPanelLaunch: (command: any) => ipcRenderer.invoke('super-panel:launch', command),
+  superPanelFocusEditor: () => ipcRenderer.send('super-panel:focus-editor'),
   superPanelReady: () => ipcRenderer.send('super-panel:ready'),
   wheelClick: (id: number, x: number, y: number) =>
     ipcRenderer.send('super-panel:wheel-click', id, x, y),
