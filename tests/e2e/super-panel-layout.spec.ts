@@ -10,6 +10,31 @@ import os from 'node:os'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 
+/**
+ * Exercise real pointer input in the hidden Electron page, including a change
+ * from another primary key so the single-key default cannot mask a failed click.
+ * @param form Active shortcut editor.
+ * @returns Completion once Tab is selected with the editor still open.
+ */
+async function chooseTabWithMouse(form: Locator): Promise<void> {
+  const trigger = form.getByRole('button', { name: '主键', exact: true })
+  const list = form.getByRole('listbox', { name: '主键列表' })
+  await trigger.click()
+  await list.getByRole('option', { name: 'F1', exact: true }).click()
+  await expect(trigger).toContainText('F1')
+  await trigger.click()
+  await list.hover()
+  const before = await list.evaluate((el) => el.scrollTop)
+  await form.page().mouse.wheel(0, 140)
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(before)
+  const tab = list.getByRole('option', { name: 'Tab', exact: true })
+  await tab.scrollIntoViewIfNeeded()
+  await expect(tab).toBeInViewport({ ratio: 0.95 })
+  await tab.click()
+  await expect(list).not.toBeAttached()
+  await expect(trigger).toContainText('Tab')
+  await expect(form).toBeVisible()
+}
 const projectRoot = path.resolve(__dirname, '../..')
 
 test('panel creates, groups and launches websites without a shortcut file', async () => {
@@ -265,6 +290,21 @@ test('panel creates, groups and launches websites without a shortcut file', asyn
       expect(saved.find((item: any) => item.type === 'panel-hotkey')?.hotkeyMode).toBe('global')
       await keyboard.click()
       await expect(page.getByRole('alert')).toHaveText('当前无法发送快捷键')
+      await page.evaluate(() => (window as any).ztools.superPanelShowPinned())
+      await add.click()
+      await dialog.getByLabel('类型').selectOption('hotkey')
+      await dialog.getByRole('button', { name: '单键', exact: true }).click()
+      await chooseTabWithMouse(dialog)
+      await expect(dialog.getByLabel('执行方式')).toBeDisabled()
+      await dialog.getByText('＋ 添加下一步').click()
+      await expect(dialog.getByLabel('第1步后延迟')).toHaveValue('150')
+      await dialog.getByLabel('删除第2步').click()
+      await dialog.getByRole('button', { name: '保存' }).click()
+      await expect(root.locator('.grid-item').filter({ hasText: 'Tab' })).toBeAttached()
+      const pins = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-pinned'))
+      expect(pins).toContainEqual(
+        expect.objectContaining({ type: 'panel-hotkey', path: 'Tab', hotkeyMode: 'window' })
+      )
     }
   } finally {
     await app.close()
@@ -1149,6 +1189,25 @@ test('wheel saves independent directions and launches once on release without ta
     await form.locator('.choices button').filter({ hasText: 'WheelFixture' }).first().click()
     await form.getByText('保存', { exact: true }).click()
     await expect(slot(6)).toHaveAttribute('title', 'WheelFixture')
+    if (process.platform === 'win32') {
+      await slot(4).click()
+      await dialog.getByText('＋ 添加应用或快捷方式').click()
+      await form.getByLabel('类型').selectOption('hotkey')
+      await form.getByRole('button', { name: '单键', exact: true }).click()
+      await chooseTabWithMouse(form)
+      await expect(form.getByText('点击图标发送 Tab')).toBeAttached()
+      await form.getByText('保存', { exact: true }).click()
+      await expect(slot(4)).toHaveAttribute('title', 'Tab')
+      await slot(4).click({ button: 'right' })
+      await dialog.getByRole('menuitem', { name: '编辑名称和图标' }).click()
+      await expect(form.getByRole('button', { name: '主键' })).toContainText('Tab')
+      await chooseTabWithMouse(form)
+      await form.getByText('＋ 添加下一步').click()
+      await form.getByLabel('第1步后延迟').fill('175')
+      await form.getByText('保存', { exact: true }).click()
+      await expect(slot(4)).toHaveAttribute('title', 'Tab → Enter')
+      await slot(6).click()
+    }
     await dialog.getByText('手感与大小').click()
     await dialog.getByLabel('浅色外观').check()
     await dialog.getByLabel('显示名称').uncheck()
@@ -1253,6 +1312,12 @@ test('wheel saves independent directions and launches once on release without ta
     const saved = await host.evaluate(() => (window as any).ztools.dbGet('super-panel-wheel-v1'))
     expect(saved).toHaveLength(8)
     expect(saved[0]).toBeNull()
+    if (process.platform === 'win32')
+      expect(saved[4]).toMatchObject({
+        type: 'panel-hotkey',
+        path: 'seq:Tab@175;Enter',
+        hotkeyMode: 'window'
+      })
     expect(saved[1].hotkeyMode).toBe('global')
     expect(saved[2].name).toBe('Docs')
     expect(saved[2].panelIcon).toMatch(/^data:image\/png;base64,/)

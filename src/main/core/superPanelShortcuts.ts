@@ -5,7 +5,8 @@ import { makePanelWebsite, parsePanelWebsite } from '../../shared/superPanelWebs
 
 import {
   keyboardIcon,
-  parsePanelHotkey,
+  windowOnlyKeys,
+  parsePanelKeys,
   parseHotkeyMode,
   type HotkeyMode
 } from '../../shared/panelHotkey'
@@ -82,13 +83,15 @@ export async function preparePanelShortcut(
   draft: Omit<PanelDraft, 'kind'> & { kind: Kind | 'auto' }
 ): Promise<PanelEntry> {
   if (draft.kind === 'hotkey') {
-    const hotkey = parsePanelHotkey(draft.path)
-    if (!hotkey) throw new Error('请选择修饰键和主键，F1 至 F12 可单独使用')
+    const hotkey = parsePanelKeys(draft.path)
+    if (!hotkey)
+      throw new Error('单键支持 Tab、Enter、Escape、Space、方向键和 F1 至 F12，其他键请搭配修饰键')
     const hotkeyMode = parseHotkeyMode(draft.hotkeyMode)
     if (!hotkeyMode) throw new Error('请选择有效的执行方式')
     return {
       type: 'panel-hotkey',
-      hotkeyMode,
+      hotkeyMode:
+        hotkey.steps.length > 1 || windowOnlyKeys.has(hotkey.path) ? 'window' : hotkeyMode,
       path: hotkey.path,
       name: hotkey.name,
       icon: keyboardIcon

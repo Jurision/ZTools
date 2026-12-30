@@ -32,6 +32,34 @@ describe('panel keyboard shortcuts', () => {
     ])
       expect(parsePanelHotkey(bad)).toBeNull()
   })
+  it.each(['Tab', 'Enter', 'Space', 'Escape', 'Left', 'Right', 'Up', 'Down'])(
+    'stores and sends %s once without modifiers after restoring focus',
+    async (path) => {
+      const item = await preparePanelShortcut({ ...draft, path, hotkeyMode: 'global' })
+      expect(item).toMatchObject({ path, hotkeyMode: 'window', name: path })
+      const io = {
+        hide: vi.fn(),
+        panelHandle: 7,
+        active: vi.fn().mockReturnValueOnce({ hwnd: 7 }).mockReturnValue({ hwnd: 42, pid: 99 }),
+        tap: vi.fn(() => true)
+      }
+      expect(await sendPanelHotkey(path, [item], { hwnd: 42, pid: 99 }, io)).toBe(true)
+      expect(io.active).toHaveBeenCalledTimes(2)
+      expect(io.tap.mock.calls).toEqual([[path.toLowerCase()]])
+      expect(io.hide.mock.invocationCallOrder[0]).toBeLessThan(io.tap.mock.invocationCallOrder[0])
+    }
+  )
+  it('never sends standalone Tab to a missing or changed target even with a global mode from import', async () => {
+    const item = {
+      ...(await preparePanelShortcut({ ...draft, path: 'Tab' })),
+      hotkeyMode: 'global' as const
+    }
+    const io = { hide: vi.fn(), active: () => ({ hwnd: 42, pid: 8 }), tap: vi.fn(() => true) }
+    for (const previous of [null, { hwnd: 43 }, { hwnd: 42, pid: 7 }])
+      expect(await sendPanelHotkey('Tab', [item], previous, io)).toBe(false)
+    expect(io.tap).not.toHaveBeenCalled()
+    expect(parsePanelHotkey('Shift+Tab')?.modifiers).toEqual(['shift'])
+  })
   it('edits a grouped shortcut while keeping its custom label and artwork and prevents duplicates', async () => {
     const original = await preparePanelShortcut(draft)
     const group = { name: 'Test', id: 'g', isFolder: true, items: [original] }
@@ -137,4 +165,77 @@ it('auto supports old Win pins during a stuck panel while strict and cancelled a
     )
   ).toBe(false)
   expect(io.tap).toHaveBeenCalledTimes(1)
+})
+
+describe('saved panel key sequences', () => {
+  const path = 'seq:Tab@150;Enter'
+  const active = () => ({ hwnd: 11, pid: 55 })
+  it('preserves timings and keeps single Tab and compound shortcuts distinct', async () => {
+    const layout = [await preparePanelShortcut({ kind: 'hotkey', path: 'Tab' })]
+    const saved = applyPanelShortcut(
+      layout,
+      { kind: 'hotkey', path },
+      await preparePanelShortcut({ kind: 'hotkey', path, hotkeyMode: 'global' })
+    )
+    expect(saved).toHaveLength(2)
+    expect(saved[1]).toMatchObject({ name: 'Tab → Enter', path, hotkeyMode: 'window' })
+    expect(
+      await preparePanelShortcut({ kind: 'hotkey', path: 'seq:Ctrl+C@0;Shift+Tab@5000;F2' })
+    ).toMatchObject({ hotkeyMode: 'window' })
+    for (const bad of [
+      'seq:Tab',
+      'seq:Tab@-1;Enter',
+      'seq:Tab@;Enter',
+      'seq:Tab@5001;Enter',
+      'seq:Tab@1.5;Enter',
+      'seq:Tab@0;A',
+      'seq:Tab@0;Enter@0',
+      'seq:' + 'Tab@0;'.repeat(8) + 'Enter'
+    ]) {
+      await expect(preparePanelShortcut({ kind: 'hotkey', path: bad })).rejects.toThrow()
+    }
+  })
+  it('waits 150 ms between actual dispatches and never runs an unsaved sequence', async () => {
+    vi.useFakeTimers()
+    try {
+      const item = await preparePanelShortcut({ kind: 'hotkey', path })
+      const tap = vi.fn(() => true)
+      const io = { active, tap, hide: vi.fn() }
+      expect(await sendPanelHotkey(path, [], active(), io)).toBe(false)
+      const result = sendPanelHotkey(path, [item], active(), io)
+      await vi.advanceTimersByTimeAsync(174)
+      expect(tap.mock.calls).toEqual([['tab']])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await result).toBe(true)
+      expect(tap.mock.calls).toEqual([['tab'], ['enter']])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it.each(['focus', 'pid', 'cancel', 'failure', 'missing'])(
+    'stops on %s before Enter',
+    async (reason) => {
+      const item = await preparePanelShortcut({ kind: 'hotkey', path })
+      const tap = vi.fn(() => reason !== 'failure')
+      const io = {
+        hide: vi.fn(),
+        tap,
+        cancelled: () => reason === 'cancel' && tap.mock.calls.length > 0,
+        active: () =>
+          tap.mock.calls.length === 0
+            ? active()
+            : reason === 'focus'
+              ? { hwnd: 22 }
+              : reason === 'pid'
+                ? { hwnd: 11, pid: 56 }
+                : reason === 'missing'
+                  ? null
+                  : active()
+      }
+      expect(await sendPanelHotkey(path, [{ ...item, hotkeyMode: 'global' }], active(), io)).toBe(
+        false
+      )
+      expect(tap.mock.calls).toEqual([['tab']])
+    }
+  )
 })

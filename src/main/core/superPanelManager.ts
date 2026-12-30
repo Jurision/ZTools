@@ -897,6 +897,7 @@ export class SuperPanelManager {
   }
 
   private panelState: 'idle' | 'reading' | 'open' | 'copying' = 'idle'
+  private passivePanel?: BrowserWindow
   private watchingDismissal = false
   private foregroundTimer?: ReturnType<typeof setInterval>
 
@@ -960,12 +961,30 @@ export class SuperPanelManager {
    */
   private endSelection(): void {
     this.panelState = 'idle'
+    this.passivePanel = undefined
     this.selectionGeneration++
     this.activeWindowCommandRequestId = null
     this.currentClipboardContent = null
     this.pendingMessages = []
     clearInterval(this.foregroundTimer)
     this.foregroundTimer = undefined
+  }
+
+  /**
+   * Allow a passive mouse action only while its original window still owns input.
+   * @param panel Current sender's native panel.
+   * @returns Whether the session is still authorized to dispatch.
+   */
+  private ownsPanelInput(panel: BrowserWindow): boolean {
+    if (this.passivePanel !== panel) return panel.isFocused()
+    if (this.panelState !== 'open' || !panel.isVisible() || panel.isMinimized()) return false
+    const current = WindowManager.getActiveWindow()
+    const target = this.hotkeyTarget
+    return (
+      !!target?.hwnd &&
+      current?.hwnd === target.hwnd &&
+      (!target.pid || (current.pid ?? current.processId) === target.pid)
+    )
   }
 
   /**
@@ -982,8 +1001,19 @@ export class SuperPanelManager {
       this.panelState !== 'open'
     )
       return
-    win.show()
-    win.focus()
+    // A focus round trip dismisses inline completions even before a shortcut is clicked.
+    const passive =
+      process.platform === 'win32' &&
+      this.watchingDismissal &&
+      !!this.hotkeyTarget?.hwnd &&
+      !this.wheelOptions
+    this.passivePanel = passive ? win : undefined
+    if (process.platform === 'win32') win.setFocusable(!passive)
+    if (passive) win.showInactive()
+    else {
+      win.show()
+      win.focus()
+    }
     clearInterval(this.foregroundTimer)
     if (process.platform !== 'win32' || win.isFocused() || this.panelState !== 'open') return
     // Windows may show a topmost panel without activating it. Stop polling once blur can take over.
@@ -1022,7 +1052,7 @@ export class SuperPanelManager {
       !panel ||
       panel.isDestroyed() ||
       panel.webContents !== sender ||
-      !panel.isFocused() ||
+      !this.ownsPanelInput(panel) ||
       panel.isMinimized() ||
       !hwnd ||
       !pid ||
@@ -1774,11 +1804,12 @@ export class SuperPanelManager {
             !panel ||
             panel.isDestroyed() ||
             panel.webContents !== _event.sender ||
-            !panel.isFocused() ||
+            !this.ownsPanelInput(panel) ||
             panel.isMinimized()
           )
             return { success: false, error: '当前无法发送快捷键' }
           // Reject a delayed send if the panel has already been reopened.
+          const passive = this.passivePanel === panel
           const generation = ++this.hotkeyGeneration
           let hiddenForDispatch = false
           const success = await sendPanelHotkey(
@@ -1806,14 +1837,14 @@ export class SuperPanelManager {
                     !win.isDestroyed() &&
                     win.getNativeWindowHandle().readUInt32LE(0) === hwnd
                 )
-                if (owner && !owner.isMinimized()) owner.focus()
+                if (!passive && owner && !owner.isMinimized()) owner.focus()
               },
               active: () => WindowManager.getActiveWindow(),
               tap: (key, ...mods) =>
                 !this.disposed &&
                 !panel.isDestroyed() &&
                 generation === this.hotkeyGeneration &&
-                (hiddenForDispatch || panel.isFocused()) &&
+                (hiddenForDispatch || this.ownsPanelInput(panel)) &&
                 WindowManager.simulateKeyboardTap(key, ...mods)
             }
           )
@@ -1930,6 +1961,20 @@ export class SuperPanelManager {
    */
   private setupRemainingIPC(): void {
     // 超级面板窗口准备好接收数据
+    this.onIPC('super-panel:focus-editor', (event) => {
+      const panel = this.passivePanel
+      if (
+        !panel ||
+        panel !== this.superPanelWindow ||
+        panel.isDestroyed() ||
+        event.sender !== panel.webContents ||
+        !this.ownsPanelInput(panel)
+      )
+        return
+      this.passivePanel = undefined
+      panel.setFocusable(true)
+      panel.focus()
+    })
     this.onIPC('super-panel:ready', (event) => {
       if (event.sender !== this.superPanelWindow?.webContents) return
       this.windowReady = true

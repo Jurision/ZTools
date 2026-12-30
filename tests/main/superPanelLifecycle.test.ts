@@ -131,6 +131,9 @@ function panelFixture() {
     setBounds: vi.fn(),
     setMinimumSize: vi.fn(),
     show: vi.fn(),
+    showInactive: vi.fn(),
+    setFocusable: vi.fn(),
+    isVisible: vi.fn(() => true),
     focus: vi.fn(),
     hide: vi.fn(),
     destroy: vi.fn(),
@@ -314,6 +317,54 @@ describe.runIf(process.platform === 'win32')('super panel dismissal', () => {
     expect(model.panelState).toBe('idle')
   })
 
+  it.each(['Tab', 'seq:Tab@150;Enter'])(
+    'keeps the source focused for passive %s clicks',
+    async (path) => {
+      const { model, panel } = panelFixture()
+      model.hotkeyTarget = { hwnd: 22, pid: 77 }
+      mocks.active.mockReturnValue({ hwnd: 22, pid: 77 })
+      const command = { type: 'panel-hotkey', path, hotkeyMode: 'window' }
+      mocks.dbGet.mockReturnValue([command])
+      mocks.simulate.mockReturnValue(true)
+      model.presentPanel(panel)
+      expect(panel.setFocusable).toHaveBeenCalledWith(false)
+      expect(panel.showInactive).toHaveBeenCalledOnce()
+      expect(panel.focus).not.toHaveBeenCalled()
+      const launch = mocks.handle.mock.calls.find(([c]) => c === 'super-panel:launch')![1]
+      const event = { sender: panel.webContents }
+      expect((await launch({ sender: {} }, command)).success).toBe(false)
+      for (const owner of [{ hwnd: 23, pid: 77 }, { hwnd: 22, pid: 78 }, null]) {
+        mocks.active.mockReturnValueOnce(owner)
+        expect((await launch(event, command)).success).toBe(false)
+      }
+      panel.isVisible.mockReturnValueOnce(false)
+      expect((await launch(event, command)).success).toBe(false)
+      expect(mocks.simulate).not.toHaveBeenCalled()
+      expect((await launch(event, command)).success).toBe(true)
+      expect(mocks.simulate.mock.calls).toEqual(path === 'Tab' ? [['tab']] : [['tab'], ['enter']])
+      expect((await launch(event, command)).success).toBe(false)
+      expect(panel.hide).toHaveBeenCalledOnce()
+    }
+  )
+  it('allows editor focus only for the live panel and resets on the next summon', () => {
+    const { model, panel } = panelFixture()
+    model.hotkeyTarget = { hwnd: 22, pid: 77 }
+    mocks.active.mockReturnValue({ hwnd: 22, pid: 77 })
+    model.presentPanel(panel)
+    const focus = mocks.on.mock.calls.find(([c]) => c === 'super-panel:focus-editor')![1]
+    focus({ sender: {} })
+    expect(panel.focus).not.toHaveBeenCalled()
+    focus({ sender: panel.webContents })
+    expect(panel.setFocusable).toHaveBeenLastCalledWith(true)
+    expect(panel.focus).toHaveBeenCalledOnce()
+    model.hideWindow()
+    model.panelState = 'open'
+    model.presentPanel(panel)
+    expect(panel.setFocusable).toHaveBeenLastCalledWith(false)
+    model.hideWindow()
+    focus({ sender: panel.webContents })
+    expect(panel.focus).toHaveBeenCalledOnce()
+  })
   it('reacts to keyboard switches and a changed foreground when blur is missing', () => {
     vi.useFakeTimers()
     try {
@@ -362,6 +413,9 @@ describe('super panel shutdown', () => {
         getBounds: () => ({ x: 1, y: 2, width: 300, height: 280 }),
         hide: vi.fn(),
         show: vi.fn(),
+        setFocusable: vi.fn(),
+        isVisible: () => true,
+        showInactive: vi.fn(),
         focus: vi.fn(),
         setBounds: vi.fn(),
         destroy: vi.fn()

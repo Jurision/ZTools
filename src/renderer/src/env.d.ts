@@ -449,6 +449,7 @@ declare global {
         }) => void
       ) => void
       superPanelLaunch: (command: any) => Promise<{ success: boolean; error?: string }>
+      superPanelFocusEditor: () => void
       superPanelReady: () => void
       wheelClick: (id: number, x: number, y: number) => void
       panelWheel: (selection?: object) => Promise<any>
