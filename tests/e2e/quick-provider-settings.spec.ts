@@ -458,6 +458,44 @@ test('translation settings opens directly and saves isolated provider configurat
       )
       .toBe(440)
 
+    // Check actual navigation and the bundled notice without opening any external site.
+    await inSettings(app, "location.hash='#/about'")
+    await expect
+      .poll(() => inSettings(app, "document.querySelector('.about-version')?.textContent.trim()"), {
+        timeout: 15000
+      })
+      .toMatch(/^v\d+\.\d+\.\d+ · Jurision 定制版$/)
+    expect(
+      await inSettings(
+        app,
+        `(() => {
+      const page = document.querySelector('.about-container')
+      const details = page.querySelector('details')
+      const closed = !details.open
+      details.querySelector('summary').click()
+      const result = {
+        links: [...page.querySelectorAll('nav button')].map(b => b.textContent.trim()),
+        check: !!page.querySelector('.check-update-btn') && !!document.querySelector('#auto-check-update'),
+        clean: !/交流群|赞助支持|支持作者|核心技术/.test(page.textContent),
+        open: closed && details.open,
+        notice: details.querySelector('pre').textContent.trim().replace(/\\r\\n/g,'\\n'),
+        fits: page.scrollWidth <= page.clientWidth + 1
+      }
+      details.querySelector('summary').click()
+      return result
+    })()`
+      )
+    ).toEqual({
+      links: ['更新日志', 'GitHub 仓库'],
+      check: true,
+      clean: true,
+      open: true,
+      notice: (await fs.readFile(path.join(projectRoot, 'LICENSE'), 'utf8'))
+        .trim()
+        .replace(/\r\n/g, '\n'),
+      fits: true
+    })
+
     expect(
       await app.evaluate(({ BrowserWindow }) => ({
         requests: (globalThis as any).__providerFetchCount,

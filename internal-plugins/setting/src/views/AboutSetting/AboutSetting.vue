@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useToast } from '@/components'
-import { GITHUB_LATEST_RELEASE_URL, GITHUB_REPOSITORY_URL } from '@shared/updateSource'
+import licenseText from '../../../../../LICENSE?raw'
+import {
+  GITHUB_LATEST_RELEASE_URL,
+  GITHUB_RELEASES_URL,
+  GITHUB_REPOSITORY_URL
+} from '@shared/updateSource'
 
 const { info, error, confirm } = useToast()
 
@@ -10,7 +15,6 @@ const isCheckingUpdate = ref(false)
 const autoCheckUpdate = ref(true)
 const receiveBetaUpdates = ref(false)
 const showUpdateOptions = ref(false)
-const currentYear = new Date().getFullYear()
 const showBetaUpdateOption = computed(
   () => appVersion.value !== '' && appVersion.value !== '未知' && !appVersion.value.includes('-')
 )
@@ -71,16 +75,16 @@ async function handleCheckUpdate(): Promise<void> {
   }
 }
 
-function openQQGroup(): void {
-  window.ztools.shellOpenExternal('https://qm.qq.com/q/fXCzbh3Txe')
-}
-
-function openGithub(): void {
-  window.ztools.shellOpenExternal(GITHUB_REPOSITORY_URL)
-}
-
-function openSponsor(): void {
-  window.ztools.shellOpenExternal('https://afdian.com/a/ZTools')
+/**
+ * 仅从定制版仓库打开更新记录或源码。
+ * @param target 要打开的项目页面。
+ * @returns 无返回值。
+ */
+function openProject(target: 'releases' | 'repo'): void {
+  // 与检查更新共用仓库配置，避免入口再次分离。
+  window.ztools.shellOpenExternal(
+    target === 'releases' ? GITHUB_RELEASES_URL : GITHUB_REPOSITORY_URL
+  )
 }
 
 async function loadAutoCheckSetting(): Promise<void> {
@@ -212,142 +216,7 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
       <h1 class="about-title">ZTools</h1>
 
       <!-- 版本号 -->
-      <div class="about-version">v{{ appVersion }} · Jurision/ZTools</div>
-
-      <!-- 信息卡片 -->
-      <div class="about-cards">
-        <div class="about-card">
-          <div class="card-icon card-icon-author">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M20 21V19C20 17.9391 19.5786 16.9217 18.8284 16.1716C18.0783 15.4214 17.0609 15 16 15H8C6.93913 15 5.92172 15.4214 5.17157 16.1716C4.42143 16.9217 4 17.9391 4 19V21"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <circle
-                cx="12"
-                cy="7"
-                r="4"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
-          <div class="card-label">作者</div>
-          <div class="card-value">Zing</div>
-        </div>
-
-        <div class="about-card clickable" @click="openQQGroup">
-          <div class="card-icon card-icon-qq">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M21 11.5C21.0034 12.8199 20.6951 14.1219 20.1 15.3C19.3944 16.7118 18.3098 17.8992 16.9674 18.7293C15.6251 19.5594 14.0782 19.9994 12.5 20C11.1801 20.0034 9.87812 19.6951 8.7 19.1L3 21L4.9 15.3C4.30493 14.1219 3.99656 12.8199 4 11.5C4.00061 9.92179 4.44061 8.37488 5.27072 7.03258C6.10083 5.69028 7.28825 4.6056 8.7 3.90003C9.87812 3.30496 11.1801 2.99659 12.5 3.00003H13C15.0843 3.11502 17.053 3.99479 18.5291 5.47089C20.0052 6.94699 20.885 8.91568 21 11V11.5Z"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
-          <div class="card-label">QQ 交流群</div>
-          <div class="card-value">
-            1076942619
-            <svg class="external-icon" width="12" height="12" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M18 13V19C18 19.5304 17.7893 20.0391 17.4142 20.4142C17.0391 20.7893 16.5304 21 16 21H5C4.46957 21 3.96086 20.7893 3.58579 20.4142C3.21071 20.0391 3 19.5304 3 19V8C3 7.46957 3.21071 6.96086 3.58579 6.58579C3.96086 6.21071 4.46957 6 5 6H11"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M15 3H21V9"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M10 14L21 3"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
-        </div>
-
-        <div class="about-card clickable" @click="openGithub">
-          <div class="card-icon card-icon-github">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M9 19C4 20.5 4 16.5 2 16M16 22V18.13C16.0375 17.6532 15.9731 17.1738 15.811 16.7238C15.6489 16.2738 15.3929 15.8634 15.06 15.52C18.2 15.17 21.5 13.98 21.5 8.52C21.4997 7.12383 20.9627 5.7812 20 4.77C20.4559 3.54851 20.4236 2.19835 19.91 1C19.91 1 18.73 0.650001 16 2.48C13.708 1.85882 11.292 1.85882 9 2.48C6.27 0.650001 5.09 1 5.09 1C4.57638 2.19835 4.54414 3.54851 5 4.77C4.03013 5.7887 3.49252 7.14346 3.5 8.55C3.5 13.97 6.8 15.16 9.94 15.55C9.611 15.89 9.35726 16.2954 9.19531 16.7399C9.03335 17.1844 8.96681 17.658 9 18.13V22"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
-          <div class="card-label">开源地址</div>
-          <div class="card-value">
-            查看代码
-            <svg class="external-icon" width="12" height="12" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M18 13V19C18 19.5304 17.7893 20.0391 17.4142 20.4142C17.0391 20.7893 16.5304 21 16 21H5C4.46957 21 3.96086 20.7893 3.58579 20.4142C3.21071 20.0391 3 19.5304 3 19V8C3 7.46957 3.21071 6.96086 3.58579 6.58579C3.96086 6.21071 4.46957 6 5 6H11"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M15 3H21V9"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M10 14L21 3"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
-        </div>
-
-        <div class="about-card clickable" @click="openSponsor">
-          <div class="card-icon card-icon-sponsor">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-              <path
-                d="M20.84 4.61C20.3292 4.099 19.7228 3.69364 19.0554 3.41708C18.3879 3.14052 17.6725 2.99817 16.95 2.99817C16.2275 2.99817 15.5121 3.14052 14.8446 3.41708C14.1772 3.69364 13.5708 4.099 13.06 4.61L12 5.67L10.94 4.61C9.9083 3.57831 8.50903 2.99871 7.05 2.99871C5.59096 2.99871 4.19169 3.57831 3.16 4.61C2.1283 5.6417 1.54871 7.04097 1.54871 8.5C1.54871 9.95903 2.1283 11.3583 3.16 12.39L4.22 13.45L12 21.23L19.78 13.45L20.84 12.39C21.351 11.8792 21.7563 11.2728 22.0329 10.6054C22.3095 9.93789 22.4518 9.22249 22.4518 8.5C22.4518 7.77751 22.3095 7.0621 22.0329 6.39464C21.7563 5.72718 21.351 5.12075 20.84 4.61Z"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </div>
-          <div class="card-label">赞助支持</div>
-          <div class="card-value">支持作者</div>
-        </div>
-      </div>
-
-      <!-- 核心技术 -->
-      <div class="about-techs">
-        <span class="tech-tag">Electron 41</span>
-        <span class="tech-tag">Vue 3</span>
-        <span class="tech-tag">TypeScript</span>
-        <span class="tech-tag">LMDB</span>
-        <span class="tech-tag">Fuse.js</span>
-      </div>
+      <div class="about-version">v{{ appVersion }} · Jurision 定制版</div>
 
       <!-- 检查更新按钮 -->
       <button class="check-update-btn" :disabled="isCheckingUpdate" @click="handleCheckUpdate">
@@ -420,10 +289,16 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
         {{ isCheckingUpdate ? '检查中...' : '检查更新' }}
       </button>
 
-      <!-- 版权信息 -->
-      <div class="about-copyright">
-        Copyright &copy; 2025-{{ currentYear }} ZTools. All rights reserved.
-      </div>
+      <nav class="about-links" aria-label="项目链接">
+        <button type="button" @click="openProject('releases')">更新日志</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" @click="openProject('repo')">GitHub 仓库</button>
+      </nav>
+      <details class="about-license">
+        <summary>开源许可与致谢</summary>
+        <p>本定制版由 Jurision 维护，基于 ZTools 开发。感谢原作者 Zing 和所有开源贡献者。</p>
+        <pre>{{ licenseText }}</pre>
+      </details>
     </div>
   </div>
 </template>
@@ -432,26 +307,27 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
 .content-panel {
   position: relative;
   height: 100%;
+  overflow-y: auto;
 }
 
 .about-container {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 40px 32px 32px;
+  padding: 64px 20px 28px;
   box-sizing: border-box;
 }
 
 .about-logo {
-  width: 96px;
-  height: 96px;
+  width: 76px;
+  height: 76px;
   margin-bottom: 16px;
 }
 
 .about-logo img {
   width: 100%;
   height: 100%;
-  border-radius: 22px;
+  border-radius: 17px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.12);
 }
 
@@ -466,103 +342,6 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
   font-size: 14px;
   color: var(--text-secondary);
   margin-bottom: 28px;
-}
-
-/* 卡片区域 */
-.about-cards {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  width: 100%;
-  max-width: 560px;
-  margin-bottom: 24px;
-}
-
-.about-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 18px 12px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--control-border);
-  background: var(--card-bg);
-  transition: all 0.2s;
-}
-
-.about-card.clickable {
-  cursor: pointer;
-}
-
-.about-card.clickable:hover {
-  border-color: var(--primary-color);
-  background: var(--active-bg);
-}
-
-.card-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 10px;
-}
-
-.card-icon-author {
-  background: #e0f2fe;
-  color: #0284c7;
-}
-
-.card-icon-qq {
-  background: #dcfce7;
-  color: #16a34a;
-}
-
-.card-icon-github {
-  background: #f3f4f6;
-  color: #374151;
-}
-
-.card-icon-sponsor {
-  background: #fce7f3;
-  color: #ec4899;
-}
-
-.card-label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-bottom: 4px;
-}
-
-.card-value {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-color);
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.external-icon {
-  color: var(--text-secondary);
-}
-
-/* 核心技术标签 */
-.about-techs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: center;
-  margin-bottom: 28px;
-}
-
-.tech-tag {
-  padding: 5px 14px;
-  border-radius: 16px;
-  font-size: 13px;
-  color: var(--text-secondary);
-  border: 1px solid var(--control-border);
-  background: var(--card-bg);
 }
 
 /* 检查更新按钮 */
@@ -644,7 +423,7 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
   position: absolute;
   top: calc(100% + 7px);
   right: 0;
-  width: 276px;
+  width: min(276px, calc(100vw - 52px));
   display: flex;
   align-items: center;
   gap: 18px;
@@ -692,30 +471,51 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
   transform: translateY(-4px);
 }
 
-/* 版权信息 */
-.about-copyright {
-  font-size: 12px;
+.about-links {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   color: var(--text-secondary);
-  opacity: 0.6;
 }
 
-/* 暗色模式适配 */
-@media (prefers-color-scheme: dark) {
-  .card-icon-author {
-    background: rgba(2, 132, 199, 0.15);
-  }
+.about-links button,
+.about-license summary {
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 6px 4px;
+}
 
-  .card-icon-qq {
-    background: rgba(22, 163, 74, 0.15);
-  }
+.about-links button {
+  border: 0;
+  background: transparent;
+}
 
-  .card-icon-github {
-    background: rgba(255, 255, 255, 0.1);
-    color: #d1d5db;
-  }
+.about-links button:hover,
+.about-license summary:hover {
+  color: var(--primary-color);
+  text-decoration: underline;
+}
 
-  .card-icon-sponsor {
-    background: rgba(236, 72, 153, 0.15);
-  }
+.about-license {
+  width: min(100%, 520px);
+  margin-top: 6px;
+  color: var(--text-secondary);
+  line-height: 1.65;
+  font-size: 13px;
+}
+
+.about-license summary {
+  width: fit-content;
+  margin: auto;
+}
+
+.about-license pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  user-select: text;
+  margin: 0;
 }
 </style>
