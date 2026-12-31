@@ -15,7 +15,10 @@ vi.mock('electron', () => ({
   },
   screen: {
     getCursorScreenPoint: () => ({}),
-    getDisplayMatching: ({ x }: { x: number }) => ({ workAreaSize: { height: x < 0 ? 500 : 800 } })
+    getDisplayMatching: ({ x }: { x: number }) => ({
+      workAreaSize: { height: x < 0 ? 500 : 800 },
+      workArea: { x: x < 0 ? -900 : 0, y: 0, width: 900, height: x < 0 ? 500 : 800 }
+    })
   }
 }))
 vi.mock('../../src/main/common/constants.js', () => ({ WINDOW_WIDTH: 650 }))
@@ -73,6 +76,31 @@ describe('main window teardown', () => {
     win.getBounds.mockReturnValue({ x: -900, y: 2, width: 650, height: 310 })
     send('resize-window', 760)
     expect(win.setBounds).toHaveBeenCalledWith({ width: 650, height: 500 })
+  })
+  it('retains requested height in transit and fits the destination on mouse up', () => {
+    const { win, send } = fixture()
+    win.getBounds.mockReturnValue({ x: -900, y: 2, width: 650, height: 310 })
+    win.getPosition.mockReturnValue([-700, 5])
+    send('set-window-size-lock', true)
+    send('resize-window', 760)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ width: 650, height: 500 })
+    win.getBounds.mockReturnValue({ x: 20, y: 2, width: 650, height: 500 })
+    win.getPosition.mockReturnValue([20, 5])
+    send('set-window-size-lock', false)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: 20, y: 5, width: 650, height: 760 })
+    win.getBounds.mockReturnValue({ x: -900, y: 2, width: 650, height: 760 })
+    win.getPosition.mockReturnValue([-700, 5])
+    win.getSize.mockReturnValue([650, 760])
+    send('set-window-size-lock', true)
+    send('set-window-size-lock', false)
+    expect(win.setBounds).toHaveBeenLastCalledWith({ x: -700, y: 0, width: 650, height: 500 })
+  })
+  it('drops a lock when the app loses focus before mouse up', () => {
+    const { win, api, send } = fixture()
+    send('set-window-size-lock', true)
+    win.emit('blur')
+    api.setWindowPosition(10, 20)
+    expect(win.setPosition).toHaveBeenCalledWith(10, 20)
   })
   it('clears pending moves on close and blocks late lock release', () => {
     vi.useFakeTimers()

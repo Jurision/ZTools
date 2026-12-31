@@ -1,3 +1,4 @@
+import { sanitizeRemoteHtml } from '../../../sanitizeRemoteHtml'
 import { marked } from 'marked'
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
 import { useToast } from '@/components'
@@ -214,7 +215,7 @@ export function usePluginDetail(options: UsePluginDetailOptions) {
   // 渲染 Markdown
   const renderedMarkdown = computed(() => {
     if (!readmeContent.value) return ''
-    return marked(readmeContent.value)
+    return sanitizeRemoteHtml(marked(readmeContent.value, { async: false }))
   })
 
   // 可用的 Tab

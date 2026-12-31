@@ -915,6 +915,31 @@ watch(
   }
 )
 
+// Ignore late plugin metadata after another click, dismissal or navigation.
+let menuSequence = 0
+/**
+ * Invalidate pending context menus without closing the current native menu.
+ * @returns No value.
+ */
+function cancelPendingMenu(): void {
+  menuSequence++
+}
+
+onMounted(() => {
+  window.addEventListener('pointerdown', cancelPendingMenu, true)
+  window.addEventListener('blur', cancelPendingMenu)
+  window.addEventListener('keydown', cancelPendingMenu, true)
+  document.addEventListener('visibilitychange', cancelPendingMenu)
+})
+onUnmounted(() => {
+  cancelPendingMenu()
+  window.removeEventListener('pointerdown', cancelPendingMenu, true)
+  window.removeEventListener('blur', cancelPendingMenu)
+  window.removeEventListener('keydown', cancelPendingMenu, true)
+  document.removeEventListener('visibilitychange', cancelPendingMenu)
+})
+watch(() => props.searchQuery, cancelPendingMenu)
+
 /**
  * 根据结果来源构建应用右键菜单。
  * @param app 触发菜单的指令
@@ -922,6 +947,7 @@ watch(
  * @returns 菜单展示完成后结束的 Promise
  */
 async function handleAppContextMenu(app: any, source: ContextMenuSource = 'search'): Promise<void> {
+  const sequence = ++menuSequence
   const menuItems: any[] = []
   if (
     source === 'search' &&
@@ -1062,7 +1088,7 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
     }
 
     // 匹配推荐使用专属菜单，不追加超级面板、插件设置和快捷键等通用操作。
-    await window.ztools.showContextMenu(menuItems)
+    if (sequence === menuSequence) await window.ztools.showContextMenu(menuItems)
     return
   } else {
     // 其他区域继续使用原有的主搜索框固定逻辑。
@@ -1191,7 +1217,7 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
     ]
   })
 
-  await window.ztools.showContextMenu(menuItems)
+  if (sequence === menuSequence) await window.ztools.showContextMenu(menuItems)
 }
 
 /**

@@ -70,13 +70,21 @@ export class WindowAPI {
         // 解锁：验证并恢复尺寸（用 setBounds 保留位置，避免 Windows 下 x 轴偏移）
         if (this.lockedSize) {
           const [currentX, currentY] = this.mainWindow.getPosition()
-          const [, height] = this.mainWindow.getSize()
-          if (WINDOW_WIDTH !== this.lockedSize.width || height !== this.lockedSize.height) {
+          // Fit in DIP only after the destination display is known.
+          const [width, height] = this.mainWindow.getSize()
+          const area = screen.getDisplayMatching(this.mainWindow.getBounds()).workArea
+          const size = this.lockedSize
+          this.lockedSize = null
+          const nextWidth = Math.min(size.width, area.width)
+          const nextHeight = Math.min(size.height, area.height)
+          const x = Math.max(area.x, Math.min(currentX, area.x + area.width - nextWidth))
+          const y = Math.max(area.y, Math.min(currentY, area.y + area.height - nextHeight))
+          if (x !== currentX || y !== currentY || width !== nextWidth || height !== nextHeight) {
             this.mainWindow.setBounds({
-              x: currentX,
-              y: currentY,
-              width: this.lockedSize.width,
-              height: this.lockedSize.height
+              x,
+              y,
+              width: nextWidth,
+              height: nextHeight
             })
           }
           this.lockedSize = null
@@ -96,6 +104,10 @@ export class WindowAPI {
 
   private setupWindowEvents(): void {
     const win = this.mainWindow
+    // A lost mouse-up must not leak drag constraints into the next invocation.
+    win?.on('blur', () => {
+      if (win === this.mainWindow) this.lockedSize = null
+    })
     win?.on('move', () => {
       if (win !== this.mainWindow) return
       clearTimeout(this.moveTimeout)
@@ -139,7 +151,7 @@ export class WindowAPI {
 
       // 如果当前处于锁定状态，更新锁定的尺寸
       if (this.lockedSize) {
-        this.lockedSize = { width, height: newHeight }
+        this.lockedSize = { width, height: Math.max(minHeight, height) }
         console.log('[WindowAPI] 更新锁定尺寸:', this.lockedSize)
       }
     }

@@ -90,6 +90,7 @@
 </template>
 
 <script setup lang="ts">
+import { sanitizeRemoteHtml } from '../../../../../internal-plugins/setting/src/sanitizeRemoteHtml'
 import { marked } from 'marked'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import logo from '../../assets/logo.png'
@@ -135,7 +136,7 @@ const stopUpdateListeners: Array<() => void> = []
 
 // 解析 Markdown
 const parsedChangelog = computed(() => {
-  return marked.parse(changelog.value)
+  return sanitizeRemoteHtml(marked.parse(changelog.value, { async: false }))
 })
 
 const isBusy = computed(() => status.value === 'downloading' || status.value === 'installing')

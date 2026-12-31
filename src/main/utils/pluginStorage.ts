@@ -34,6 +34,8 @@ export function assertSafePluginArtifactPart(
     !value ||
     value === '.' ||
     value === '..' ||
+    /[. ]$|:/.test(value) ||
+    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(value) ||
     value.includes('\0') ||
     value.includes('/') ||
     value.includes('\\') ||

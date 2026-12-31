@@ -32,6 +32,7 @@ import databaseAPI from '../api/shared/database'
 import proxyManager from './proxyManager'
 import type { PluginEnterPayload, PluginMainWindowLaunchState } from '../../shared/pluginLaunch'
 import { sendPluginLifecycle } from '../core/pluginLifecycle'
+import { withinWindowDeadline, loadInitialWindow } from '../core/windowLoad'
 import { createPluginViewReadiness, type PluginViewReadiness } from '../core/pluginViewReadiness'
 import devToolsShortcut, { getDevToolsMode } from '../utils/devToolsShortcut'
 import windowManager from './windowManager'
@@ -299,8 +300,15 @@ export class PluginManager {
       partition
     })
     const sess = session.fromPartition(partition)
-    sess.registerPreloadScript({ type: 'frame', filePath: mainPreload })
-    await proxyManager.applyProxyToSession(sess, `插件 ${pluginName}`)
+    if (
+      !sess
+        .getPreloadScripts()
+        .some((script) => script.type === 'frame' && script.filePath === mainPreload)
+    ) {
+      sess.registerPreloadScript({ type: 'frame', filePath: mainPreload })
+    }
+    // Fail closed on proxy errors instead of navigating over a different network.
+    await withinWindowDeadline(proxyManager.applyProxyToSession(sess, `插件 ${pluginName}`), 8000)
     if (isBundledInternalPlugin(pluginName)) {
       registerIconProtocolForSession(sess)
     }
@@ -1992,9 +2000,9 @@ export class PluginManager {
         return { success: false, error: '创建独立窗口失败' }
       }
 
-      pluginView.webContents.loadURL(pluginUrl)
-
-      pluginView.webContents.on('did-finish-load', () => {
+      const contents = pluginView.webContents
+      contents.on('did-finish-load', () => {
+        if (detachedWindow.isDestroyed() || contents.isDestroyed()) return
         // 独立插件窗口加载完成后注入与主视图一致的主题色变量。
         void pluginView.webContents.insertCSS(GLOBAL_SCROLLBAR_CSS)
         void pluginView.webContents.insertCSS(buildPluginThemeCSS(getCurrentPluginThemeState()))
@@ -2002,6 +2010,25 @@ export class PluginManager {
         sendPluginLifecycle(pluginView, 'PluginEnter', launchSnapshot)
         this.recordEnterState(pluginPath, featureCode, launchSnapshot.type)
       })
+
+      // Install lifecycle listeners first. Retry only local initial documents.
+      const loaded = await loadInitialWindow(
+        () => contents.loadURL(pluginUrl),
+        () =>
+          !detachedWindow.isDestroyed() &&
+          !contents.isDestroyed() &&
+          (!contents.getURL() || contents.getURL() === pluginUrl) &&
+          pluginUrl.startsWith('file:')
+      )
+      if (!loaded || detachedWindow.isDestroyed() || contents.isDestroyed()) {
+        if (
+          !detachedWindow.isDestroyed() &&
+          !contents.isDestroyed() &&
+          (!contents.getURL() || contents.getURL() === pluginUrl)
+        )
+          detachedWindow.close()
+        return { success: false, error: '独立插件加载失败，请重新打开' }
+      }
 
       console.log('[Plugin] 插件已在独立窗口中创建:', {
         pluginName: effectiveName,
@@ -2214,6 +2241,34 @@ export class PluginManager {
     }
 
     return null
+  }
+
+  /**
+   * 获取调用方所属插件的高级 API 授权信息，覆盖插件主视图、分离窗口和插件创建的子窗口。
+   * 子窗口与创建它的插件共享授权，不能因为不是插件主视图就被当作宿主页面放行。
+   * @param webContents 发起调用的 WebContents 实例
+   * @returns 所属插件的授权信息；不属于任何插件（如宿主主渲染进程）时返回 null
+   */
+  public getInternalApiCallerInfo(
+    webContents: WebContents
+  ): ReturnType<PluginManager['getPluginInfoByWebContents']> {
+    const pluginInfo = this.getPluginInfoByWebContents(webContents)
+    if (pluginInfo) return pluginInfo
+
+    // 子窗口由 pluginWindowManager 登记，按创建它的插件名称实时解析授权。
+    const pluginName = pluginWindowManager.getPluginNameByWebContentsId(webContents.id)
+    const pluginPath = pluginWindowManager.getPluginPathByWebContentsId(webContents.id)
+    if (!pluginName || !pluginPath) return null
+
+    const settings = databaseAPI.dbGet('settings-general') || {}
+    const auth = this.resolveInternalApiAuth(pluginName, settings)
+    return {
+      name: pluginName,
+      path: pluginPath,
+      canUseInternalApi: auth.canUseInternalApi,
+      internalApiPermissions: auth.internalApiPermissions,
+      isBundledInternal: isBundledInternalPlugin(pluginName)
+    }
   }
 
   /**

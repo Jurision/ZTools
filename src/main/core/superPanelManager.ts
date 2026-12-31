@@ -859,6 +859,20 @@ export class SuperPanelManager {
       // 1. 记录鼠标位置
       const cursorPoint = screen.getCursorScreenPoint()
 
+      // Reposition a visible panel without replacing its source with the panel itself.
+      const shown = this.superPanelWindow
+      if (
+        this.panelState === 'open' &&
+        shown &&
+        !shown.isDestroyed() &&
+        shown.isVisible() &&
+        (shown.isFocused() || this.ownsPanelInput(shown))
+      ) {
+        if (!this.dialogActive())
+          this.applyBounds(shown, this.resolveBounds(cursorPoint.x, cursorPoint.y))
+        return { shouldBlock: true }
+      }
+
       // 1.5. 记录触发前的窗口信息
       // 优先使用 getActiveWindow() 实时获取前台窗口（更准确），回退到缓存的窗口信息
       const cachedWindow = clipboardManager.getCurrentWindow()
@@ -897,6 +911,7 @@ export class SuperPanelManager {
   }
 
   private panelState: 'idle' | 'reading' | 'open' | 'copying' = 'idle'
+  private firstPaintReady = false
   private passivePanel?: BrowserWindow
   private watchingDismissal = false
   private foregroundTimer?: ReturnType<typeof setInterval>
@@ -1126,8 +1141,25 @@ export class SuperPanelManager {
       let newContent: ClipboardContent | null
       if (process.platform === 'win32') {
         const owner = this.hotkeyTarget?.hwnd
-        newContent = await readPanelSelection(owner, __dirname)
-        if (owner && WindowManager.getActiveWindow()?.hwnd !== owner) return
+        // Load the hidden renderer while the read-only selection helper is working.
+        // No idle warmup, clipboard reads or foreground activation.
+        const selection = readPanelSelection(owner, __dirname)
+        if (
+          (!this.superPanelWindow || this.superPanelWindow.isDestroyed()) &&
+          !isBackgroundTest()
+        ) {
+          try {
+            this.prepareWindow(cursorPoint.x, cursorPoint.y)
+          } catch (error) {
+            console.warn('[SuperPanel] Hidden preparation failed', error)
+          }
+        }
+        newContent = await selection
+        if (owner) {
+          const active = WindowManager.getActiveWindow()
+          const pid = this.hotkeyTarget?.pid
+          if (active?.hwnd !== owner || (pid && (active.pid ?? active.processId) !== pid)) return
+        }
       } else {
         const lastSequence = clipboardManager.getLastCopiedSequence()
         if (process.platform === 'darwin') ClipboardMonitor.setClipboardPollingBoost(20, 400)
@@ -1237,8 +1269,11 @@ export class SuperPanelManager {
     }
 
     // 窗口加载完成后显示
+    this.firstPaintReady = false
     win.once('ready-to-show', () => {
-      this.presentPanel(win)
+      if (this.superPanelWindow !== win || win.isDestroyed()) return
+      this.firstPaintReady = true
+      if (!win.isVisible()) this.presentPanel(win)
     })
 
     // Only manual gestures arm persistence. The native frame corrections in applyBounds
@@ -1376,7 +1411,7 @@ export class SuperPanelManager {
   private showWindow(x: number, y: number): void {
     if (this.disposed || isBackgroundTest()) return
     const win = this.prepareWindow(x, y)
-    if (!win.webContents.isLoading()) this.presentPanel(win)
+    if (this.firstPaintReady || !win.webContents.isLoading()) this.presentPanel(win)
   }
 
   /**

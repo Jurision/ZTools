@@ -26,7 +26,7 @@ onBeforeUnmount(() => {
       <LeftMenu />
     </div>
     <div class="w-full setting-hone-content">
-      <router-view />
+      <router-view :key="$route.fullPath" />
     </div>
   </div>
 </template>

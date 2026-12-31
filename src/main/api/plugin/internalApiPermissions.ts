@@ -76,7 +76,7 @@ class PluginInternalApiPermissionsAPI {
       async (event, apis: unknown, reason?: unknown) => {
         try {
           // 申请入口面向所有插件开放，但必须是插件运行时调用。
-          const pluginInfo = this.pluginManager?.getPluginInfoByWebContents(event.sender)
+          const pluginInfo = this.pluginManager?.getInternalApiCallerInfo(event.sender)
           if (!pluginInfo) {
             return { success: false, error: '仅插件可提交高级 API 授权申请' }
           }
@@ -144,10 +144,10 @@ class PluginInternalApiPermissionsAPI {
     // ==================== 插件侧：查询自身授权状态 ====================
     ipcMain.handle('plugin:get-internal-api-permissions', async (event) => {
       try {
-        // 主渲染进程不是插件，视为完全可信。
-        const pluginInfo = this.pluginManager?.getPluginInfoByWebContents(event.sender)
+        // 未知来源与实际鉴权保持一致，不授予权限。
+        const pluginInfo = this.pluginManager?.getInternalApiCallerInfo(event.sender)
         if (!pluginInfo) {
-          return { fullAccess: true, granted: [], pending: [] }
+          return { fullAccess: false, granted: [], pending: [] }
         }
         return {
           fullAccess: pluginInfo.canUseInternalApi,

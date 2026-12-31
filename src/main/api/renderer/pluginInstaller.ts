@@ -527,6 +527,13 @@ export class PluginInstallerAPI {
         return { success: false, error: 'plugin.json 缺少 name 字段' }
       }
 
+      // 覆盖安装前先验证目录名，失败时保留现有插件和登记记录。
+      try {
+        assertSafePluginArtifactPart(pluginConfig.name, '插件名称')
+      } catch (error) {
+        await fs.rm(tempDir, { recursive: true, force: true })
+        return { success: false, error: error instanceof Error ? error.message : '插件名称无效' }
+      }
       const pluginName = pluginConfig.name
       const targetPath = path.join(PLUGIN_DIR, pluginName)
 

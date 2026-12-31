@@ -50,6 +50,31 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
       }
     })
 
+    // An unregistered hidden page must not have the settings plugin's privileges.
+    const denied = await electronApp.evaluate(
+      async ({ BrowserWindow }, preload) => {
+        const page = new BrowserWindow({
+          show: false,
+          focusable: false,
+          webPreferences: {
+            preload,
+            contextIsolation: false,
+            nodeIntegration: false,
+            sandbox: false
+          }
+        })
+        try {
+          await page.loadURL('data:text/html,<body></body>')
+          return await page.webContents.executeJavaScript(
+            "window.ztools.internal.dbGet('settings-general').then(() => false, () => true)"
+          )
+        } finally {
+          page.destroy()
+        }
+      },
+      path.join(projectRoot, 'resources', 'preload.js')
+    )
+    expect(denied).toBe(true)
     await openSettingsPlugin(electronApp)
 
     // 完全授权插件（设置插件自身）调用申请入口应直接返回 granted，不产生待审条目。

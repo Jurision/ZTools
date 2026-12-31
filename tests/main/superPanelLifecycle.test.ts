@@ -189,6 +189,8 @@ describe.runIf(process.platform === 'win32')('super panel dismissal', () => {
   it('cancels a first load even before the panel exists', async () => {
     const { model, press } = panelFixture()
     model.superPanelWindow = null
+    // Start hidden preparation but keep the native window unavailable during cancellation.
+    const prepare = vi.spyOn(model, 'prepareWindow').mockImplementation(() => null)
     let finish!: (data: unknown) => void
     mocks.copied.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -196,6 +198,7 @@ describe.runIf(process.platform === 'win32')('super panel dismissal', () => {
       })
     )
     const pending = model.onMouseTriggerAsync({ x: 1, y: 2 })
+    if (process.platform === 'win32') expect(prepare).toHaveBeenCalledOnce()
     press({ x: 60, y: 60 })
     finish({ type: 'text', text: 'fixture' })
     await pending
