@@ -1229,13 +1229,15 @@ async function getPlatformInfo(): Promise<void> {
 
 /**
  * 加载通用设置并应用当前页面负责的运行时状态。
+ * @param platformReady 平台默认值就绪信号。
  * @returns 设置加载和应用完成后结束的 Promise
  */
-async function loadSettings(): Promise<void> {
+async function loadSettings(platformReady: Promise<void>): Promise<void> {
   try {
     // 加载数据库中的设置
     const data = await window.ztools.internal.dbGet('settings-general')
-    console.log('加载到的设置:', data)
+    await platformReady
+    if (pageDisposed) return
 
     if (data) {
       opacity.value = data.opacity ?? 1
@@ -1387,11 +1389,16 @@ async function saveSettings(): Promise<void> {
   }
 }
 
+let pageDisposed = false
+
+/**
+ * Resolve platform and preferences without a serial IPC round trip.
+ * @returns Resolves once the form is usable.
+ */
 async function initializeSettings(): Promise<void> {
   try {
     // 平台会影响快捷键默认值和平台专属选项，需在设置表单展示前确定。
-    await getPlatformInfo()
-    await loadSettings()
+    await loadSettings(getPlatformInfo())
   } finally {
     settingsLoaded.value = true
   }
@@ -1404,6 +1411,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  pageDisposed = true
   document.removeEventListener('click', handleQuickActionsClickOutside)
 })
 </script>

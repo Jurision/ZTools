@@ -16,16 +16,8 @@ ztools.onPluginEnter((action) => {
   void refreshAccountProfile({ force: true })
 })
 
-ztools.onPluginOut(() => {
-  if (router.currentRoute.value.name === 'GeneralSetting') {
-    return
-  }
-
-  void router.replace({ name: 'GeneralSetting' }).catch((error) => {
-    console.error('[插件事件: onPluginOut] 重置设置页路由失败', error)
-  })
-})
-
+// Do not navigate while the cached plugin is hidden or being torn down.
+// A fresh route on entry owns its own form state and pending reads.
 // 检测操作系统并添加类名到 html 元素
 function detectOS(): void {
   if (window.ztools.isWindows()) {

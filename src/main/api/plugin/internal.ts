@@ -70,20 +70,18 @@ export class PermissionDeniedError extends Error {
  * @param event IPC 事件对象
  * @param apiName 可选的通道名；提供时按通道粒度判定（完全授权或该通道被单独授权均放行），
  *                缺省时退化为仅完全授权（内置名单 / 手动名单）可调用
- * @returns 是否允许调用（授权插件或主渲染进程）
+ * @returns 是否为已识别且获授权的插件
  */
 export function requireInternalPlugin(
   pluginManager: PluginManager | null,
   event: IpcMainInvokeEvent,
   apiName?: string
 ): boolean {
-  if (!pluginManager) return true // 没有 pluginManager，允许通过
-  const pluginInfo = pluginManager.getPluginInfoByWebContents(event.sender)
+  if (!pluginManager) return false
+  const pluginInfo = pluginManager.getInternalApiCallerInfo(event.sender)
 
-  if (!pluginInfo) {
-    // 不是插件调用（可能是主渲染进程），允许通过
-    return true
-  }
+  // 未登记的页面没有插件授权。
+  if (!pluginInfo) return false
 
   // 完全授权（内置插件或手动录入名单）放行所有通道
   if (pluginInfo.canUseInternalApi) return true

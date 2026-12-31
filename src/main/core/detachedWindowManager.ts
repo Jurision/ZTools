@@ -1,3 +1,4 @@
+import { loadInitialWindow } from './windowLoad'
 import { app, BrowserWindow, ipcMain, Menu, screen, WebContentsView } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { v4 as uuidv4 } from 'uuid'
@@ -329,7 +330,7 @@ class DetachedWindowManager {
           ? 'http://localhost:5174/detached-titlebar.html'
           : pathToFileURL(getRendererPath('detached-titlebar.html')).href
 
-      win.loadURL(titlebarUrl)
+      let attached = false
 
       // 标题栏加载完成后发送插件信息，并添加插件视图
       win.webContents.on('did-finish-load', () => {
@@ -361,9 +362,16 @@ class DetachedWindowManager {
           x: 0,
           y: currentTitlebarHeight,
           width: bounds.width,
-          height: bounds.height - currentTitlebarHeight
+          height: Math.max(0, bounds.height - currentTitlebarHeight)
         })
-        win.contentView.addChildView(pluginView)
+        // Reloading the frame must not detach and reattach a live plugin.
+        if (
+          !attached ||
+          (win.contentView.children && !win.contentView.children.includes(pluginView))
+        ) {
+          win.contentView.addChildView(pluginView)
+          attached = true
+        }
         if (hidden) return
 
         // 如果需要自动聚焦子输入框，延迟聚焦搜索框（等待 DOM 渲染完成）
@@ -383,7 +391,7 @@ class DetachedWindowManager {
 
       // 监听窗口大小变化
       win.on('resize', () => {
-        if (!win.isDestroyed()) {
+        if (!win.isDestroyed() && liveContents(pluginView)) {
           const newBounds = win.getContentBounds()
           const currentTitlebarHeight = this.getTitlebarHeight()
           // 只需要更新插件视图大小（标题栏由窗口自动处理）
@@ -441,6 +449,18 @@ class DetachedWindowManager {
 
       // 设置 IPC 通信（标题栏控制窗口）
       this.setupTitlebarIPC(windowId)
+      // Keep a live plugin accessible even if the title bar cannot be reloaded.
+      void loadInitialWindow(
+        () => win.loadURL(titlebarUrl),
+        () => !win.isDestroyed() && !attached && this.detachedWindowMap.get(windowId) === windowInfo
+      ).then((loaded) => {
+        if (loaded || attached || win.isDestroyed() || !liveContents(pluginView)) return
+        const { width, height } = win.getContentBounds()
+        pluginView.setBounds({ x: 0, y: 0, width, height })
+        win.contentView.addChildView(pluginView)
+        attached = true
+        console.warn('[DetachedWindow] Title bar failed, restored plugin content')
+      })
 
       // 隔离测试只挂载视图，不显示窗口。
       if (!hidden) win.show()

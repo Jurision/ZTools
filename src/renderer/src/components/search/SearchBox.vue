@@ -1032,7 +1032,13 @@ const useDrag = (): DragHandlers => {
     }
   }
 
+  let dragSequence = 0
+  /**
+   * Release the native size lock even if the mouse leaves the app.
+   * @returns No value.
+   */
   const cancelDrag = (): void => {
+    dragSequence++
     isDragging = false
     dragReady = false
     window.ztools.setWindowSizeLock(false)
@@ -1043,7 +1049,12 @@ const useDrag = (): DragHandlers => {
     const target = e.target as HTMLElement
     if (target === inputRef.value || target.closest('.search-actions')) return
 
+    if (e.button !== 0) return
+    if (dragReady || isDragging) cancelDrag()
+    const sequence = ++dragSequence
     // 同步注册监听器，防止 mouseup 在 await 期间丢失
+    window.addEventListener('blur', cancelDrag)
+    window.addEventListener('pointercancel', cancelDrag)
     dragReady = true
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onEnd)
@@ -1051,7 +1062,7 @@ const useDrag = (): DragHandlers => {
     const { x, y } = await window.ztools.getWindowPosition()
 
     // await 返回后检查：如果期间已经松开鼠标，则不进入拖拽
-    if (!dragReady) return
+    if (!dragReady || sequence !== dragSequence) return
 
     offsetX = e.screenX - x
     offsetY = e.screenY - y
@@ -1060,11 +1071,13 @@ const useDrag = (): DragHandlers => {
   }
 
   const cleanup = (): void => {
+    window.removeEventListener('blur', cancelDrag)
+    window.removeEventListener('pointercancel', cancelDrag)
     document.removeEventListener('mousemove', onMove)
     document.removeEventListener('mouseup', onEnd)
   }
 
-  return { onStart, cleanup }
+  return { onStart, cleanup: cancelDrag }
 }
 
 const { onStart: handleMouseDown, cleanup: cleanupDrag } = useDrag()

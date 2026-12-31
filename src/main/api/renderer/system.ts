@@ -1,4 +1,4 @@
-import { app, clipboard, ipcMain, Menu, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeImage, shell } from 'electron'
 import { nativeMenuOwners } from '../../core/nativeMenuOwners.js'
 import { promises as fs } from 'fs'
 import path from 'path'
@@ -206,6 +206,9 @@ export class SystemAPI {
     if (!this.mainWindow) return
 
     const senderWebContents = event.sender
+    if (senderWebContents.isDestroyed()) return
+    const owner = BrowserWindow.fromWebContents(senderWebContents) ?? this.mainWindow
+    if (owner.isDestroyed() || !owner.isVisible()) return
 
     const buildTemplate = (items: any[], senderWebContents: Electron.WebContents): any[] => {
       return items.map((item: any) => {
@@ -237,10 +240,11 @@ export class SystemAPI {
 
     const menu = Menu.buildFromTemplate(template)
     // A menu may extend beyond its owning window. Keep its commands inside the interaction.
+    if (nativeMenuOwners.has(senderWebContents)) return
     nativeMenuOwners.add(senderWebContents)
     try {
       menu.popup({
-        window: this.mainWindow,
+        window: owner,
         callback: () => nativeMenuOwners.delete(senderWebContents)
       })
     } catch (error) {

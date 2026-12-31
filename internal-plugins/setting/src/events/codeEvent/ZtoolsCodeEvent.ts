@@ -110,18 +110,23 @@ export function initZtoolsBaseEventHandler(options: InitBaseEventHandlerOptions 
     ztools?.setExpendHeight(height)
   }
 
+  let lastRouteTime = 0
   addZtoolsCodeEventListener('ui.router', (e) => {
+    // Re-entering the same page twice within one clock tick must still remount it.
+    lastRouteTime = Math.max(Date.now(), lastRouteTime + 1)
     console.log('[code-event] ui.router 收到消息', e)
     e.router
       .replace({
         name: e.getParamsKey('router'),
-        query: { ...e.params, t: Date.now() },
+        query: { ...e.params, t: lastRouteTime },
         state: {
           payload: e.pluginEnterParams.payload,
           type: e.pluginEnterParams.type
         }
       })
-      .then(() => {})
+      .catch((error) => {
+        console.error('[settings] Failed to open route', error)
+      })
     if (height) {
       ztools.setExpendHeight(height)
     }
