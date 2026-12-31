@@ -1,3 +1,4 @@
+import { mixedApplicationMatch, mixedApplicationTerms } from '@shared/applicationTerms'
 import Fuse from 'fuse.js'
 import type { AppUsage } from '../composables/homeApplications'
 import { annotateApplicationChoices } from '@shared/applicationPresentation'
@@ -286,6 +287,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
   // 存原始本地启动项数据（保留 name/alias），由 buildLocalShortcutCommandItems 映射为搜索指令
   const localShortcutCommandsCache = ref<any[]>([])
   const loading = ref(false)
+  const mixedTerms = new WeakMap<object, ReturnType<typeof mixedApplicationTerms>>()
   const fuse = ref<Fuse<Command> | null>(null)
   let loadCommandsRequestId = 0
   // 是否已初始化
@@ -1531,6 +1533,23 @@ export const useCommandDataStore = defineStore('commandData', () => {
       )
     }
 
+    // Keep the local fallback consistent with the worker, including immediately pressed Enter.
+    if (query.length >= 4 && query.length <= 160 && /^[A-Za-z0-9 ]+$/.test(query)) {
+      const found = new Set(bestMatches.map((item) => item.path))
+      for (const item of searchTarget) {
+        if (item.subType !== 'app' || found.has(item.path)) continue
+        let terms = mixedTerms.get(item)
+        if (!terms) {
+          terms = mixedApplicationTerms(item.name)
+          mixedTerms.set(item, terms)
+        }
+        const indices = mixedApplicationMatch(terms, query)
+        if (indices) {
+          bestMatches.push({ ...item, matches: [{ key: 'name', value: item.name, indices }] })
+          found.add(item.path)
+        }
+      }
+    }
     // 纯应用输入不执行第三方插件的正则表达式。
     if (namesOnly)
       return { bestMatches: bestMatches.filter((cmd) => !isCommandDisabled(cmd)), regexMatches: [] }

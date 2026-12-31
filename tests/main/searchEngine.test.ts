@@ -383,3 +383,30 @@ it('keeps polyphonic application lookups isolated from content rules and push pl
     []
   )
 })
+
+describe('mixed application words', () => {
+  it('matches initials followed by a full or partial word, with correct original offsets', () => {
+    const e = engine([
+      'Visual Studio Code',
+      'Visual Studio Community',
+      'Visual Studio Code',
+      'Remote Desktop Manager'
+    ])
+    for (const term of ['vs code', 'VSCODE', 'vs co', 'vscod']) {
+      const results = e.query({ context: context(term) }, state()).bestSearchResults
+      expect(results[0].name).toBe('Visual Studio Code')
+      expect(results.filter((item) => item.name === 'Visual Studio Code')).toHaveLength(2)
+    }
+    expect(
+      e.query({ context: context('vs code') }, state()).bestSearchResults[0].highlightRanges
+    ).toEqual([
+      [0, 0],
+      [7, 7],
+      [14, 17]
+    ])
+    expect(e.query({ context: context('rdmanager') }, state()).bestSearchResults[0].name).toBe(
+      'Remote Desktop Manager'
+    )
+    expect(e.query({ context: context('vszcode') }, state()).bestSearchResults).toHaveLength(0)
+  })
+})

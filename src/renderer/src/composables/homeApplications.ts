@@ -1,3 +1,4 @@
+import { mixedApplicationMatch, mixedApplicationTerms } from '@shared/applicationTerms'
 import {
   applicationResultKey,
   normalizeApplicationPath,
@@ -114,9 +115,17 @@ export function rankApplications<
         ? 3
         : names.some((n) => n.startsWith(key))
           ? 2
-          : names.some((n) => n.includes(key))
-            ? 1
-            : 0
+          : names.some(
+                (n) =>
+                  n.split(/[\s._-]+/).includes(key) ||
+                  (key.length >= 4 && mixedApplicationMatch(mixedApplicationTerms(n), key))
+              )
+            ? 1.75
+            : names.some((n) => n.split(/[\s._-]+/).some((word) => word.startsWith(key)))
+              ? 1.5
+              : names.some((n) => n.includes(key))
+                ? 1
+                : 0
       const selected =
         preferred &&
         normalizeApplicationPath(app.path) === normalizeApplicationPath(preferred.path) &&

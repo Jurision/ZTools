@@ -61,3 +61,27 @@ it('keeps immediate matches and ignores stale, unknown, duplicated or failed wor
     vi.unstubAllGlobals()
   }
 })
+
+it('does not inject a late worker result after early Enter', async () => {
+  let finish!: (value: unknown) => void
+  const client = {
+    query: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    cancel: vi.fn(),
+    releaseSearch: vi.fn()
+  }
+  vi.stubGlobal('window', { ztools: { commands: client, getUsageStats: async () => [] } })
+  const scope = effectScope()
+  try {
+    const result = scope.run(() => useSearchResults(reactive({ searchQuery: 'now' })))!
+    expect(result.resolvePending()).toBe(true)
+    finish({ bestSearchResults: [app] })
+    await vi.waitFor(() => expect(client.releaseSearch).toHaveBeenCalledOnce())
+    expect(result.bestSearchResults.value).toEqual([first])
+  } finally {
+    scope.stop()
+    vi.unstubAllGlobals()
+  }
+})

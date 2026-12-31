@@ -55,7 +55,17 @@
       </div>
       <!-- 粘贴的文件显示 -->
       <div v-if="pastedFiles && pastedFiles.length > 0" class="pasted-files">
-        <div class="file-icon">
+        <img
+          v-if="fileThumbnailUrl"
+          :key="fileThumbnailUrl"
+          :src="fileThumbnailUrl"
+          class="file-thumbnail"
+          alt=""
+          decoding="async"
+          :draggable="false"
+          @error="handleFileThumbnailError"
+        />
+        <div v-else class="file-icon">
           <svg
             width="16"
             height="16"
@@ -134,6 +144,8 @@
           @input="onInput"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
+          @keyup="modifierForwarder.handleKeyup"
+          @blur="modifierForwarder.clear"
           @keydown="onKeydown"
           @keydown.left="(e) => keydownEvent(e, 'left')"
           @keydown.right="(e) => keydownEvent(e, 'right')"
@@ -263,10 +275,11 @@
 </template>
 
 <script setup lang="ts">
+import { createModifierForwarder } from '@renderer/utils/modifierForwarding'
 import { matchSearchTrigger } from '@shared/searchTriggers'
 import { pastedFileSearchInput } from '@shared/fileSearch'
 import { createSearchSpaceGesture } from '@shared/searchSpaceGesture'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { shallowRef, computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import PluginUpgradeIcon from '@renderer/assets/icons/plugin-upgrade.svg?component'
 import { resolveMainWindowHeaderHeight } from '@shared/mainWindowLayout'
 import { normalizeConfigList } from '@shared/pluginSettings'
@@ -555,6 +568,53 @@ const truncatedPastedText = computed(() => {
 
 const inputRef = ref<HTMLInputElement>()
 const measureRef = ref<HTMLSpanElement>()
+const modifierForwarder = createModifierForwarder(
+  (event) => window.ztools.sendInputEvent(event),
+  () => props.currentView === 'plugin' && !!windowStore.currentPlugin && windowStore.subInputVisible
+)
+watch(
+  () => windowStore.currentPlugin?.path,
+  () => modifierForwarder.clear()
+)
+const failedThumbnailFile = shallowRef<FileItem>()
+const fileThumbnailUrl = computed(() => {
+  const file = props.pastedFiles?.[0]
+  return file && file !== failedThumbnailFile.value ? toLocalImageFileUrl(file) : null
+})
+
+/**
+ * 将本地绝对路径的图片文件项转换为正确转义的 file:// URL。
+ * 排除目录、UNC 网络路径、相对路径及非本地协议地址。
+ * @param file 待解析的首个粘贴文件项。
+ * @returns 可用于原生 img 标签的本地 file:// URL；不符合条件时返回 null。
+ */
+function toLocalImageFileUrl(file: FileItem): string | null {
+  // 只尝试浏览器可解码的图片，不对目录或其他文件发起请求。
+  const path = file.path
+  if (file.isDirectory || !path || path.includes('\0')) return null
+  if (!/\.(?:png|jpe?g|gif|webp|bmp|ico|svg|avif|jfif|apng)$/i.test(path)) {
+    return null
+  }
+
+  // 只允许当前平台的本地绝对路径，保留盘符并编码文件名里的 #、% 和 ?。
+  const windows = window.ztools.getPlatform() === 'win32'
+  if (windows ? !/^[a-z]:[\\/]/i.test(path) : !/^\/(?!\/)/.test(path)) return null
+  const drive = windows ? path.slice(0, 2) : ''
+  const rest = windows ? path.slice(2).replaceAll('\\', '/') : path
+  return `file://${windows ? '/' : ''}${drive}${rest.split('/').map(encodeURIComponent).join('/')}`
+}
+
+/**
+ * 在首项图片加载失败时回退到默认文件图标。
+ * @param event 缩略图加载错误事件。
+ * @returns 无返回值。
+ */
+function handleFileThumbnailError(event: Event): void {
+  // 更换路径会重建图片节点，忽略旧节点延迟派发的错误。
+  if ((event.currentTarget as HTMLImageElement).isConnected) {
+    failedThumbnailFile.value = props.pastedFiles?.[0]
+  }
+}
 const isComposing = ref(false) // 是否正在输入法组合
 const composingText = ref('') // 正在组合的文本
 
@@ -656,6 +716,12 @@ watch(
  * @returns Completes after handling the requested local command.
  */
 async function onKeydown(event: KeyboardEvent): Promise<void> {
+  // Never let IME candidate navigation open a command or trigger a space gesture.
+  if (isComposing.value || event.isComposing || event.keyCode === 229) {
+    spaceGesture.cancel()
+    return
+  }
+  modifierForwarder.handleKeydown(event)
   // On the file search page ("f keyword") spaces separate words; nothing is sent for translation.
   const inFileSearch = props.fileSearchMode === true
   const trigger = matchSearchTrigger(event, windowStore.quickSearch.triggers)
@@ -690,10 +756,6 @@ async function onKeydown(event: KeyboardEvent): Promise<void> {
       return
     }
   } else spaceGesture.cancel()
-  // 如果正在输入法组合中,不触发键盘事件
-  if (isComposing.value && event.key === 'Enter') {
-    return
-  }
 
   // 检测 Command+, (Mac) 或 Ctrl+, (Windows/Linux) 快捷键 - 打开设置
   if (event.key === ',' && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
@@ -1383,6 +1445,7 @@ function handleDismissUpdateNotification(): void {
 }
 
 onUnmounted(() => {
+  modifierForwarder.clear()
   removeGestureSessionListener()
   spaceGesture.cancel()
   // 使仍在途中的版本查询结果失效。
@@ -1825,6 +1888,13 @@ defineExpose({
   }
 }
 
+.file-thumbnail {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex: none;
+}
 .file-icon,
 .text-icon {
   display: flex;

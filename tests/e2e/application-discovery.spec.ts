@@ -198,7 +198,7 @@ test('final application grid preserves one installed product per row across name
               ? rows
               : inlineApplicationDetail(expected[index])
                 ? rows.filter({
-                    has: host.getByText(expected[index].applicationDetail!, { exact: true })
+                    has: host.getByText(inlineApplicationDetail(expected[index])!, { exact: true })
                   })
                 : rows.and(host.getByTitle(applicationTooltip(expected[index]), { exact: true }))
           await expect(row).toHaveCount(1)

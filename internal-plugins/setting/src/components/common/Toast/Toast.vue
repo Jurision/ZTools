@@ -1,5 +1,5 @@
 <template>
-  <Transition name="toast" :css="animate">
+  <Transition :css="false" @leave="leave">
     <div v-if="visible" :class="['toast', `toast-${type}`]">
       <div class="toast-icon">
         <svg v-if="type === 'success'" width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -50,16 +50,34 @@ const emit = defineEmits<{
 }>()
 
 const visible = ref(props.visible)
-const animate = ref(!document.hidden)
+/**
+ * Bound dismissal even when a hidden WebContents stops delivering animation frames.
+ * @param element The outgoing toast.
+ * @param done Release Vue's transition node after the fade.
+ * @returns No value.
+ */
+function leave(element: Element, done: () => void): void {
+  if (document.hidden || !element.animate) {
+    done()
+    return
+  }
+  // CSS transitionend and animation completion can both stall when the window is hidden.
+  const timer = setTimeout(done, 220)
+  const fade = element.animate(
+    [{ opacity: 1 }, { opacity: 0, transform: 'translate(-50%,-10px)' }],
+    200
+  )
+  fade.onfinish = () => {
+    clearTimeout(timer)
+    done()
+  }
+}
 watch(
   () => [props.visible, props.message, props.duration] as const,
   ([shown, , duration], _, onCleanup) => {
-    // 后台无动画帧时直接移除提示，避免下一次打开仍有残影。
-    animate.value = !document.hidden
     visible.value = shown
     if (!shown || duration <= 0) return
     const timer = setTimeout(() => {
-      animate.value = !document.hidden
       visible.value = false
       emit('update:visible', false)
     }, duration)
@@ -124,19 +142,13 @@ watch(
   word-break: break-word;
 }
 
-/* 动画效果 */
-.toast-enter-active,
-.toast-leave-active {
-  transition: all 0.2s;
+.toast {
+  animation: toast-in 0.2s ease;
 }
-
-.toast-enter-from {
-  opacity: 0;
-  transform: translateX(-50%) translateY(-10px);
-}
-
-.toast-leave-to {
-  opacity: 0;
-  transform: translateX(-50%) translateY(-10px);
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px);
+  }
 }
 </style>

@@ -26,7 +26,17 @@ export function deduplicateResults<
       seenFeatures.add(featureKey)
       return true
     })
-    .map((item) => (item.applicationName ? { ...item, name: item.applicationName } : item))
+    .map((item) => {
+      // Alias offsets belong to the alias, never paint them over a different title.
+      if (!item.applicationName || item.applicationName === item.name) return item
+      return {
+        ...item,
+        name: item.applicationName,
+        matches: undefined,
+        matchType: undefined,
+        highlightRanges: undefined
+      }
+    })
 }
 
 /**
@@ -117,14 +127,18 @@ export function useSearchResults(props: {
   }
 
   // One worker owns normal application matching. Keep the local index for errors and early Enter.
-  const route = ref<'local' | 'pending' | 'worker'>('local')
+  type Snapshot = {
+    route: 'local' | 'pending' | 'worker'
+    extra: import('../stores/commandDataStore').Command[]
+  }
+  const display = shallowRef<Snapshot>({ route: 'local', extra: [] })
   /**
    * Allow immediate Enter while the worker is still indexing.
    * @returns Whether navigation must wait one render tick.
    */
   function resolvePending(): boolean {
-    if (route.value !== 'pending') return false
-    route.value = 'local'
+    if (display.value.route !== 'pending') return false
+    display.value = { route: 'local', extra: [] }
     return true
   }
   const appIndex = computed(
@@ -135,7 +149,6 @@ export function useSearchResults(props: {
           .map((item) => [JSON.stringify([item.path, item.name]), item] as const)
       )
   )
-  const extra = shallowRef<import('../stores/commandDataStore').Command[]>([])
   const client = typeof window !== 'undefined' ? window.ztools?.commands : undefined
   if (client) {
     const sessionId = crypto.randomUUID()
@@ -151,8 +164,6 @@ export function useSearchResults(props: {
           windowStore.searchSources
         ] as const,
       async (_, __, cleanup) => {
-        route.value = 'local'
-        extra.value = []
         const scope = parseSearchScope(props.searchQuery)
         if (
           !scope.query ||
@@ -160,12 +171,14 @@ export function useSearchResults(props: {
           props.pastedText ||
           props.pastedImage ||
           props.pastedFiles
-        )
+        ) {
+          display.value = { route: 'local', extra: [] }
           return
+        }
         const requestId = ++version
         const sources = windowStore.searchSources
         const primary = !sources.plugins && !sources.files && !sources.systemSettings
-        if (primary) route.value = 'pending'
+        display.value = { route: primary ? 'pending' : 'local', extra: [] }
         const deadline = setTimeout(resolvePending, 180)
         cleanup(() => {
           clearTimeout(deadline)
@@ -186,7 +199,8 @@ export function useSearchResults(props: {
           if (requestId !== version || result.error) return
           let missing = false
           // 只使用当前本机索引中的启动目标，保留别名、版本、隐藏和右键菜单信息。
-          extra.value = result.bestSearchResults.flatMap((item) => {
+          if (primary && display.value.route !== 'pending') return
+          const extra = result.bestSearchResults.flatMap((item) => {
             const local = appIndex.value.get(JSON.stringify([item.path, item.name]))
             if (!local) missing = true
             if (!local || commandDataStore.isCommandDisabled(local)) return []
@@ -199,8 +213,8 @@ export function useSearchResults(props: {
             ]
           })
           // Incomplete catalogs may lag a just-installed app or a renamed shortcut.
-          if (primary && !missing && extra.value.length && route.value === 'pending')
-            route.value = 'worker'
+          // Commit targets and their matching highlights together or stay on the local index.
+          display.value = { route: primary && !missing && extra.length ? 'worker' : 'local', extra }
         } catch {
           // 后台线程重启或不可用时，同步索引仍能独立工作。
         } finally {
@@ -220,7 +234,7 @@ export function useSearchResults(props: {
     }
     const scope = parseSearchScope(props.searchQuery)
     const results =
-      route.value !== 'local'
+      display.value.route !== 'local'
         ? { bestMatches: [], regexMatches: [] }
         : search(
             scope.query,
@@ -228,7 +242,7 @@ export function useSearchResults(props: {
             !allowPluginSearch(props.searchQuery, windowStore.searchSources)
           )
     return {
-      bestMatches: [...results.bestMatches, ...extra.value].filter((command) =>
+      bestMatches: [...results.bestMatches, ...display.value.extra].filter((command) =>
         isSearchCommandVisible(command, windowStore.searchSources, scope.explicit)
       ),
       regexMatches: allowPluginSearch(props.searchQuery, windowStore.searchSources)

@@ -57,7 +57,7 @@
             v-if="inlineApplicationDetail(app)"
             class="application-detail"
             :title="app.applicationDetail"
-            >{{ app.applicationDetail }}</small
+            >{{ inlineApplicationDetail(app) }}</small
           >
         </div>
       </template>
@@ -127,7 +127,7 @@
           v-if="inlineApplicationDetail(app)"
           class="application-detail"
           :title="app.applicationDetail"
-          >{{ app.applicationDetail }}</small
+          >{{ inlineApplicationDetail(app) }}</small
         >
       </div>
     </div>
