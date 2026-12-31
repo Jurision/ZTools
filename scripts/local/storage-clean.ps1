@@ -1,6 +1,7 @@
 param([string[]]$Approved=@())
 # Only absolute paths returned by a prior preview may be removed. Always audit again.
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/storage-maintain.ps1"
 $roots=@('..\..\.local-work','..\..\..\ZTools-dev\.local-work')|ForEach-Object {
     $folder=Get-Item -LiteralPath (Join-Path $PSScriptRoot $_)
     if($folder.LinkType -or $folder.Parent.LinkType){throw 'Workspace junction refused'}
@@ -14,8 +15,15 @@ function Add-Reference([string]$Value) {
     }
 }
 if(!('ZToolsLink' -as [type])){Add-Type -LiteralPath "$PSScriptRoot/../../resources/WindowsLink.cs"}
+# An exact link in another workspace must not lock an unrelated copy with the same timestamp.
+$specific=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 function Read-ShortcutReference([string]$Path) {
     $l=[ZToolsLink]::Read($Path)
+    $resolved=Get-LinkedRelease $l.TargetPath $roots
+    if($resolved -and !$l.Arguments -and (!$l.WorkingDirectory -or $l.WorkingDirectory -eq (Split-Path $l.TargetPath))){
+        $null=$specific.Add($resolved)
+        return
+    }
     Add-Reference ($l.TargetPath+' '+$l.Arguments+' '+$l.WorkingDirectory)
 }
 foreach($proc in (Get-CimInstance Win32_Process)){Add-Reference ($proc.ExecutablePath+' '+$proc.CommandLine)}
@@ -54,7 +62,7 @@ foreach($row in $inventory){
     $kids=Get-ChildItem -LiteralPath $dir.FullName -Force
     if($row.Kind -eq 'releases'){
         if('manifest.json' -notin $kids.Name -or 'win-unpacked' -notin $kids.Name -or
-           @($kids|Where-Object Name -notmatch '^(win-unpacked|builder-debug.yml|calculation-paper-next-[\d.]+\.zip|manifest.json|ready-v1.txt|update-quit-v1.txt)$').Count){$row.Reason='special';continue}
+           @($kids|Where-Object Name -notmatch '^(win-unpacked|builder-debug.yml|calculation-paper-next-[\d.]+\.zip|manifest.json|ready-v1\.txt|quiet-login-v1\.txt|search-ready-v1\.txt|update-quit-v1\.txt)$').Count){$row.Reason='special';continue}
         $manifest=Get-Content (Join-Path $dir.FullName 'manifest.json') -Raw|ConvertFrom-Json
         $known=[Collections.Generic.HashSet[string]]::new([string[]]$manifest.path,[StringComparer]::OrdinalIgnoreCase)
         $null=$known.Add('manifest.json')
@@ -69,19 +77,19 @@ foreach($row in $inventory){
 # Retained snapshots may themselves reference earlier snapshots. Follow those edges to a fixed point.
 $read=@{}
 do{
-    $before=$refs.Count
+    $before=$refs.Count+$specific.Count
     foreach($row in $inventory){
         $stamp=Split-Path $row.Folder -Leaf
-        if($row.Reason -eq 'review' -and ($refs.Contains($stamp) -or $stamp -in $protected)){$row.Reason='reference'}
+        if($row.Reason -eq 'review' -and ($specific.Contains($row.Folder) -or $refs.Contains($stamp) -or $stamp -in $protected)){$row.Reason='reference'}
         if($row.Kind -ne 'backups' -or $read[$row.Folder] -or ($row.Reason -eq 'review' -and (!$Approved.Count -or $row.Folder -in $Approved))){continue}
         $read[$row.Folder]=$true
         if((Get-Item $row.Folder).LinkType){continue}
         foreach($file in (Get-ChildItem -LiteralPath $row.Folder -File -Force)){
             if($file.Extension -eq '.lnk'){Read-ShortcutReference $file.FullName}
-            if($file.Extension -in '.json','.txt'){Add-Reference (Get-Content -LiteralPath $file.FullName -Raw)}
+            if($file.Extension -in '.json','.txt'){Add-Reference (Get-SnapshotReferences $file.Name (Get-Content -LiteralPath $file.FullName -Raw))}
         }
     }
-}while($refs.Count -gt $before)
+}while(($refs.Count+$specific.Count) -gt $before)
 if(!$Approved.Count){return $inventory}
 $eligible=@($inventory|Where-Object Reason -eq 'review')
 foreach($path in $Approved){if($path -notin $eligible.Folder){throw 'Approval no longer matches safe candidates'}}
@@ -90,7 +98,8 @@ foreach($row in ($eligible|Where-Object Folder -In $Approved|Sort-Object Kind)){
     $absolute=(Resolve-Path -LiteralPath $row.Folder).Path
     if($dir.Name -notmatch '^\d{8}-\d{6}$' -or $dir.FullName -ne $absolute -or $dir.Parent.Name -ne $row.Kind -or
        $dir.Parent.Parent.FullName -notin $roots -or $dir.LinkType -or $dir.Parent.LinkType -or $dir.Parent.Parent.LinkType -or
-       $refs.Contains($dir.Name) -or @(Get-ChildItem -LiteralPath $absolute -Recurse -Attributes ReparsePoint -Force).Count){throw 'Target changed'}
+        $specific.Contains($absolute) -or $refs.Contains($dir.Name) -or @(Get-ChildItem -LiteralPath $absolute -Recurse -Attributes ReparsePoint -Force).Count){throw 'Target changed'}
+    if($row.Kind -eq 'releases' -and !(Test-ReleaseContent $absolute)){throw 'Release content changed; keeping folder'}
     Remove-Item -LiteralPath $absolute -Recurse -Force
     if(Test-Path -LiteralPath $absolute){throw 'Cleanup incomplete'}
     $row

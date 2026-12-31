@@ -77,6 +77,24 @@ try {
     if($report.Count -ne 7 -or @($report|Where-Object Reason -eq 'review').Count -ne 2 -or
        !(Test-Path $old) -or !(Test-Path $new)){throw 'Bad preview'}
     . "$PSScriptRoot/storage-maintain.ps1"
+    $metadata=@{releaseExe=$new;previousExe=$old;backup=$backup;retiredExecutables=@('D:\mock\releases\20240101-121212\win-unpacked\ZTools.exe')}|ConvertTo-Json
+    $refs=Get-SnapshotReferences 'active-release.json' $metadata
+    $state=$refs|ConvertFrom-Json
+    if($refs -match '121212' -or $state.previousExe -ne $old -or $state.releaseExe -ne $new -or $state.backup -ne $backup){throw 'Incomplete recovery metadata'}
+    if((Get-SnapshotReferences 'unknown.json' $metadata) -ne $metadata){throw 'Foreign snapshot ignored'}
+    $broken=$metadata.Replace('ZTools.exe','other.exe')
+    if((Get-SnapshotReferences 'active-release.json' $broken) -ne $broken){throw 'Unknown retired target'}
+    $proj=Join-Path $testRoot 'fixture'
+    $ws=Join-Path $proj '.local-work'
+    $dup=Join-Path $ws 'releases\20240101-121212'
+    $exe=Join-Path $dup 'win-unpacked\ZTools.exe'
+    $null=New-Item -ItemType Directory -Path (Split-Path $exe) -Force
+    Set-Content -LiteralPath $exe -Value 'mock'
+    if($IsWindows -and ((Get-LinkedRelease $exe @($ws)) -ne $dup -or (Get-LinkedRelease $exe @($work)))){throw 'Cross-workspace shortcut mismatch'}
+    @{path='win-unpacked\ZTools.exe';sha256=(Get-FileHash $exe).Hash}|ConvertTo-Json|Set-Content (Join-Path $dup 'manifest.json')
+    if($IsWindows -and !(Test-ReleaseContent $dup)){throw 'Valid manifest rejected'}
+    Add-Content -LiteralPath $exe -Value 'changed'
+    if(Test-ReleaseContent $dup){throw 'Modified release passed'}
     $oldFolder=Join-Path $work 'backups/20240101-000000'
     $rows=@(
         @{Reason='review';Kind='backups';Folder=$oldFolder}

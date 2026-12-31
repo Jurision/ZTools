@@ -41,3 +41,58 @@ function Invoke-ReleaseRetention([string]$Workspace,[string]$ArchiveRoot) {
     if($ArchiveRoot){foreach($target in $targets){Copy-VerifiedArchive $target $ArchiveRoot}}
     & "$PSScriptRoot/storage-clean.ps1" -Approved $targets | Select-Object Kind,Folder
 }
+
+# Only retiredExecutables is an alias list, never a launch or rollback target.
+# Preserve every other field including unknown future recovery metadata.
+function Get-SnapshotReferences([string]$FileName,[string]$Content) {
+    if($FileName -ne 'active-release.json' -or !$Content){return $Content}
+    try {
+        $state=ConvertFrom-Json -InputObject $Content -AsHashtable -ErrorAction Stop
+        if($state -isnot [Collections.IDictionary] -or !$state.releaseExe -or
+            $state.retiredExecutables -isnot [array]){return $Content}
+        foreach($path in $state.retiredExecutables){
+            if($path -isnot [string] -or $path -notmatch '(?i)\\releases\\\d{8}-\d{6}\\win-unpacked\\ZTools\.exe$'){return $Content}
+        }
+        $state.Remove('retiredExecutables')
+        return ($state|ConvertTo-Json -Compress -Depth 50)
+    }catch{return $Content}
+}
+
+# Resolve only a direct child of a separately verified project root. Unknown paths
+# and all indirect or relative references continue to protect both workspaces.
+function Get-LinkedRelease([string]$File,[string[]]$Roots) {
+    if($File -notmatch '^(?<root>[a-z]:\\.+?)\\\.local-work\\releases\\(?<stamp>\d{8}-\d{6})\\win-unpacked\\ZTools\.exe$'){return}
+    $root=$Matches.root
+    $stamp=$Matches.stamp
+    try{
+        $project=Get-Item -LiteralPath $root -Force -ErrorAction Stop
+        if($project.LinkType){$project=$project.ResolveLinkTarget($true)}
+        $workspace=Join-Path $project.FullName '.local-work'
+        if($workspace -notin $Roots){return}
+        $cursor=$project.FullName
+        foreach($part in '.local-work','releases',$stamp,'win-unpacked','ZTools.exe'){
+            $cursor=Join-Path $cursor $part
+            if((Get-Item -LiteralPath $cursor -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint){return}
+        }
+        return (Join-Path $workspace "releases\$stamp")
+    }catch{return}
+}
+
+# Re-read every listed file and reject additions, missing files and altered payloads.
+function Test-ReleaseContent([string]$Folder) {
+    $manifest=Join-Path $Folder 'manifest.json'
+    $expected=@{}
+    foreach($entry in (Get-Content -LiteralPath $manifest -Raw|ConvertFrom-Json)){
+        if(!$entry.path -or $expected.ContainsKey($entry.path) -or $entry.sha256 -notmatch '^[0-9a-f]{64}$'){return $false}
+        $expected[$entry.path]=$entry.sha256
+    }
+    if(!$expected.ContainsKey('win-unpacked\ZTools.exe')){return $false}
+    foreach($item in (Get-ChildItem -LiteralPath $Folder -Recurse -Force)){
+        if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){return $false}
+        if($item.PSIsContainer -or $item.FullName -eq $manifest){continue}
+        $name=[IO.Path]::GetRelativePath($Folder,$item.FullName)
+        if(!$expected.ContainsKey($name) -or (Get-FileHash -LiteralPath $item.FullName).Hash -ne $expected[$name]){return $false}
+        $expected.Remove($name)
+    }
+    return $expected.Count -eq 0
+}
