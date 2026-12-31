@@ -29,6 +29,7 @@
             <AdaptiveIcon
               v-if="app.icon && !hasIconError(app)"
               :src="app.icon"
+              :priority="index < 9"
               class="app-icon"
               draggable="false"
               @error="(e) => onIconError(e, app)"
@@ -72,6 +73,7 @@
           props.searchQuery,
           props.showPinnedIndicator,
           app.icon,
+          apps.length,
           hasIconError(app),
           app.isPinnedInSearch,
           app.applicationDetail,
@@ -96,6 +98,8 @@
           <AdaptiveIcon
             v-if="app.icon && !hasIconError(app)"
             :src="app.icon"
+            :priority="index < 9"
+            :tail="index >= apps.length - 9"
             class="app-icon"
             draggable="false"
             @error="(e) => onIconError(e, app)"

@@ -253,7 +253,9 @@ export function usePluginDetail(options: UsePluginDetailOptions) {
   }
 
   // 加载 README
+  let readmeEpoch = 0
   async function loadReadme(): Promise<void> {
+    const epoch = ++readmeEpoch
     if (!showDetail) return
     readmeLoading.value = true
     readmeError.value = ''
@@ -261,6 +263,7 @@ export function usePluginDetail(options: UsePluginDetailOptions) {
     try {
       if (plugin.value.name) {
         const result = await window.ztools.internal.getPluginReadme(plugin.value.name)
+        if (epoch !== readmeEpoch) return
         if (result.success && result.content) {
           readmeContent.value = result.content
         } else {
@@ -271,9 +274,9 @@ export function usePluginDetail(options: UsePluginDetailOptions) {
       }
     } catch (err) {
       console.error('加载 README 失败:', err)
-      readmeError.value = '读取失败'
+      if (epoch === readmeEpoch) readmeError.value = '读取失败'
     } finally {
-      readmeLoading.value = false
+      if (epoch === readmeEpoch) readmeLoading.value = false
     }
   }
 
@@ -508,6 +511,7 @@ export function usePluginDetail(options: UsePluginDetailOptions) {
   })
 
   onUnmounted(() => {
+    readmeEpoch++
     document.removeEventListener('click', handleClickOutside)
     stopMemoryUpdate()
   })

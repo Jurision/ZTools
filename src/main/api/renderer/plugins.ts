@@ -612,7 +612,8 @@ export class PluginsAPI {
    * @returns 无返回值
    */
   private writeInstalledPlugins(plugins: any[]): void {
-    databaseAPI.dbPut('plugins', plugins)
+    const result = databaseAPI.dbPut('plugins', plugins)
+    if (result?.error || result?.ok === false || result === false) throw new Error('插件登记失败')
   }
 
   /**

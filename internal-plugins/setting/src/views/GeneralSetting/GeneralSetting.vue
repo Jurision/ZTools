@@ -253,6 +253,7 @@ const compactMainWindowHeader = ref(false)
 const windowDefaultHeight = ref(541)
 
 // 托盘图标显示设置
+const pluginGraceSeconds = ref(0)
 const showTrayIcon = ref(true)
 
 // 悬浮球设置
@@ -1244,6 +1245,7 @@ async function loadSettings(platformReady: Promise<void>): Promise<void> {
       compactMainWindowHeader.value = data.compactMainWindowHeader === true
       windowDefaultHeight.value = data.windowDefaultHeight ?? 541
       hotkey.value = data.hotkey ?? defaultHotkey.value
+      pluginGraceSeconds.value = data.pluginGraceSeconds ?? 0
       showTrayIcon.value = data.showTrayIcon ?? true
       placeholder.value = data.placeholder ?? DEFAULT_PLACEHOLDER
       avatar.value = data.avatar ?? DEFAULT_AVATAR
@@ -1369,6 +1371,7 @@ async function saveSettings(): Promise<void> {
       theme: theme.value,
       primaryColor: primaryColor.value,
       customColor: customColor.value,
+      pluginGraceSeconds: pluginGraceSeconds.value,
       showTrayIcon: showTrayIcon.value,
       windowMaterial: windowMaterial.value,
       acrylicLightOpacity: acrylicLightOpacity.value,
@@ -1498,6 +1501,22 @@ onUnmounted(() => {
         </div>
       </div>
 
+      <div class="setting-item">
+        <div class="setting-label">
+          <span>插件延时关闭</span>
+          <span class="setting-desc">仅影响设置为退出后结束的插件，延时内重开可继续使用</span>
+        </div>
+        <select
+          aria-label="插件延时关闭"
+          v-model.number="pluginGraceSeconds"
+          @change="saveSettings"
+        >
+          <option :value="0">立即结束</option>
+          <option :value="30">30 秒</option>
+          <option :value="60">1 分钟</option>
+          <option :value="300">5 分钟</option>
+        </select>
+      </div>
       <div class="setting-item blocked-apps-setting">
         <div class="blocked-apps-content">
           <div class="blocked-apps-header">

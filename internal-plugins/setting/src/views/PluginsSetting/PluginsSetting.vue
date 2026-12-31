@@ -143,21 +143,26 @@ async function togglePin(plugin: any): Promise<void> {
 }
 
 // 加载插件列表
+let localEpoch = 0
 async function loadPlugins(): Promise<void> {
+  const epoch = ++localEpoch
+  marketCheckSeq++
   isLoading.value = true
   try {
     const [installedPlugins, disabledPlugins] = await Promise.all([
       window.ztools.internal.getPlugins(),
       window.ztools.internal.getDisabledPlugins()
     ])
+    if (epoch !== localEpoch) return
     disabledPluginPaths.value = disabledPlugins
     plugins.value = buildPluginList(installedPlugins)
-    await loadRunningPlugins()
+    void loadRunningPlugins().catch(() => undefined)
   } catch (err) {
     console.error('加载插件列表失败:', err)
   } finally {
-    isLoading.value = false
+    if (epoch === localEpoch) isLoading.value = false
   }
+  if (epoch !== localEpoch) return
 
   // 异步获取市场数据，补充更新信息（不阻塞列表展示）
   void checkMarketUpdates()

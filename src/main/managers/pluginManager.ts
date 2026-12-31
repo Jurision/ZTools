@@ -408,6 +408,7 @@ export class PluginManager {
   private mainWindow: BrowserWindow | null = null
   private pluginView: WebContentsView | null = null
   private currentPluginPath: string | null = null
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private pluginViews: Array<PluginViewInfo> = []
   private activeLaunch: PluginLaunchRequest | null = null
   private nextLaunchId = 0
@@ -570,6 +571,8 @@ export class PluginManager {
     launchMode?: PluginMainWindowLaunchState['mode']
   ): Promise<void> {
     if (!this.mainWindow) return
+    clearTimeout(this.idleTimers.get(pluginPath))
+    this.idleTimers.delete(pluginPath)
     const payload = structuredClone(enterParam ?? api.getLaunchParam(pluginPath))
     const mode = launchMode ?? this.getMainWindowLaunchState(pluginPath, featureCode, payload).mode
 
@@ -851,13 +854,47 @@ export class PluginManager {
     }
   }
 
-  // 检查并终止插件
+  /**
+   * 只对用户允许退出即结束的插件应用宽限期。
+   * @param pluginName 插件名
+   * @param pluginPath 缓存路径
+   * @returns 无返回值
+   */
   private checkAndKillPlugin(pluginName: string, pluginPath: string): void {
     try {
       const data = api.dbGet('out-kill-plugin')
       if (Array.isArray(data) && data.includes(pluginName)) {
-        console.log(`插件 ${pluginName} 配置为退出后立即结束，销毁 view`)
-        this.killPlugin(pluginPath)
+        const delay = api.dbGet('settings-general')?.pluginGraceSeconds
+        if (![30, 60, 300].includes(delay)) {
+          this.killPlugin(pluginPath)
+          return
+        }
+        const cached = this.pluginViews.find((p) => p.path === pluginPath)
+        if (!cached || cached.backgroundRunning) return
+        clearTimeout(this.idleTimers.get(pluginPath))
+        this.idleTimers.set(
+          pluginPath,
+          setTimeout(() => {
+            this.idleTimers.delete(pluginPath)
+            // 计时期间可能已重开、切到独立窗口或改变设置。
+            if (
+              !this.pluginViews.includes(cached) ||
+              this.currentPluginPath === pluginPath ||
+              this.activeLaunch?.pluginPath === pluginPath ||
+              cached.view.webContents.isDestroyed() ||
+              pluginWindowManager.hasWindowsByPlugin(pluginPath) ||
+              detachedWindowManager.getViewByPlugin(pluginPath)
+            )
+              return
+            const allowed = api.dbGet('out-kill-plugin')
+            if (
+              Array.isArray(allowed) &&
+              allowed.includes(pluginName) &&
+              api.dbGet('settings-general')?.pluginGraceSeconds === delay
+            )
+              this.killPlugin(pluginPath)
+          }, delay * 1000)
+        )
       }
     } catch (error) {
       console.log('[Plugin] 读取 outKillPlugin 配置失败:', error)

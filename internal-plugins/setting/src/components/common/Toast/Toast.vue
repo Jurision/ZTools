@@ -1,5 +1,5 @@
 <template>
-  <Transition name="toast">
+  <Transition name="toast" :css="animate">
     <div v-if="visible" :class="['toast', `toast-${type}`]">
       <div class="toast-icon">
         <svg v-if="type === 'success'" width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -50,24 +50,22 @@ const emit = defineEmits<{
 }>()
 
 const visible = ref(props.visible)
-let timer: ReturnType<typeof setTimeout> | null = null
-
+const animate = ref(!document.hidden)
 watch(
-  () => props.visible,
-  (newVal) => {
-    visible.value = newVal
-    if (newVal && props.duration > 0) {
-      // 清除之前的定时器
-      if (timer) {
-        clearTimeout(timer)
-      }
-      // 设置新的定时器
-      timer = setTimeout(() => {
-        visible.value = false
-        emit('update:visible', false)
-      }, props.duration)
-    }
-  }
+  () => [props.visible, props.message, props.duration] as const,
+  ([shown, , duration], _, onCleanup) => {
+    // 后台无动画帧时直接移除提示，避免下一次打开仍有残影。
+    animate.value = !document.hidden
+    visible.value = shown
+    if (!shown || duration <= 0) return
+    const timer = setTimeout(() => {
+      animate.value = !document.hidden
+      visible.value = false
+      emit('update:visible', false)
+    }, duration)
+    onCleanup(() => clearTimeout(timer))
+  },
+  { immediate: true }
 )
 </script>
 

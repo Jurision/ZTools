@@ -32,6 +32,8 @@ files:
   - '!internal-plugins/**'
   - '!**/*.map'
   - '!**/node_modules/**/*.{d.ts,d.cts,d.mts}'
+  # Renderer-only code is already bundled. Keep package metadata and licenses.
+  - '!**/node_modules/{vuedraggable,sortablejs,pinia}/**/*.{js,cjs,mjs,ts,vue}'
   - '!**/node_modules/openai/src/**'
   - '!**/node_modules/@mixmark-io/domino/.yarn/**'
   - '!**/node_modules/lmdb/{dependencies,src}/**'

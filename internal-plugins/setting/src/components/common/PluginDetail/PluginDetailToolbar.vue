@@ -137,7 +137,7 @@ function handleDisabledToggle(event: Event): void {
           <div class="settings-dropdown-item">
             <div class="settings-item-info">
               <span class="settings-item-label">退出即结束</span>
-              <span class="settings-item-desc">退出到后台时立即终止插件进程</span>
+              <span class="settings-item-desc">退出后按通用设置中的延时结束插件进程</span>
             </div>
             <label class="toggle">
               <input type="checkbox" :checked="isAutoKill" @change="emit('toggle-auto-kill')" />

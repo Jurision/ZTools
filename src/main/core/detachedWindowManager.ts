@@ -299,6 +299,30 @@ class DetachedWindowManager {
       }
 
       if (hidden) Object.assign(windowConfig, { show: false, focusable: false, skipTaskbar: true })
+      // 首次按光标选屏，后续恢复该插件由用户移动过的位置。
+      const positionKey = 'detached-position-' + pluginName
+      if (isWindows && !hidden) {
+        const saved = databaseAPI.dbGet(positionKey)
+        const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+        const valid =
+          Number.isInteger(saved?.x) &&
+          Number.isInteger(saved?.y) &&
+          screen
+            .getAllDisplays()
+            .some(
+              ({ workArea: a }) =>
+                saved.x >= a.x &&
+                saved.x < a.x + a.width &&
+                saved.y >= a.y &&
+                saved.y < a.y + a.height
+            )
+        windowConfig.x = valid
+          ? saved.x
+          : area.x + Math.max(0, Math.round((area.width - options.width) / 2))
+        windowConfig.y = valid
+          ? saved.y
+          : area.y + Math.max(0, Math.round((area.height - options.height - titlebarHeight) / 2))
+      }
       const win = new BrowserWindow(windowConfig)
       // A size saved on another monitor can put the title bar outside the new work area.
       // Fit before registering persistence listeners, without moving to the cursor monitor.
@@ -314,6 +338,14 @@ class DetachedWindowManager {
           win.setBounds({ x, y, width, height }, false)
         }
       }
+
+      if (isWindows && !hidden)
+        win.on('moved', () => {
+          if (win.isDestroyed() || win.isMaximized() || win.isMinimized() || win.isFullScreen())
+            return
+          const { x, y } = win.getBounds()
+          databaseAPI.dbPut(positionKey, { x, y })
+        })
 
       // Windows 11 应用窗口材质（与主窗口保持一致）
       if (isWindows) {
@@ -501,6 +533,7 @@ class DetachedWindowManager {
 
       // 窗口失焦时快照焦点状态（此时 lastFocusTarget 还是正确的）
       win.on('blur', () => {
+        clearTimeout(focusTimer)
         windowInfo.savedFocusTarget = windowInfo.lastFocusTarget
       })
 

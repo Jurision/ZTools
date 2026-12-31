@@ -541,7 +541,10 @@ class WindowManager {
     })
 
     this.mainWindow.on('blur', () => {
+      // 用户已经切走，取消这一轮的延迟激活。
       if (this.isBlurHideSuppressed()) return
+      if (this.windowsHotkeyFocusTimer) clearTimeout(this.windowsHotkeyFocusTimer)
+      this.windowsHotkeyFocusTimer = null
       if (platform.isWindows && this.clipboardHistoryFocus.handleBlur()) return
 
       // 左键仍按下时可能是从外部拖文件进窗口，先等 mouseup 再决定是否隐藏。
@@ -1091,9 +1094,13 @@ class WindowManager {
     if (!platform.isWindows) return
     if (this.windowsHotkeyFocusTimer) clearTimeout(this.windowsHotkeyFocusTimer)
     // Windows 前台键盘目标有时会晚于 show/focus 稳定，延后一小段时间再补激活。
+    const owner = this.mainWindow
     this.windowsHotkeyFocusTimer = setTimeout(() => {
-      this.refocusActiveContentOnWindows()
       this.windowsHotkeyFocusTimer = null
+      if (!owner || owner !== this.mainWindow || owner.isDestroyed() || !owner.isVisible()) return
+      const focused = BrowserWindow.getFocusedWindow()
+      if (focused && focused !== owner) return
+      this.refocusActiveContentOnWindows()
     }, 80)
   }
 
