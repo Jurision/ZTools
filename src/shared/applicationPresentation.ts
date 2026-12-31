@@ -67,7 +67,27 @@ export function annotateApplicationChoices<T extends ApplicationIdentity>(entrie
       )
     )
       detail += ` · ${item.path}`
-    return { ...item, applicationDetail: detail }
+    // Label platforms only when names collide. Keep full versions and paths in the tooltip.
+    const label = (entry: ApplicationIdentity) =>
+      entry.webBrowserHost
+        ? sourceLabel(entry)
+        : /[\\/]AndrowsLauncher\.exe$/i.test(entry.targetPath || entry.path)
+          ? '应用宝'
+          : entry.path.startsWith('uwp:')
+            ? '商店'
+            : /[\\/]\.local-work[\\/]releases[\\/]/i.test(entry.targetPath || entry.path)
+              ? '定制版'
+              : /\.exe$/i.test(entry.targetPath || entry.path)
+                ? '桌面版'
+                : undefined
+    const source = detail && label(item)
+    const applicationSourceLabel =
+      source &&
+      group.some((other) => label(other) !== source) &&
+      group.filter((other) => label(other) === source).length === 1
+        ? source
+        : undefined
+    return { ...item, applicationDetail: detail, applicationSourceLabel }
   })
 }
 
@@ -77,6 +97,7 @@ export function annotateApplicationChoices<T extends ApplicationIdentity>(entrie
  * @returns Inline source label, or undefined for a hover-only version detail.
  */
 export function inlineApplicationDetail(item: ApplicationIdentity): string | undefined {
+  if (item.applicationSourceLabel) return item.applicationSourceLabel
   const detail = item.applicationDetail
   return detail && !/^版本\s/.test(detail) ? detail : undefined
 }

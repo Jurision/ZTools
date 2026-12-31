@@ -37,6 +37,7 @@ export interface ApplicationIdentity {
   targetVersion?: string
   webBrowserHost?: string
   webBrowserProfile?: string
+  applicationSourceLabel?: string
   applicationDetail?: string
   applicationName?: string
   aliases?: string[]
@@ -179,7 +180,11 @@ function logicalLaunchKey(item: ApplicationIdentity): string | null {
   if (!target.startsWith('exe:')) return target
   const args =
     item.argumentSignature ||
-    (item.launchSignature === 'default' || !/\.lnk$/i.test(item.path) ? 'default' : null)
+    (item.launchSignature === 'default' || !/\.lnk$/i.test(item.path)
+      ? 'default'
+      : item.launchSignature
+        ? 'launch:' + item.launchSignature
+        : null)
   return args ? JSON.stringify([target, args]) : null
 }
 

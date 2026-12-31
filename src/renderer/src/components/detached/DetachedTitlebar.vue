@@ -32,6 +32,8 @@
         class="search-input"
         placeholder="搜索..."
         @input="handleSearchInput"
+        @keyup="modifierForwarder.handleKeyup"
+        @blur="modifierForwarder.clear"
         @keydown="handleKeydown"
       />
     </div>
@@ -169,6 +171,7 @@
 </template>
 
 <script setup lang="ts">
+import { createModifierForwarder } from '@renderer/utils/modifierForwarding'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import PluginUpgradeIcon from '@renderer/assets/icons/plugin-upgrade.svg?component'
 import { normalizeConfigList } from '@shared/pluginSettings'
@@ -188,6 +191,10 @@ const pluginLogo = ref<string | undefined>(undefined)
 const searchQuery = ref('')
 const subInputVisible = ref(true) // 子输入框是否可见
 const isPinned = ref(false)
+const modifierForwarder = createModifierForwarder(
+  (event) => window.electron.ipcRenderer.send('send-arrow-key', event),
+  () => subInputVisible.value
+)
 const searchInputRef = ref<HTMLInputElement | null>(null)
 const acrylicLightOpacity = ref(78) // 亚克力明亮模式透明度（默认 78%）
 const acrylicDarkOpacity = ref(50) // 亚克力暗黑模式透明度（默认 50%）
@@ -615,6 +622,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  modifierForwarder.clear()
   // 释放进度监听并让尚未返回的版本请求失效。
   cleanupPluginUpdateProgressListener?.()
   cleanupPluginUpdateProgressListener = null
@@ -751,6 +759,8 @@ function handleDblClick(): void {
  * @returns 无返回值。
  */
 function handleKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  modifierForwarder.handleKeydown(event)
   // ESC 按原始长度判断待清空的内容，保证纯空白也同步通知插件。
   if (event.key === 'Escape') {
     event.preventDefault()

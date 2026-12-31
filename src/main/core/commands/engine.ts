@@ -1,3 +1,4 @@
+import { mixedApplicationMatch, mixedApplicationTerms } from '../../../shared/applicationTerms'
 import {
   getRecommendationPinKey,
   type CatalogCommand,
@@ -7,7 +8,7 @@ import {
   type CommandMatchResult,
   type CommandRankState
 } from '../../../shared/commandService'
-import { deduplicateResults } from '../../../shared/commandResults'
+import { deduplicateByTarget, deduplicateResults } from '../../../shared/commandResults'
 import { prepareQuery } from './matching/preparedQuery'
 import {
   createDefaultNameMatcherRegistry,
@@ -51,6 +52,8 @@ function usageKey(command: { path: string; featureCode?: string }): string {
  * 为不可变目录建立六类名称索引，匹配、排名与高亮均在 Worker 内完成。
  */
 export class CommandSearchEngine {
+  private readonly mixedPrefixes = new Set<string>()
+  private readonly mixed = new Map<string, ReturnType<typeof mixedApplicationTerms>>()
   private indexes = new Map<string, IndexedName>()
   private contextRules = new Map<string, PreparedContextRule>()
   private rules = new Map<string, CatalogCommand>()
@@ -82,6 +85,13 @@ export class CommandSearchEngine {
       if (!index) {
         index = this.nameMatchers.build(command, characters)
         names.set(key, index)
+      }
+      if (command.subType === 'app' && !this.mixed.has(command.name)) {
+        const terms = mixedApplicationTerms(command.name)
+        if (terms.length) {
+          this.mixed.set(command.name, terms)
+          this.mixedPrefixes.add(terms[0].key.slice(0, 2))
+        }
       }
       this.indexes.set(command.resultId, index)
       this.rules.set(command.ruleId, command)
@@ -172,9 +182,28 @@ export class CommandSearchEngine {
   ): CatalogCommand[] {
     if (!query.text) return commands || []
     const preference = work.state.preference[query.text]
+    // Skip all abbreviation lookups for unrelated, short or non-English searches.
+    const mixedQuery = query.text.replace(/\s+/g, '').toLowerCase()
+    const canMix = mixedQuery.length >= 4 && this.mixedPrefixes.has(mixedQuery.slice(0, 2))
     const ranked: RankedCatalogName[] = []
     for (const command of commands || this.catalog.commands) {
-      const match = this.nameMatch(command, query, work)
+      let match = this.nameMatch(command, query, work)
+      if (canMix && !match && command.subType === 'app') {
+        const terms = this.mixed.get(command.name)
+        const ranges = terms && mixedApplicationMatch(terms, mixedQuery)
+        if (ranges)
+          match = {
+            field: 'enfirst',
+            shape: 'prefix',
+            score: 880,
+            partial: false,
+            compact: true,
+            position: 0,
+            length: command.name.length,
+            alternatives: 0,
+            ranges
+          }
+      }
       if (!match) continue
       ranked.push({
         command,
@@ -192,12 +221,10 @@ export class CommandSearchEngine {
     }
     // 先选出每个功能的最佳显示表示，再把唯一获胜路径发送到页面。
     ranked.sort(compareRankedNames)
-    return deduplicateResults(
-      ranked.map(({ command, match }) => ({
-        ...command,
-        highlightRanges: match.ranges
-      }))
-    )
+    return deduplicateByTarget(ranked, (item) => item.command).map(({ command, match }) => ({
+      ...command,
+      highlightRanges: match.ranges
+    }))
   }
 
   /**

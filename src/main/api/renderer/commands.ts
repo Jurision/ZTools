@@ -1118,6 +1118,7 @@ export class AppsAPI {
             featureCode || '',
             {
               mainWindow: this.mainWindow,
+              fromPanel: launchSource === 'super-panel',
               pluginManager: this.pluginManager
             },
             param

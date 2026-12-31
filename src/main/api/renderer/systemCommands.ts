@@ -1,3 +1,4 @@
+import { settlePanelCapture } from '../../core/panelCapture'
 import { exec } from 'child_process'
 import os from 'os'
 import type { PluginManager } from '../../managers/pluginManager'
@@ -12,6 +13,7 @@ import { ColorPicker } from '../../core/native/index.js'
 import { getExplorerFolderPathFromWindow } from '../../utils/common'
 
 interface SystemCommandContext {
+  fromPanel?: boolean
   mainWindow: Electron.BrowserWindow | null
   pluginManager: PluginManager | null
 }
@@ -231,7 +233,15 @@ async function handleScreenshot(ctx: SystemCommandContext): Promise<any> {
 
   try {
     // autoConfirm=false：选区确定后进入编辑态，由用户标注/确认后再出图
-    const result = await screenCapture(ctx.mainWindow || undefined, false, { autoConfirm: false })
+    // Panel launch already hides its host. Allow the compositor to retire its last frame.
+    if (ctx.fromPanel) {
+      await settlePanelCapture(ctx.mainWindow)
+    }
+    const result = await screenCapture(
+      ctx.mainWindow?.isDestroyed() ? undefined : ctx.mainWindow || undefined,
+      false,
+      { autoConfirm: false }
+    )
     if (!result.image) {
       return { success: false, error: '未获取到截图内容' }
     }
