@@ -1,27 +1,15 @@
-import { app } from 'electron'
-import { OFFICIAL_SERVER_HTTP_URL } from '../../shared/syncServerUrl'
-import { httpRequest } from '../utils/httpRequest'
+import { app, net } from 'electron'
+import { GITHUB_RELEASES_URL, getGitHubReleaseUrl } from '../../shared/updateSource'
 import type { PlatformUpdateInfo, UpdateDownloadSource } from './platformUpdater/types'
 import databaseAPI from './shared/database'
 import { HOST_STORAGE_KEYS } from '../../shared/storageKeys'
 import { resolveUpdateChannel, type UpdateChannel } from '../../shared/updateChannel'
-import pluginDeviceAPI from './plugin/device'
 
 export interface ServerUpdateInfo {
   available: boolean
   latestVersion: string
   releaseNotes: string
   publishedAt: number
-}
-
-interface ServerUpdateResponse {
-  update: ServerUpdateInfo | null
-}
-
-interface ServerDownloadsResponse {
-  version: string
-  systemType: string
-  sources: UpdateDownloadSource[]
 }
 
 /**
@@ -52,39 +40,116 @@ export function getUpdateChannel(): UpdateChannel {
 }
 
 /**
- * 从官方服务端执行一次主动更新检查。
- * @returns 服务端返回的最新版本信息；没有适用版本时为 null。
+ * 仅接受本仓库的独立版本，正式版在相同版本的 beta 之后。
+ * @param version 三段版本号及可选的 beta 序号。
+ * @returns 可按数值比较的版本分量，非法输入返回空。
  */
-export async function fetchLatestServerUpdate(): Promise<ServerUpdateInfo | null> {
-  const query = new URLSearchParams({
-    systemType: getUpdateSystemType(),
-    currentVersion: app.getVersion(),
-    updateChannel: getUpdateChannel(),
-    deviceId: pluginDeviceAPI.getDeviceIdPublic()
-  })
-  const response = await httpRequest(
-    `${OFFICIAL_SERVER_HTTP_URL}/api/updates/latest?${query.toString()}`
-  )
-  return (response.data as ServerUpdateResponse)?.update ?? null
+function parts(version: string): number[] | null {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.(0|[1-9]\d*))?$/.exec(version)
+  if (!match) return null
+  const values = match.slice(1).map((v) => (v === undefined ? Number.MAX_SAFE_INTEGER : Number(v)))
+  return values.every(Number.isSafeInteger) ? values : null
 }
 
 /**
- * 获取指定版本在当前系统上的官方、GitHub 和人工下载入口。
- * @param version 检查更新接口返回的目标版本号。
- * @returns 当前系统可用的下载源列表。
+ * 比较已校验的版本号，避免按字符串把 10 排在 2 前面。
+ * @param a 候选版本。
+ * @param b 当前版本。
+ * @returns 正数表示候选更新。
+ */
+function compare(a: string, b: string): number {
+  const left = parts(a)!
+  const right = parts(b)!
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return left[i] - right[i]
+  }
+  return 0
+}
+
+/**
+ * 查询公开发布，不带设备标识或用户登录信息。缺失资产的版本不提示安装。
+ * @returns 当前渠道最高的完整 Windows 版本。
+ * @throws GitHub 不可用或响应异常时给出检查错误。
+ */
+export async function fetchLatestServerUpdate(): Promise<ServerUpdateInfo | null> {
+  const current = app.getVersion()
+  if (
+    getUpdateSystemType() !== 'windows-x64-installer' ||
+    process.arch !== 'x64' ||
+    !parts(current)
+  )
+    return null
+  const beta = getUpdateChannel() === 'beta'
+  const response = await net.fetch(
+    'https://api.github.com/repos/Jurision/ZTools/releases?per_page=30',
+    {
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000)
+    }
+  )
+  if (!response.ok) throw new Error('GitHub 更新检查失败 (' + response.status + ')')
+  const releases = await response.json()
+  if (!Array.isArray(releases)) throw new Error('GitHub 发布信息异常')
+  let best: ServerUpdateInfo | null = null
+  for (const item of releases) {
+    if (
+      item?.draft !== false ||
+      typeof item.tag_name !== 'string' ||
+      !item.tag_name.startsWith('jurision-')
+    )
+      continue
+    const version = item.tag_name.slice('jurision-'.length)
+    if (!parts(version) || item.prerelease !== version.includes('-') || (item.prerelease && !beta))
+      continue
+    if (best && compare(version, best.latestVersion) <= 0) continue
+    const names = new Set(
+      (Array.isArray(item.assets) ? item.assets : [])
+        .filter(
+          (asset: { state: string; size: number }) => asset?.state === 'uploaded' && asset.size > 0
+        )
+        .map((asset: { name: string }) => asset.name)
+    )
+    if (
+      !names.has('ZTools-' + version + '-win-x64-setup.exe') ||
+      !names.has(item.prerelease ? 'beta.yml' : 'latest.yml')
+    )
+      continue
+    best = {
+      available: compare(version, current) > 0,
+      latestVersion: version,
+      releaseNotes: typeof item.body === 'string' ? item.body : '',
+      publishedAt: Date.parse(item.published_at) || 0
+    }
+  }
+  return best
+}
+
+/**
+ * 固定版本目录，禁止使用外部发布说明或镜像提供的下载地址。
+ * @param version 已选中的本仓库版本。
+ * @returns 应用内升级及同版本手动下载入口。
+ * @throws 版本不符合本版规则时拒绝生成地址。
  */
 export async function fetchServerUpdateSources(version: string): Promise<UpdateDownloadSource[]> {
-  const query = new URLSearchParams({
-    version,
-    systemType: getUpdateSystemType(),
-    updateChannel: getUpdateChannel(),
-    deviceId: pluginDeviceAPI.getDeviceIdPublic()
-  })
-  const response = await httpRequest(
-    `${OFFICIAL_SERVER_HTTP_URL}/api/updates/downloads?${query.toString()}`
-  )
-  const data = response.data as ServerDownloadsResponse
-  return Array.isArray(data?.sources) ? data.sources : []
+  if (!parts(version)) throw new Error('无效的更新版本')
+  const feedUrl = GITHUB_RELEASES_URL + '/download/jurision-' + version + '/'
+  return [
+    {
+      id: 1,
+      platformName: 'GitHub',
+      isDirect: true,
+      feedUrl,
+      downloadUrl: feedUrl + 'ZTools-' + version + '-win-x64-setup.exe'
+    },
+    {
+      id: 2,
+      platformName: 'GitHub Release',
+      isDirect: false,
+      downloadUrl: getGitHubReleaseUrl(version)
+    }
+  ]
 }
 
 /**

@@ -14,12 +14,18 @@ try {
     # Packaging is for delivery only, after source Electron verification.
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $release = Join-Path $root ('.local-work/releases/' + $stamp)
-    & pnpm exec electron-builder --win --dir --publish never "--config.directories.output=$release"
+    # Local worktrees can lag main. Match the upcoming merge without rewriting package.json.
+    $distance = git rev-list --count --first-parent eba69c8d834a2872516d2ebd7c1b329cc4fd617b..origin/main
+    if ($LASTEXITCODE) { throw 'Cannot verify custom release history' }
+    $revision = [int]$distance
+    if ((git rev-parse HEAD) -ne (git rev-parse origin/main) -or (git status --porcelain)) { $revision++ }
+    $revision = [Math]::Max(1, $revision)
+    & pnpm exec electron-builder --win --dir --publish never "--config.extraMetadata.version=3.3.$revision" "--config.directories.output=$release"
     if ($LASTEXITCODE) { throw 'Package failed' }
     # --dir packages omit app-update.yml; without it ZTools treats itself as a legacy install and
     # shows the blocking "需要更新 ZTools" prompt on every start. With it, it is a portable build.
     [IO.File]::WriteAllText((Join-Path $release 'win-unpacked\resources\app-update.yml'),
-        "owner: ZToolsCenter`nrepo: ZTools`nprovider: github`nupdaterCacheDirName: ztools-updater`n")
+        "owner: Jurision`nrepo: ZTools`nprovider: github`nupdaterCacheDirName: ztools-updater`n")
     & node scripts/local/package-plugin.cjs $release
     if ($LASTEXITCODE) { throw 'Plugin packaging failed' }
     if (!(Test-Path -LiteralPath (Join-Path $release 'win-unpacked\resources\app.asar.unpacked\out\main\PanelSelection.exe'))) { throw 'Missing selection reader' }

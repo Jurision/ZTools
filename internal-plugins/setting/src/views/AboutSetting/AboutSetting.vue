@@ -212,7 +212,7 @@ async function handleReceiveBetaUpdatesChange(): Promise<void> {
       <h1 class="about-title">ZTools</h1>
 
       <!-- 版本号 -->
-      <div class="about-version">v{{ appVersion }}</div>
+      <div class="about-version">v{{ appVersion }} · Jurision/ZTools</div>
 
       <!-- 信息卡片 -->
       <div class="about-cards">

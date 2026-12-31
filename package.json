@@ -1,16 +1,16 @@
 {
   "name": "ZTools",
-  "version": "3.2.0",
+  "version": "3.3.1",
   "description": "ZTools",
   "main": "./out/main/index.js",
   "author": "ZToolsCenter",
-  "homepage": "https://github.com/ZToolsCenter/ZTools",
+  "homepage": "https://github.com/Jurision/ZTools",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ZToolsCenter/ZTools.git"
+    "url": "https://github.com/Jurision/ZTools.git"
   },
   "bugs": {
-    "url": "https://github.com/ZToolsCenter/ZTools/issues"
+    "url": "https://github.com/Jurision/ZTools/issues"
   },
   "license": "MIT",
   "scripts": {
