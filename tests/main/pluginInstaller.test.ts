@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import * as tar from 'tar'
+import { httpGet } from '../../src/main/utils/httpRequest.js'
 import AdmZip from 'adm-zip'
 import { packZpx } from '../../src/main/utils/zpxArchive'
 
@@ -35,6 +37,12 @@ vi.mock('../../src/main/utils/common.js', () => ({
   sleep: vi.fn()
 }))
 
+vi.mock('../../src/main/utils/download.js', () => ({
+  downloadFile: vi.fn(async (_url: string, file: string) =>
+    tar.create({ cwd: state.tempDir, file, gzip: true }, ['package'])
+  ),
+  DownloadCancelledError: class extends Error {}
+}))
 vi.mock('../../src/main/utils/httpRequest.js', () => ({
   httpGet: vi.fn()
 }))
@@ -145,6 +153,36 @@ afterEach(async () => {
 })
 
 describe('PluginInstallerAPI package installation', () => {
+  it('preserves npm content and registration on failure and retries without duplicates', async () => {
+    const { installer, failNextRegistryWrite, getPlugins } = createInstaller()
+    const dir = path.join(state.tempDir, 'package')
+    await fs.mkdir(dir, { recursive: true })
+    vi.mocked(httpGet).mockResolvedValue({
+      data: {
+        'dist-tags': { latest: '2' },
+        versions: { '2': { dist: { tarball: 'https://example.test/test.tgz' } } }
+      }
+    } as any)
+    let failed = false
+    for (const version of ['1', '2', '2']) {
+      await fs.writeFile(
+        path.join(dir, 'plugin.json'),
+        JSON.stringify({ name: 'demo', version, features: [] })
+      )
+      await fs.writeFile(path.join(dir, 'content'), version)
+      const rollback = version === '2' && !failed
+      if (rollback) failNextRegistryWrite()
+      const result = await installer.installPluginFromNpm('demo')
+      expect(result.success, result.error).toBe(!rollback)
+      expect(getPlugins()).toHaveLength(1)
+      const expected = rollback ? '1' : version
+      expect(getPlugins()[0].version).toBe(expected)
+      expect(await fs.readFile(path.join(state.pluginDir, 'demo', 'content'), 'utf8')).toBe(
+        expected
+      )
+      if (rollback) failed = true
+    }
+  })
   it('installs ZPX as a versioned ASAR with automatic native unpacking', async () => {
     const packagePath = await createPackage('1.0.0', {
       files: { 'native/addon.node': 'native' }

@@ -95,6 +95,19 @@ function formatDate(dateStr?: string): string {
     return dateStr
   }
 }
+
+/**
+ * 仅用默认浏览器打开说明中的网页。
+ * @param event 说明区的点击事件
+ * @returns 无返回值
+ */
+function visitReadme(event: MouseEvent): void {
+  const link = event.target instanceof Element ? event.target.closest('a') : null
+  if (!link) return
+  event.preventDefault()
+  const href = link.getAttribute('href')?.trim()
+  if (href && /^https?:\/\//i.test(href)) window.ztools.shellOpenExternal(href)
+}
 </script>
 
 <template>
@@ -122,7 +135,13 @@ function formatDate(dateStr?: string): string {
           <span>{{ readmeError }}</span>
         </div>
         <!-- eslint-disable-next-line vue/no-v-html -->
-        <div v-else-if="readmeContent" class="markdown-content" v-html="renderedMarkdown"></div>
+        <div
+          v-else-if="readmeContent"
+          class="markdown-content"
+          @click="visitReadme"
+          @auxclick="visitReadme"
+          v-html="renderedMarkdown"
+        ></div>
         <div v-else class="empty-message">该插件暂无详情说明</div>
       </div>
 

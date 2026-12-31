@@ -45,8 +45,17 @@ test('home title cycles independent row limits and works even without any histor
     await host.reload()
     await expect(host.locator('.search-input')).toBeAttached()
     await expect(guide).toHaveCount(0)
+    const editor = host.locator('.search-input')
+    await editor.fill('abcd')
+    await editor.evaluate((el: HTMLInputElement) => el.setSelectionRange(2, 2))
+    await editor.press('Shift+ArrowLeft')
+    expect(
+      await editor.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])
+    ).toEqual([1, 2])
+    await editor.fill('')
     const fixtures = Array.from({ length: 32 }, (_, i) => ({
       name: 'Sample ' + i,
+      icon: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="18" height="18"%3E%3C/svg%3E',
       path: 'C:/Fixture/App' + i + '.exe',
       installedAtMs: Date.now() - 1000 + i,
       aliases: ['Alias ' + i],
@@ -84,6 +93,20 @@ test('home title cycles independent row limits and works even without any histor
     await expect(items.first()).toHaveAttribute('title', 'Sample 30')
     const launches = () => app.evaluate(() => (globalThis as any).fixtureLaunches)
     const strip = grid.locator('.home-strip')
+    await expect(items.first().locator('img')).toHaveAttribute('fetchpriority', 'high')
+    const toggle = grid.locator('.expand-btn-text')
+    await toggle.dispatchEvent('click')
+    await expect(items).toHaveCount(31)
+    await expect
+      .poll(() =>
+        items
+          .last()
+          .locator('img')
+          .evaluate((img: HTMLImageElement) => img.naturalWidth)
+      )
+      .toBe(18)
+    await toggle.dispatchEvent('click')
+    await expect(items).toHaveCount(9)
     // A hidden window may still have its initial search-bar-only height.
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].setContentSize(800, 550)

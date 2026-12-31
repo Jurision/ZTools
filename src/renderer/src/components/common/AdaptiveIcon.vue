@@ -2,6 +2,8 @@
   <img
     ref="imgRef"
     :src="displaySrc"
+    :fetchpriority="priority ? 'high' : 'auto'"
+    decoding="async"
     :class="['adaptive-icon', adaptiveClass]"
     :style="adaptiveStyle"
     v-bind="$attrs"
@@ -17,6 +19,8 @@ import { useColorScheme } from '../../composables/useColorScheme'
 const props = defineProps<{
   src: string
   alt?: string
+  priority?: boolean
+  tail?: boolean
   forceAdaptive?: boolean // 强制启用自适应（跳过检测）
 }>()
 
@@ -39,7 +43,9 @@ let observer: IntersectionObserver | null = null
 const TRANSPARENT_PIXEL =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'%3E%3C/svg%3E"
 
-const displaySrc = computed(() => (isVisible.value ? props.src : TRANSPARENT_PIXEL))
+const displaySrc = computed(() =>
+  props.priority || props.tail || isVisible.value ? props.src : TRANSPARENT_PIXEL
+)
 
 /**
  * Ignore stale analysis after rapid result changes or component disposal.
@@ -98,6 +104,12 @@ function setupObserver(): void {
   cleanupObserver()
 
   if (!imgRef.value) return
+  // 首行和展开后的末行不依赖窗口调整期间的可见性通知。
+  if (props.priority || props.tail || typeof IntersectionObserver === 'undefined') {
+    isVisible.value = true
+    void analyzeImage()
+    return
+  }
 
   observer = new IntersectionObserver(
     (entries) => {
@@ -143,6 +155,12 @@ watch(
   }
 )
 
+watch(
+  () => [props.priority, props.tail],
+  () => {
+    if (!isVisible.value) setupObserver()
+  }
+)
 onMounted(() => {
   setupObserver()
 })

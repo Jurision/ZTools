@@ -122,7 +122,11 @@ class PluginInternalApiPermissionsAPI {
           this.writeRequests(requests)
 
           // 新申请落库后立即弹出授权弹窗，方便用户当场处理。
-          internalApiRequestDialog.enqueue(pluginInfo.name, requests[pluginInfo.name])
+          internalApiRequestDialog.enqueue(
+            pluginInfo.name,
+            requests[pluginInfo.name],
+            BrowserWindow.fromWebContents(event.sender)
+          )
 
           console.log('[InternalApiPermissions] 收到插件高级 API 申请:', {
             plugin: pluginInfo.name,

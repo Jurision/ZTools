@@ -763,7 +763,13 @@ async function onKeydown(event: KeyboardEvent): Promise<void> {
  */
 function keydownEvent(event: KeyboardEvent, direction: NavDirectionKey): void {
   // 处于输入法组合态时，忽略导航与按键转发，避免打断拼音选词
-  if (isComposing.value) {
+  if (
+    isComposing.value ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    (event.shiftKey && event.key.startsWith('Arrow') && inputRef.value?.value)
+  ) {
+    event.stopPropagation()
     return
   }
 

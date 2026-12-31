@@ -56,6 +56,7 @@ const mocks = vi.hoisted(() => {
       getPosition: vi.fn(() => [100, 100]),
       getBounds: vi.fn(() => ({ x: 100, y: 100, width: 800, height: 600 })),
       isFocused: vi.fn(() => focused),
+      isDestroyed: vi.fn(() => false),
       isVisible: vi.fn(() => visible),
       show: vi.fn(() => {
         visible = true
@@ -126,9 +127,12 @@ vi.mock('electron', () => ({
       hide: vi.fn()
     }
   },
-  BrowserWindow: vi.fn(function BrowserWindowMock() {
-    return mocks.createMockWindow()
-  }),
+  BrowserWindow: Object.assign(
+    vi.fn(function BrowserWindowMock() {
+      return mocks.createMockWindow()
+    }),
+    { getFocusedWindow: vi.fn(() => null) }
+  ),
   globalShortcut: {
     register: vi.fn((key: string, callback: () => void) => {
       mocks.shortcutCallbacks.set(key, callback)
@@ -310,6 +314,17 @@ describe('windowManager Windows first shortcut activation', () => {
     win.blur()
     expect(win.isVisible()).toBe(false)
     expect(win.hide).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not take focus back from a newly activated independent window', async () => {
+    const { default: manager } = await import('../../src/main/managers/windowManager')
+    const { BrowserWindow } = await import('electron')
+    manager.createWindow()
+    manager.registerShortcut('Ctrl+Space')
+    mocks.shortcutCallbacks.get('Ctrl+Space')!()
+    vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValueOnce({} as any)
+    vi.advanceTimersByTime(100)
+    expect(mocks.nativeActivate).not.toHaveBeenCalled()
   })
 
   it('allows the next shortcut press to close the panel and does not reopen from a stale refocus', async () => {

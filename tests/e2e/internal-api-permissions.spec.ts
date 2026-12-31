@@ -603,9 +603,12 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
         clearInterval(boot)
         window.ztools
           .requestInternalApiPermissions(
-            ['internal:db-get', 'internal:db-put'],
+            ['internal:db-get'],
             'E2E 弹窗授权验证'
           )
+          .then(function () {
+            return window.ztools.requestInternalApiPermissions(['internal:db-put'],'E2E 弹窗授权验证')
+          })
           .then(function (result) {
             document.body.setAttribute('data-request-status', result.status)
             var poll = setInterval(function () {

@@ -17,9 +17,15 @@ vi.mock('electron', async () => {
   return {
     app: { dock: { hide: vi.fn(), show: vi.fn() } },
     screen: {
+      getCursorScreenPoint: () => ({ x: -610, y: 50 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: -1200, y: 40, width: 1200, height: 800 } }),
+      getAllDisplays: () => [{ workArea: { x: -1200, y: 40, width: 1200, height: 800 } }],
       getDisplayMatching: () => ({ workArea: { x: -1200, y: 40, width: 1200, height: 800 } })
     },
     BrowserWindow: class extends Emitter {
+      constructor(public config: any) {
+        super()
+      }
       getBounds = () => ({ x: -1360, y: -90, width: 1500, height: 960 })
       setBounds = vi.fn()
       webContents = new MockContents()
@@ -100,6 +106,7 @@ describe('DetachedWindowManager plugin upgrade surface', () => {
         })!
         expect(win).toBeTruthy()
         if (process.platform === 'win32') {
+          expect((win as any).config.x).toBe(-1010)
           expect(win.setBounds).toHaveBeenCalledWith(
             { x: -1200, y: 40, width: 1200, height: 800 },
             false

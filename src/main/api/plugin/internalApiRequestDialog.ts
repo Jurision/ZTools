@@ -19,6 +19,7 @@ export type InternalApiRequestDialogAction =
 
 /** 弹窗队列条目 */
 interface DialogQueueItem {
+  owner?: BrowserWindow | null
   pluginName: string
   entry: InternalApiRequestDialogEntry
 }
@@ -32,6 +33,7 @@ class InternalApiRequestDialogManager {
   /** 待展示申请队列（当前展示项出队后窗口销毁时推进） */
   private queue: DialogQueueItem[] = []
   /** 当前正在弹窗展示的插件名；null 表示队列为空且无弹窗 */
+  private visibleRequest?: DialogQueueItem
   private currentPluginName: string | null = null
   /** 当前弹窗实例 */
   private dialogWindow: BrowserWindow | null = null
@@ -64,15 +66,29 @@ class InternalApiRequestDialogManager {
   /**
    * 将一条新申请加入弹窗队列；空闲时立即弹出。
    * @param pluginName 申请插件名
-   * @param entry 申请内容（通道列表与说明）
+   * @param entry 申请内容
+   * @param owner 发起请求的窗口
    * @returns 无返回值
    */
-  public enqueue(pluginName: string, entry: InternalApiRequestDialogEntry): void {
-    // 正在展示同一插件的弹窗时不再重复入队（服务端已合并申请内容）。
-    if (this.currentPluginName === pluginName) return
-    if (this.queue.some((item) => item.pluginName === pluginName)) return
-
-    this.queue.push({ pluginName, entry })
+  public enqueue(
+    pluginName: string,
+    entry: InternalApiRequestDialogEntry,
+    owner?: BrowserWindow | null
+  ): void {
+    const item = { pluginName, entry, owner }
+    const queued = this.queue.findIndex((q) => q.pluginName === pluginName)
+    if (queued >= 0) {
+      this.queue[queued] = item
+      return
+    }
+    // 同一申请只弹一次，新增权限必须在用户确认前重新展示。
+    if (this.currentPluginName === pluginName && this.dialogWindow) {
+      if (JSON.stringify(this.visibleRequest?.entry) === JSON.stringify(entry)) return
+      this.queue.unshift(item)
+      this.closeCurrentDialog()
+      return
+    }
+    this.queue.push(item)
     // 无弹窗在展示时立即弹出，否则等待当前弹窗处理完毕后依次展示。
     if (!this.dialogWindow) this.showNext()
   }
@@ -99,11 +115,14 @@ class InternalApiRequestDialogManager {
    */
   private async handleDialogAction(payload: InternalApiRequestDialogAction): Promise<void> {
     const pluginName = this.currentPluginName
-    if (!pluginName || !this.handlers) return
+    if (!pluginName || !this.handlers || this.queue.some((q) => q.pluginName === pluginName)) return
 
     if (payload?.action === 'approve') {
       const apis = Array.isArray(payload.apis)
-        ? payload.apis.filter((api): api is string => typeof api === 'string')
+        ? payload.apis.filter(
+            (api): api is string =>
+              typeof api === 'string' && !!this.visibleRequest?.entry.apis.includes(api)
+          )
         : []
       if (apis.length > 0) {
         // 批准动作会触发权限写入并经 sync() 关闭当前弹窗，这里无需自行关闭。
@@ -144,7 +163,9 @@ class InternalApiRequestDialogManager {
    * @returns 无返回值
    */
   private showNext(): void {
-    const next = this.queue.shift()
+    let next = this.queue.shift()
+    while (next && !this.isPendingSafe(next.pluginName)) next = this.queue.shift()
+    this.visibleRequest = next
     if (!next) {
       this.currentPluginName = null
       return
@@ -171,9 +192,12 @@ class InternalApiRequestDialogManager {
     const height = 420
 
     // 优先在主窗口可视区域中心弹出，主窗口不可见时退回主屏工作区中心。
-    const mainWindow = this.resolveMainWindow()
+    const mainWindow =
+      item.owner && !item.owner.isDestroyed() && item.owner.isVisible()
+        ? item.owner
+        : this.resolveMainWindow()
     const anchorBounds =
-      mainWindow && mainWindow.isVisible() && !mainWindow.isDestroyed()
+      mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
         ? mainWindow.getBounds()
         : screen.getPrimaryDisplay().workArea
     const x = Math.round(anchorBounds.x + (anchorBounds.width - width) / 2)
@@ -190,6 +214,8 @@ class InternalApiRequestDialogManager {
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
+      parent:
+        mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : undefined,
       alwaysOnTop: true,
       skipTaskbar: true,
       show: false,
@@ -206,6 +232,7 @@ class InternalApiRequestDialogManager {
     window.on('closed', () => {
       if (this.dialogWindow === window) this.dialogWindow = null
       this.currentPluginName = null
+      this.visibleRequest = undefined
       // 延迟一帧再弹出下一条，让用户感知到上一条已处理完成。
       setTimeout(() => {
         if (!this.dialogWindow) this.showNext()
