@@ -212,7 +212,7 @@ export class AppsAPI {
           )
           await this.availability.reconcile(dated, this.presenceSources)
           if (corrected || JSON.stringify(previous) !== JSON.stringify(dated)) {
-            databaseAPI.dbPut('cached-commands', dated)
+            saveApplicationCache(dated)
             this.invalidateCommandsCache(true)
           }
         }),
@@ -694,7 +694,7 @@ export class AppsAPI {
         databaseAPI.dbGet('local-shortcuts') || []
       )
       await this.availability.reconcile(apps, this.presenceSources)
-      databaseAPI.dbPut('cached-commands', apps)
+      saveApplicationCache(apps)
       await this.recordInstallHistory(apps, cachedApps, 'store', uwpScan.packageSnapshot)
       if (uwpScan.packageSnapshot) {
         databaseAPI.dbPut(AppsAPI.UWP_PACKAGE_SNAPSHOT_KEY, uwpScan.packageSnapshot)
@@ -788,7 +788,7 @@ export class AppsAPI {
       if (databaseAPI.dbGet(AppsAPI.INSTALLATION_SNAPSHOT_KEY)) {
         databaseAPI.dbPut(AppsAPI.INSTALLATION_SNAPSHOT_KEY, null)
       }
-      if (cacheUpdated) databaseAPI.dbPut('cached-commands', merged)
+      if (cacheUpdated) saveApplicationCache(merged)
       return { apps: merged, cacheUpdated, complete: false }
     }
 
@@ -826,7 +826,7 @@ export class AppsAPI {
     // 保存到数据库缓存
     try {
       await this.availability.reconcile(datedApps, this.presenceSources)
-      databaseAPI.dbPut('cached-commands', datedApps)
+      saveApplicationCache(datedApps)
       databaseAPI.dbPut(AppsAPI.APP_CACHE_VERSION_KEY, AppsAPI.APP_CACHE_VERSION)
       const complete = process.platform !== 'win32' || uwpScanSucceeded
       await this.recordInstallHistory(
@@ -1803,3 +1803,9 @@ export class AppsAPI {
 }
 
 export default new AppsAPI()
+
+function saveApplicationCache(apps: unknown[]): void {
+  const result = databaseAPI.dbPut('cached-commands', apps)
+  if (result === false || result?.error || result?.ok === false)
+    throw new Error('Application cache write failed')
+}

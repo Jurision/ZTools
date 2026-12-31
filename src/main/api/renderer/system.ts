@@ -208,7 +208,12 @@ export class SystemAPI {
     const senderWebContents = event.sender
     if (senderWebContents.isDestroyed()) return
     const owner = BrowserWindow.fromWebContents(senderWebContents) ?? this.mainWindow
-    if (owner.isDestroyed() || !owner.isVisible()) return
+    if (
+      owner.isDestroyed() ||
+      !owner.isVisible() ||
+      (owner === this.mainWindow && !owner.isFocused())
+    )
+      return
 
     const buildTemplate = (items: any[], senderWebContents: Electron.WebContents): any[] => {
       return items.map((item: any) => {
@@ -242,13 +247,35 @@ export class SystemAPI {
     // A menu may extend beyond its owning window. Keep its commands inside the interaction.
     if (nativeMenuOwners.has(senderWebContents)) return
     nativeMenuOwners.add(senderWebContents)
+    let released = false
+    const close = () => {
+      if (released) return
+      try {
+        if (!owner.isDestroyed()) menu.closePopup(owner)
+      } catch {
+        /* already closed */
+      } finally {
+        release()
+      }
+    }
+    const release = () => {
+      if (released) return
+      released = true
+      owner.removeListener('hide', close)
+      owner.removeListener('closed', close)
+      senderWebContents.removeListener('destroyed', close)
+      nativeMenuOwners.delete(senderWebContents)
+    }
+    owner.once('hide', close)
+    owner.once('closed', close)
+    senderWebContents.once('destroyed', close)
     try {
       menu.popup({
         window: owner,
-        callback: () => nativeMenuOwners.delete(senderWebContents)
+        callback: release
       })
     } catch (error) {
-      nativeMenuOwners.delete(senderWebContents)
+      release()
       throw error
     }
   }

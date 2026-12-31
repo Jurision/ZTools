@@ -129,6 +129,22 @@ describe('AppsAPI 应用缓存刷新', () => {
     expect(mocks.launch).not.toHaveBeenCalled()
     expect(mocks.store.has('command-history')).toBe(false)
   })
+  it('does not advance the version or overwrite inventory after a refused write', async () => {
+    const old = [{ name: 'Old', path: 'X:/Fixture/old.exe' }]
+    mocks.store.set('cached-commands', old)
+    mocks.store.set('cached-commands-version', 7)
+    mocks.scanApplications.mockResolvedValueOnce({ apps: [], complete: true, errors: [] })
+    mocks.dbPut.mockImplementation((key, value) =>
+      key === 'cached-commands' ? ({ ok: false } as never) : mocks.store.set(key, value)
+    )
+    try {
+      expect(await new AppsAPI().refreshAppsCache()).toBe(false)
+      expect(mocks.store.get('cached-commands')).toEqual(old)
+      expect(mocks.store.get('cached-commands-version')).toBe(7)
+    } finally {
+      mocks.dbPut.mockImplementation((key, value) => mocks.store.set(key, value))
+    }
+  })
   it('persists registration fingerprints only with complete inventories and notices later installs', async () => {
     mocks.store.set('cached-installed-registration-snapshot', 'previous')
     mocks.readInstalledRegistrationSnapshot.mockResolvedValue('current')

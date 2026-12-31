@@ -129,3 +129,34 @@ describe('main window teardown', () => {
     expect(win.setBounds).not.toHaveBeenCalled()
   })
 })
+
+it('resets a missed mouse-up on placement and fits the requested height after a monitor move', () => {
+  const { win, send, api } = fixture()
+  Object.assign(win, { isVisible: () => true })
+  send('set-window-size-lock', true)
+  win.emit('ztools-placement-reset')
+  api.setWindowPosition(4, 5)
+  expect(win.setPosition).toHaveBeenCalledWith(4, 5)
+  win.getBounds.mockReturnValue({ x: -800, y: 0, width: 650, height: 500 })
+  api.resizeWindow(740)
+  win.getBounds.mockReturnValue({ x: 5, y: 0, width: 650, height: 500 })
+  win.emit('moved')
+  expect(win.setBounds).toHaveBeenLastCalledWith({ x: 5, y: 0, width: 650, height: 740 })
+  api.cleanup()
+  expect(win.listenerCount('moved')).toBe(0)
+})
+
+it('does not accumulate monitor or placement callbacks across repeated hide and show', () => {
+  const { win, api, send } = fixture()
+  const counts = () => win.eventNames().map((k) => [k, win.listenerCount(k)])
+  const initial = counts()
+  for (let i = 0; i < 100; i++) {
+    send('set-window-size-lock', true)
+    win.emit('hide')
+    win.emit('ztools-placement-reset')
+    win.emit('show')
+  }
+  expect(counts()).toEqual(initial)
+  api.cleanup()
+  for (const key of ['moved', 'ztools-placement-reset']) expect(win.listenerCount(key)).toBe(0)
+})

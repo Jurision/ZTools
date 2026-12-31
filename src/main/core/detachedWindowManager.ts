@@ -363,9 +363,20 @@ class DetachedWindowManager {
           : pathToFileURL(getRendererPath('detached-titlebar.html')).href
 
       let attached = false
+      let titleFailed = false
+      const syncContent = () => {
+        if (!attached || win.isDestroyed() || !liveContents(pluginView)) return
+        const { width, height } = win.getContentBounds()
+        const y = titleFailed ? 0 : this.getTitlebarHeight()
+        pluginView.setBounds({ x: 0, y, width, height: Math.max(0, height - y) })
+      }
+      win.on('moved', syncContent)
+      win.on('restore', syncContent)
+      win.on('show', syncContent)
 
       // 标题栏加载完成后发送插件信息，并添加插件视图
       win.webContents.on('did-finish-load', () => {
+        titleFailed = false
         if (win.isDestroyed() || !liveContents(pluginView)) return
         console.log('[DetachedWindow] 标题栏加载完成，发送插件信息', {
           pluginName,
@@ -425,7 +436,7 @@ class DetachedWindowManager {
       win.on('resize', () => {
         if (!win.isDestroyed() && liveContents(pluginView)) {
           const newBounds = win.getContentBounds()
-          const currentTitlebarHeight = this.getTitlebarHeight()
+          const currentTitlebarHeight = titleFailed ? 0 : this.getTitlebarHeight()
           // 只需要更新插件视图大小（标题栏由窗口自动处理）
           pluginView.setBounds({
             x: 0,
@@ -488,6 +499,7 @@ class DetachedWindowManager {
       ).then((loaded) => {
         if (loaded || attached || win.isDestroyed() || !liveContents(pluginView)) return
         const { width, height } = win.getContentBounds()
+        titleFailed = true
         pluginView.setBounds({ x: 0, y: 0, width, height })
         win.contentView.addChildView(pluginView)
         attached = true

@@ -837,11 +837,11 @@ async function handleKeydown(event: KeyboardEvent): Promise<void> {
 onMounted(async () => {
   syncLaunchContext()
 
-  // 从 store 加载设置和应用数据
-  await Promise.all([
-    windowStore.loadSettings(),
-    commandDataStore.initializeData() // 初始化应用历史记录和固定列表
-  ])
+  // Bind the focus listener before slow inventory reads. First activation should not wait for discovery.
+  const homeReady = Promise.all([windowStore.loadSettings(), commandDataStore.initializeData()])
+  void homeReady
+    .then(() => nextTick(() => updateWindowHeight()))
+    .catch((error) => console.error('[Home] Initialization failed', error))
 
   // 初始调整窗口高度
   updateWindowHeight()

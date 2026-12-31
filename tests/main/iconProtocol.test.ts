@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { getPath: () => tempDirectories[0] },
   nativeTheme: mocks.theme,
   protocol: {}
 }))
@@ -133,5 +134,31 @@ it('keeps light and dark package assets separate and falls back to the manifest'
     mocks.theme.shouldUseDarkColors = dark
     const response = await handler({ url: 'ztools-icon://' + encodeURIComponent(base) })
     expect(Buffer.from(await response.arrayBuffer())).toEqual(dark ? original : light)
+  }
+})
+
+it('shares simultaneous requests and invalidates changed executables', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'icon-coalesce-'))
+  tempDirectories.push(dir)
+  const file = path.join(dir, 'fixture.exe')
+  await fs.writeFile(file, 'first')
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1])
+  mocks.getFileIcon.mockResolvedValue(png)
+  const mod = await import('../../src/main/core/iconProtocol')
+  await Promise.all(Array.from({ length: 12 }, () => mod.getFileIconAsBase64(file)))
+  expect(mocks.getFileIcon).toHaveBeenCalledTimes(1)
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(Date.now() + 31000)
+    if (process.platform === 'win32') {
+      await mod.getFileIconAsBase64(file)
+      expect(mocks.getFileIcon).toHaveBeenCalledTimes(1)
+      vi.setSystemTime(Date.now() + 31000)
+    }
+    await fs.writeFile(file, 'second version')
+    await mod.getFileIconAsBase64(file)
+    expect(mocks.getFileIcon).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
   }
 })

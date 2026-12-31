@@ -580,3 +580,36 @@ it('dispatches wheel shortcuts once and rejects changed owners or a cancelled se
   expect(mocks.simulate.mock.calls).toEqual([['v', 'win']])
   expect(mocks.copied).not.toHaveBeenCalled()
 })
+
+it.runIf(process.platform === 'win32')(
+  'shows favorites during a slow read and protects a click from late text',
+  async () => {
+    vi.useFakeTimers()
+    try {
+      const { panel, model, press } = panelFixture()
+      model.hotkeyTarget = { hwnd: 42, pid: 1 }
+      mocks.active.mockReturnValue({ hwnd: 42, pid: 1 })
+      let finish!: (v: unknown) => void
+      mocks.copied.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      const show = vi.spyOn(model, 'showWindow').mockImplementation(() => {})
+      const pinned = vi.spyOn(model, 'loadPinnedCommands').mockImplementation(() => {})
+      const search = vi.spyOn(model, 'requestSearch')
+      const pending = model.onMouseTriggerAsync({ x: 5, y: 6 })
+      await vi.advanceTimersByTimeAsync(81)
+      expect(show).toHaveBeenCalledOnce()
+      expect(pinned).toHaveBeenCalledOnce()
+      panel.getBounds.mockReturnValue({ x: 0, y: 0, width: 300, height: 200 })
+      press({ x: 30, y: 30 })
+      finish({ type: 'text', text: 'fixture' })
+      await pending
+      expect(search).not.toHaveBeenCalled()
+      expect(mocks.translate).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)

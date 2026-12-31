@@ -1,4 +1,5 @@
-import { nativeTheme, protocol } from 'electron'
+import { createHash } from 'node:crypto'
+import { app, nativeTheme, protocol } from 'electron'
 import { panelBackup, savePanelIcon } from './superPanelIcons'
 import { promises as fs } from 'fs'
 import path from 'path'
@@ -7,6 +8,57 @@ import { IconExtractor } from './native/index'
 /** 图标内存缓存（LRU 淘汰，Map 按插入顺序迭代） */
 const iconMemoryCache = new Map<string, Buffer>()
 const MAX_ICON_CACHE = 128
+const pending = new Map<string, Promise<Buffer>>()
+const timestamps = new Map<string, number>()
+function memoryIcon(key: string): Buffer | undefined {
+  const value = iconMemoryCache.get(key)
+  if (!value) return
+  if (Date.now() - (timestamps.get(key) ?? 0) > 30000) {
+    timestamps.delete(key)
+    iconMemoryCache.delete(key)
+    return
+  }
+  iconMemoryCache.delete(key)
+  iconMemoryCache.set(key, value)
+  return value
+}
+// Bounded direct-mapped disk cache. Never persist mutable link targets, images or clipboard/file-history paths.
+async function executableIcon(file: string, load: () => Promise<Buffer>): Promise<Buffer> {
+  if (process.platform !== 'win32' || !/^[a-z]:[\\/].+\.exe$/i.test(file)) return load()
+  let slot: string, tag: Buffer
+  try {
+    const st = await fs.stat(file)
+    const hash = createHash('sha256').update(file.toLowerCase()).digest()
+    tag = createHash('sha256')
+      .update(hash)
+      .update([st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':'))
+      .digest()
+    slot = path.join(app.getPath('userData'), 'launcher-icon-v1', hash[0] + '.bin')
+  } catch {
+    return load()
+  }
+  try {
+    const saved = await fs.readFile(slot)
+    if (
+      saved.subarray(0, 32).equals(tag) &&
+      isPngBuffer(saved.subarray(64)) &&
+      createHash('sha256').update(saved.subarray(64)).digest().equals(saved.subarray(32, 64))
+    )
+      return saved.subarray(64)
+  } catch {
+    /* cache miss */
+  }
+  const png = await load()
+  if (png.length <= 65536 && isPngBuffer(png)) {
+    try {
+      await fs.mkdir(path.dirname(slot), { recursive: true })
+      await fs.writeFile(slot, Buffer.concat([tag, createHash('sha256').update(png).digest(), png]))
+    } catch {
+      /* optional cache */
+    }
+  }
+  return png
+}
 
 /**
  * 写入图标缓存（LRU 淘汰）
@@ -20,9 +72,11 @@ function setIconCache(key: string, buffer: Buffer): void {
     // 淘汰最早插入（最久未使用）的条目
     const oldest = iconMemoryCache.keys().next().value
     if (oldest !== undefined) {
+      timestamps.delete(oldest)
       iconMemoryCache.delete(oldest)
     }
   }
+  timestamps.set(key, Date.now())
   iconMemoryCache.set(key, buffer)
 }
 
@@ -86,6 +140,15 @@ let extractionQueue: Promise<void> = Promise.resolve()
  * 通过串行队列提取图标，确保原生调用不并发执行
  */
 function extractIconQueued(iconPath: string): Promise<Buffer> {
+  const active = pending.get(iconPath)
+  if (active) return active
+  const task = executableIcon(iconPath, () =>
+    /\.png$/i.test(iconPath) ? extractIcon(iconPath) : serialExtract(iconPath)
+  ).finally(() => pending.delete(iconPath))
+  pending.set(iconPath, task)
+  return task
+}
+function serialExtract(iconPath: string): Promise<Buffer> {
   const task = extractionQueue.then(() => extractIcon(iconPath))
   // 更新队列尾部，忽略错误不阻塞后续任务
   extractionQueue = task.then(
@@ -135,9 +198,8 @@ export function registerIconScheme(): void {
  */
 export async function getFileIconAsBase64(filePath: string): Promise<string> {
   // 命中内存缓存（刷新 LRU 顺序）
-  const cached = iconMemoryCache.get(filePath)
+  const cached = memoryIcon(filePath)
   if (cached) {
-    setIconCache(filePath, cached)
     return `data:image/png;base64,${cached.toString('base64')}`
   }
 
@@ -170,9 +232,8 @@ export function registerIconProtocolForSession(targetSession: Electron.Session):
       const store = /[\\/]WindowsApps[\\/].+\.png$/i.test(iconPath)
       const variant = store ? (nativeTheme.shouldUseDarkColors ? 'unplated' : 'lightunplated') : ''
       const cacheKey = store ? variant + '\0' + iconPath : iconPath
-      const cached = iconMemoryCache.get(cacheKey)
+      const cached = memoryIcon(cacheKey)
       if (cached) {
-        setIconCache(cacheKey, cached)
         if (backup && isPngBuffer(cached)) await savePanelIcon(backup, cached)
         return createIconResponse(cached)
       }

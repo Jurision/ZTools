@@ -27,7 +27,9 @@ export class PluginScreenAPI {
 
   private setupIPC(): void {
     // 屏幕截图
-    ipcMain.handle('screen-capture', () => screenCapture(this.mainWindow || undefined))
+    ipcMain.handle('screen-capture', (_event, restore?: boolean) =>
+      screenCapture(this.mainWindow || undefined, restore !== false)
+    )
 
     // 获取主显示器信息
     ipcMain.on('get-primary-display', (event) => {

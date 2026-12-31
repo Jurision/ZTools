@@ -678,7 +678,11 @@ export class SettingsAPI {
       console.log(`[Settings] 用户启用自动复制: ${autoCopy}`)
       console.log(`[Settings] 用户启用预截图优化: ${preScreenshotOptimization}`)
 
-      if (preScreenshotOptimization && !skipPrime) {
+      if (
+        preScreenshotOptimization &&
+        !skipPrime &&
+        !(process.platform === 'win32' && windowManager.getMainWindow?.()?.isVisible?.())
+      ) {
         primeScreenCaptureFrame()
       }
 

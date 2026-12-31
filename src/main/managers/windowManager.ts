@@ -621,7 +621,16 @@ class WindowManager {
         pluginManager.forceRepaintCurrentView()
       }
     })
-    this.mainWindow.on('hide', () => this.clipboardHistoryFocus.reset())
+    const host = this.mainWindow
+    host.on('hide', () => {
+      this.clipboardHistoryFocus.reset()
+      try {
+        if (!host.isDestroyed() && !host.webContents.isDestroyed?.())
+          host.webContents.sendInputEvent?.({ type: 'mouseLeave', x: -1, y: -1 })
+      } catch {
+        /* renderer may already be closing */
+      }
+    })
     this.mainWindow.on('closed', () => this.clipboardHistoryFocus.reset())
 
     // 阻止窗口被销毁（Command+W 时隐藏而不是关闭）
@@ -1220,7 +1229,7 @@ class WindowManager {
    */
   private applyMainWindowPosition(x: number, y: number): void {
     if (!this.mainWindow) return
-
+    ;(this.mainWindow as NodeJS.EventEmitter).emit?.('ztools-placement-reset')
     this.syncAnchorToDisplayOf(x, y)
     this.mainWindow.setPosition(x, y, false)
   }

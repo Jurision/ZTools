@@ -55,8 +55,11 @@ export async function downloadFile(
         } catch {
           // 忽略失败清理时的请求状态差异
         }
-        writeStream?.destroy()
-        reject(err)
+        if (writeStream && !writeStream.closed) {
+          const stream = writeStream
+          stream.once('close', () => reject(err))
+          stream.destroy()
+        } else reject(err)
       })
     }
 
@@ -100,6 +103,7 @@ export async function downloadFile(
     )
 
     request.on('response', (response) => {
+      if (settled) return
       if (response.statusCode !== 200) {
         fail(new Error(`下载失败: HTTP ${response.statusCode}`))
         return
@@ -124,7 +128,18 @@ export async function downloadFile(
       response.on('data', (chunk) => {
         if (settled) return
         receivedBytes += Buffer.byteLength(chunk)
-        writeStream?.write(chunk)
+        if (writeStream && !writeStream.write(chunk) && !settled) {
+          const readable = response as Electron.IncomingMessage & {
+            pause?: () => void
+            resume?: () => void
+          }
+          if (readable.pause && readable.resume) {
+            readable.pause()
+            writeStream.once('drain', () => {
+              if (!settled) readable.resume?.()
+            })
+          }
+        }
         options.onProgress?.({
           receivedBytes,
           totalBytes: hasTotalBytes ? totalBytes : undefined,
@@ -135,8 +150,17 @@ export async function downloadFile(
         })
       })
 
+      response.once('aborted', () => fail(new Error('下载中断')))
       response.on('end', () => {
         if (settled) return
+        if (
+          hasTotalBytes &&
+          receivedBytes !== totalBytes &&
+          !response.headers['content-encoding']
+        ) {
+          fail(new Error('下载内容不完整'))
+          return
+        }
         writeStream?.end()
         options.onProgress?.({
           receivedBytes,

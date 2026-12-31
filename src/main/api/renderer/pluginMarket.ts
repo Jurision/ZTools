@@ -215,32 +215,52 @@ export class PluginMarketAPI {
    * 2. 网络失败时降级使用本地缓存
    * @returns 插件列表和可选的 storefront 视图数据
    */
+  private marketRequest?: Promise<PluginMarketResult>
   public async fetchPluginMarket(): Promise<PluginMarketResult> {
-    const getCachedResult = (): PluginMarketResult | null => {
-      const cachedData = databaseAPI.dbGet('plugin-market-data')
-      if (!Array.isArray(cachedData)) {
-        return null
-      }
-
-      this.syncInstalledPluginSourceTypes(cachedData)
-
-      const storefrontFingerprint = databaseAPI.dbGet(
-        PLUGIN_MARKET_STOREFRONT_FINGERPRINT_CACHE_KEY
-      )
-      const cachedStorefront = databaseAPI.dbGet(PLUGIN_MARKET_STOREFRONT_CACHE_KEY)
-      const currentFingerprint = this.getPluginMarketFingerprint(cachedData)
-      const storefront =
-        storefrontFingerprint === currentFingerprint && cachedStorefront
-          ? cachedStorefront
-          : undefined
-
-      return {
-        success: true,
-        data: cachedData,
-        ...(storefront ? { storefront } : {})
-      }
+    const request = (this.marketRequest ??= this.refreshMarket().finally(() => {
+      this.marketRequest = undefined
+    }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const fallback = new Promise<PluginMarketResult>((resolve) => {
+        timer = setTimeout(() => {
+          try {
+            const cached = this.readMarketCache()
+            if (cached) resolve(cached)
+          } catch {
+            /* network result still pending */
+          }
+        }, 1200)
+      })
+      return await Promise.race([request, fallback])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  private readMarketCache(): PluginMarketResult | null {
+    const cachedData = databaseAPI.dbGet('plugin-market-data')
+    if (!Array.isArray(cachedData)) {
+      return null
     }
 
+    this.syncInstalledPluginSourceTypes(cachedData)
+
+    const storefrontFingerprint = databaseAPI.dbGet(PLUGIN_MARKET_STOREFRONT_FINGERPRINT_CACHE_KEY)
+    const cachedStorefront = databaseAPI.dbGet(PLUGIN_MARKET_STOREFRONT_CACHE_KEY)
+    const currentFingerprint = this.getPluginMarketFingerprint(cachedData)
+    const storefront =
+      storefrontFingerprint === currentFingerprint && cachedStorefront
+        ? cachedStorefront
+        : undefined
+
+    return {
+      success: true,
+      data: cachedData,
+      ...(storefront ? { storefront } : {})
+    }
+  }
+
+  private async refreshMarket(): Promise<PluginMarketResult> {
     try {
       const marketApiBase = getPluginMarketApiBase()
       const timestamp = Date.now()
@@ -285,7 +305,7 @@ export class PluginMarketAPI {
     } catch (error: unknown) {
       console.error('[Plugins] 获取插件市场列表失败:', error)
       try {
-        const cachedResult = getCachedResult()
+        const cachedResult = this.readMarketCache()
         if (cachedResult) {
           console.log('[Plugins] 获取失败，降级使用本地缓存')
           return cachedResult

@@ -41,7 +41,7 @@ export class PluginRedirectAPI {
         featureCode: `ui.router?router=${router}`,
         name,
         cmdType: 'text',
-        param: payload ? { payload, type: 'text' } : undefined
+        param: payload ? { payload } : undefined
       })
       return true
     } catch (error) {

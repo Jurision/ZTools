@@ -1191,10 +1191,20 @@ export class PluginManager {
         })
       })
 
-      void view.webContents.loadURL(pluginUrl).catch((error) => {
-        // 加载失败仅记录所属实例；就绪等待会返回失败，由当前请求结束占位。
-        console.error('[Plugin] 页面加载失败:', { pluginPath }, error)
-      })
+      void loadInitialWindow(
+        () => view.webContents.loadURL(pluginUrl),
+        () =>
+          pluginUrl.startsWith('file:') &&
+          !view.webContents.isDestroyed() &&
+          (!view.webContents.getURL() || view.webContents.getURL() === pluginUrl)
+      )
+        .then((ok) => {
+          if (!ok && !view.webContents.isDestroyed()) view.webContents.close()
+        })
+        .catch((error) => {
+          // 加载失败仅记录所属实例；就绪等待会返回失败，由当前请求结束占位。
+          console.error('[Plugin] 页面加载失败:', { pluginPath }, error)
+        })
 
       console.log('[Plugin] 后台预加载插件:', {
         pluginName: effectiveName,
@@ -2038,7 +2048,19 @@ export class PluginManager {
       }
 
       const contents = pluginView.webContents
+      let entered = false
+      contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+        if (mainFrame && !inPlace) entered = false
+      })
       contents.on('did-finish-load', () => {
+        if (
+          entered ||
+          contents.isDestroyed() ||
+          contents.isCrashed?.() ||
+          contents.getURL?.()?.startsWith('chrome-error:')
+        )
+          return
+        entered = true
         if (detachedWindow.isDestroyed() || contents.isDestroyed()) return
         // 独立插件窗口加载完成后注入与主视图一致的主题色变量。
         void pluginView.webContents.insertCSS(GLOBAL_SCROLLBAR_CSS)
@@ -2052,16 +2074,21 @@ export class PluginManager {
       const loaded = await loadInitialWindow(
         () => contents.loadURL(pluginUrl),
         () =>
+          !entered &&
           !detachedWindow.isDestroyed() &&
           !contents.isDestroyed() &&
-          (!contents.getURL() || contents.getURL() === pluginUrl) &&
+          (!contents.getURL() ||
+            contents.getURL() === pluginUrl ||
+            contents.getURL().startsWith('chrome-error:')) &&
           pluginUrl.startsWith('file:')
       )
       if (!loaded || detachedWindow.isDestroyed() || contents.isDestroyed()) {
         if (
           !detachedWindow.isDestroyed() &&
           !contents.isDestroyed() &&
-          (!contents.getURL() || contents.getURL() === pluginUrl)
+          (!contents.getURL() ||
+            contents.getURL() === pluginUrl ||
+            contents.getURL().startsWith('chrome-error:'))
         )
           detachedWindow.close()
         return { success: false, error: '独立插件加载失败，请重新打开' }

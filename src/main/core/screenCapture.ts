@@ -3,7 +3,8 @@ import { exec, execSync, ChildProcess } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import os from 'os'
-import { ScreenCapture, ScreenCaptureOptions } from './native'
+import { setTimeout as settle } from 'node:timers/promises'
+import { WindowManager, ScreenCapture, ScreenCaptureOptions } from './native'
 import windowManager from '../managers/windowManager'
 
 // 原生截图（Windows/macOS：覆盖层选区 + 编辑态工具栏/标注/翻译）
@@ -179,21 +180,33 @@ const MAC_WINDOW_DISMISS_SETTLE_MS = 250
  * @param options 原生截图选项（如 autoConfirm），透传给原生模块
  * @returns 截图流程结束后 resolve 为 { image, bounds } 的 Promise；image 为 dataURL 或空串
  */
-export const screenCapture = (
+export const screenCapture = async (
   mainWindow?: BrowserWindow,
   restoreShowWindow: boolean = true,
   options?: ScreenCaptureOptions
 ): Promise<{ image: string; bounds?: { x: number; y: number; width: number; height: number } }> => {
+  const wasVisible = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+  if (wasVisible && mainWindow) {
+    if (process.platform === 'win32') {
+      let synced = false
+      try {
+        synced = WindowManager.hideNativeWindowForScreenshot(
+          mainWindow.getNativeWindowHandle(),
+          () => mainWindow.hide()
+        )
+      } catch {
+        /* older native bridge */
+      }
+      if (!mainWindow.isDestroyed() && mainWindow.isVisible()) mainWindow.hide()
+      if (!synced) await settle(225)
+      if (mainWindow.isDestroyed() || mainWindow.isVisible()) return { image: '' }
+      options = { ...options, usePrimedFrame: false }
+    } else mainWindow.hide()
+  }
   return new Promise((resolve) => {
-    // 隐藏主窗口（记录隐藏前可见性，用于后续恢复与 macOS 等待判断）
-    const wasVisible = mainWindow?.isVisible() || false
-    if (mainWindow && wasVisible) {
-      mainWindow.hide()
-    }
-
     // 恢复窗口显示
     const restoreWindow = (): void => {
-      if (mainWindow && wasVisible && restoreShowWindow) {
+      if (mainWindow && !mainWindow.isDestroyed() && wasVisible && restoreShowWindow) {
         windowManager.showWindow()
       }
     }

@@ -917,6 +917,9 @@ watch(
 
 // Ignore late plugin metadata after another click, dismissal or navigation.
 let menuSequence = 0
+function canOpenMenu(sequence: number): boolean {
+  return sequence === menuSequence && !document.hidden && document.hasFocus()
+}
 /**
  * Invalidate pending context menus without closing the current native menu.
  * @returns No value.
@@ -1088,7 +1091,7 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
     }
 
     // 匹配推荐使用专属菜单，不追加超级面板、插件设置和快捷键等通用操作。
-    if (sequence === menuSequence) await window.ztools.showContextMenu(menuItems)
+    if (canOpenMenu(sequence)) await window.ztools.showContextMenu(menuItems)
     return
   } else {
     // 其他区域继续使用原有的主搜索框固定逻辑。
@@ -1217,7 +1220,7 @@ async function handleAppContextMenu(app: any, source: ContextMenuSource = 'searc
     ]
   })
 
-  if (sequence === menuSequence) await window.ztools.showContextMenu(menuItems)
+  if (canOpenMenu(sequence)) await window.ztools.showContextMenu(menuItems)
 }
 
 /**

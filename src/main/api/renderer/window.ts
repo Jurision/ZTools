@@ -11,6 +11,8 @@ type WindowMaterial = 'mica' | 'acrylic' | 'none'
 export class WindowAPI {
   private boundWindow: Electron.BrowserWindow | null = null
   private moveTimeout?: NodeJS.Timeout
+  private detachDisplay?: () => void
+  private requestedHeight?: number
 
   /**
    * 原生对象可能已销毁，closed 通知和渲染进程消息仍在排队。
@@ -28,6 +30,9 @@ export class WindowAPI {
   public cleanup(): void {
     clearTimeout(this.moveTimeout)
     this.moveTimeout = undefined
+    this.detachDisplay?.()
+    this.detachDisplay = undefined
+    this.requestedHeight = undefined
     this.lockedSize = null
     this.boundWindow = null
   }
@@ -105,6 +110,40 @@ export class WindowAPI {
   private setupWindowEvents(): void {
     const win = this.mainWindow
     // A lost mouse-up must not leak drag constraints into the next invocation.
+    if (win) {
+      const unlock = () => {
+        if (win === this.mainWindow) this.lockedSize = null
+      }
+      const fit = () => {
+        if (win !== this.mainWindow || this.lockedSize || !win.isVisible?.()) return
+        const b = win.getBounds()
+        const a = screen.getDisplayMatching(b).workArea
+        const width = Math.min(a.width, WINDOW_WIDTH),
+          height = Math.min(a.height, this.requestedHeight ?? b.height)
+        const x = Math.min(a.x + a.width - width, Math.max(a.x, b.x))
+        const y = Math.min(a.y + a.height - height, Math.max(a.y, b.y))
+        if (x !== b.x || y !== b.y || width !== b.width || height !== b.height)
+          win.setBounds({ x, y, width, height })
+      }
+      win.on('hide', unlock)
+      win.on('show', unlock)
+      ;(win as NodeJS.EventEmitter).on('ztools-placement-reset', unlock)
+      win.on('moved', fit)
+      const changed = () => {
+        unlock()
+        fit()
+      }
+      screen.on?.('display-removed', changed)
+      screen.on?.('display-metrics-changed', fit)
+      this.detachDisplay = () => {
+        screen.off?.('display-removed', changed)
+        screen.off?.('display-metrics-changed', fit)
+        win.off?.('moved', fit)
+        win.off?.('hide', unlock)
+        win.off?.('show', unlock)
+        ;(win as NodeJS.EventEmitter).off?.('ztools-placement-reset', unlock)
+      }
+    }
     win?.on('blur', () => {
       if (win === this.mainWindow) this.lockedSize = null
     })
@@ -141,11 +180,13 @@ export class WindowAPI {
       const display = screen.getDisplayMatching(win.getBounds())
       const maxHeight = display.workAreaSize.height
       const minHeight = windowManager.getMainWindowHeaderHeight()
+      if (!Number.isFinite(height)) return
+      this.requestedHeight = Math.max(minHeight, height)
       const newHeight = Math.max(minHeight, Math.min(height, maxHeight))
 
       if (win !== this.mainWindow) return
       win.setBounds({
-        width,
+        width: Math.min(width, display.workAreaSize.width ?? width),
         height: newHeight
       })
 

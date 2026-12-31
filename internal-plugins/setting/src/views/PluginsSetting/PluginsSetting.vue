@@ -683,6 +683,7 @@ function handleClickOutside(e: MouseEvent): void {
  * 初始化列表、进度订阅和页面交互监听。
  * @returns 初始化完成后结束的 Promise。
  */
+let disposed = false
 onMounted(async () => {
   // 在加载列表之前订阅，确保首次升级不会漏掉下载起始事件。
   stopDownloadProgressListener = window.ztools.internal.onPluginMarketDownloadProgress(
@@ -694,7 +695,9 @@ onMounted(async () => {
   } catch (e) {
     console.error('加载置顶列表失败:', e)
   }
+  if (disposed) return
   await loadPlugins()
+  if (disposed) return
   // 如果有需要自动打开的插件，加载完成后打开详情
   window.addEventListener('keydown', handleKeydown, true)
   window.addEventListener('click', handleClickOutside)
@@ -713,6 +716,9 @@ useJumpFunction((state) => {
  * @returns 无返回值。
  */
 onUnmounted(() => {
+  disposed = true
+  localEpoch++
+  marketCheckSeq++
   stopDownloadProgressListener?.()
   window.removeEventListener('keydown', handleKeydown, true)
   window.removeEventListener('click', handleClickOutside)
