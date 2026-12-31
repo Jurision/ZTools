@@ -10,26 +10,26 @@ import {
 
 describe('GitHub update source', () => {
   it('exposes the repository and Release entry URLs', () => {
-    expect(GITHUB_REPOSITORY_URL).toBe('https://github.com/ZToolsCenter/ZTools')
-    expect(GITHUB_RELEASES_URL).toBe('https://github.com/ZToolsCenter/ZTools/releases')
-    expect(GITHUB_LATEST_RELEASE_URL).toBe('https://github.com/ZToolsCenter/ZTools/releases/latest')
+    expect(GITHUB_REPOSITORY_URL).toBe('https://github.com/Jurision/ZTools')
+    expect(GITHUB_RELEASES_URL).toBe('https://github.com/Jurision/ZTools/releases')
+    expect(GITHUB_LATEST_RELEASE_URL).toBe('https://github.com/Jurision/ZTools/releases/latest')
   })
 
   it('builds latest and version-specific Release page URLs', () => {
     expect(getGitHubReleaseUrl()).toBe(GITHUB_LATEST_RELEASE_URL)
     expect(getGitHubReleaseUrl('3.1.0-beta.2')).toBe(
-      'https://github.com/ZToolsCenter/ZTools/releases/tag/v3.1.0-beta.2'
+      'https://github.com/Jurision/ZTools/releases/tag/jurision-3.1.0-beta.2'
     )
   })
 
-  it('prefers the official mirror when available, then GitHub', () => {
+  it('prefers GitHub over legacy mirrors', () => {
     expect(
       getDefaultUpdateSourceID([
         { id: 2, platformName: '夸克网盘', isDirect: false },
         { id: 1, platformName: 'GitHub', isDirect: true, feedUrl: 'https://example.com/feed/' },
         { id: -3, platformName: '官方源', isDirect: true, feedUrl: 'https://example.com/official/' }
       ])
-    ).toBe(-3)
+    ).toBe(1)
     expect(
       getDefaultUpdateSourceID([
         { id: 2, platformName: '夸克网盘', isDirect: false },

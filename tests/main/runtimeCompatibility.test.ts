@@ -7,7 +7,7 @@ import {
 
 describe('checkRuntimeCompatibility', () => {
   it('uses the GitHub latest Release page for blocked runtime migration', () => {
-    expect(FULL_INSTALL_RELEASE_URL).toBe('https://github.com/ZToolsCenter/ZTools/releases/latest')
+    expect(FULL_INSTALL_RELEASE_URL).toBe('https://github.com/Jurision/ZTools/releases/latest')
   })
 
   it.each(['win32', 'darwin'] as const)(

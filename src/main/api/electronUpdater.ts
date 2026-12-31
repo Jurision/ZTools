@@ -69,7 +69,8 @@ export class ElectronUpdaterService {
     autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.autoRunAppAfterInstall = true
     autoUpdater.allowPrerelease = autoUpdater.currentVersion.prerelease.length > 0
-    autoUpdater.disableDifferentialDownload = false
+    // GitHub 发布单个完整安装程序，不依赖上个版本的 blockmap。
+    autoUpdater.disableDifferentialDownload = true
 
     // 未打包运行时读取 dev-app-update.yml，仅用于检查 GitHub Release。
     autoUpdater.forceDevUpdateConfig = !app.isPackaged
@@ -247,7 +248,13 @@ export class ElectronUpdaterService {
   ): Promise<PlatformUpdateActionResult> {
     if (updateInfo?.feedUrl) {
       // 服务端 feed 提供选中下载源的元数据和对应安装包地址。
-      autoUpdater.setFeedURL({ provider: 'generic', url: updateInfo.feedUrl })
+      autoUpdater.allowPrerelease = updateInfo.version.includes('-beta.')
+      autoUpdater.setFeedURL({
+        provider: 'generic',
+        url: updateInfo.feedUrl,
+        channel: updateInfo.version.includes('-beta.') ? 'beta' : 'latest',
+        useMultipleRangeRequest: false
+      })
       const checkResult = await this.checkForUpdates(false)
       if (!checkResult.hasUpdate || checkResult.latestVersion !== updateInfo.version) {
         return { success: false, error: '更新元数据与当前版本不一致' }

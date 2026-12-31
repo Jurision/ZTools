@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check selection in hidden Windows controls with a simulated clipboard
         shell: pwsh
         run: ./scripts/local/selection.test.ps1
@@ -36,6 +37,14 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - name: Number each tested main build from its first-parent history
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $n = git rev-list --count --first-parent eba69c8d834a2872516d2ebd7c1b329cc4fd617b..HEAD
+          if ($LASTEXITCODE -or [int]$n -lt 1) { throw 'Missing custom version base' }
+          $env:RELEASE_VERSION = "3.3.$n"
+          node -e "const fs=require('fs'),p=require('./package.json');p.version=process.env.RELEASE_VERSION;fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
       - run: pnpm install --frozen-lockfile
       - id: installed
         run: pnpm --dir internal-plugins/setting install --ignore-workspace --frozen-lockfile
@@ -64,11 +73,56 @@ jobs:
       - name: Build installer for tested main commit
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: pnpm build:win
+      - name: Verify installer and prepare pinned update metadata
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $file = Get-Item "dist/ZTools-$version-win-x64-setup.exe"
+          $sha = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash $file -Algorithm SHA512).Hash))
+          $entry = @{url=$file.Name;sha512=$sha;size=$file.Length}
+          # JSON is a YAML subset. Only the verified NSIS asset belongs in this feed.
+          @{version=$version;files=@($entry);path=$file.Name;sha512=$sha;releaseDate=[DateTime]::UtcNow.ToString('o')} |
+            ConvertTo-Json -Depth 4 | Set-Content dist/latest.yml -Encoding utf8NoBOM
+          node -e "const fs=require('fs'),yaml=require('yaml'),assert=require('node:assert/strict');const config=yaml.parse(fs.readFileSync('dist/win-unpacked/resources/app-update.yml','utf8'));assert.equal(config.owner,'Jurision');assert.equal(config.repo,'ZTools');assert.equal(config.provider,'github');const info=yaml.parse(fs.readFileSync('dist/latest.yml','utf8'));assert.equal(info.version,require('./package.json').version);assert.equal(info.files[0].sha512,require('crypto').createHash('sha512').update(fs.readFileSync('dist/'+info.path)).digest('base64'))"
       - name: Archive Windows installer
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v6
         with:
           name: ZTools-Windows-${{ github.sha }}
-          path: dist/*-setup.exe
+          path: |
+            dist/*-setup.exe
+            dist/latest.yml
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    needs: regression
+    if: github.repository == 'Jurision/ZTools' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: jurision-windows-release
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: ZTools-Windows-${{ github.sha }}
+      - name: Publish verified Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version latest.yml)
+          [[ "$version" =~ ^3\.3\.[1-9][0-9]*$ ]]
+          exe="ZTools-$version-win-x64-setup.exe"
+          test "$(openssl dgst -sha512 -binary "$exe" | openssl base64 -A)" = "$(jq -er .sha512 latest.yml)"
+          tag="jurision-$version"
+          # Never replace a published build or promote an older run after a newer merge.
+          if [[ "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" != "$GITHUB_SHA" ]]; then exit 0; fi
+          if gh release view "$tag" --json targetCommitish,isDraft --jq '.targetCommitish,.isDraft' > previous; then
+            test "$(head -1 previous)" = "$GITHUB_SHA"
+            test "$(tail -1 previous)" = false
+            exit 0
+          fi
+          gh release create "$tag" "$exe" latest.yml --target "$GITHUB_SHA" --latest --title "ZTools $version · Windows x64" --notes "Jurision 定制版。首次从旧版迁移请下载 setup.exe 覆盖安装。后续在设置 → 关于中检查更新。构建 $GITHUB_SHA。"
