@@ -965,7 +965,10 @@ export class SuperPanelManager {
       // Read live geometry after dragging or resizing. No mouse-up hit test.
       const { x, y } = screen.screenToDipPoint({ x: point.x, y: point.y })
       const box = win.getBounds()
-      if (x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height) return
+      if (x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height) {
+        if (this.previewGeneration === this.selectionGeneration) this.selectionGeneration++
+        return
+      }
     }
     this.hideWindow()
   }
@@ -1047,6 +1050,7 @@ export class SuperPanelManager {
   }
 
   private selectionGeneration = 0
+  private previewGeneration = -1
   private copyPending = false
 
   /**
@@ -1154,11 +1158,43 @@ export class SuperPanelManager {
             console.warn('[SuperPanel] Hidden preparation failed', error)
           }
         }
-        newContent = await selection
+        const firstPaint = setTimeout(() => {
+          if (
+            this.disposed ||
+            !owner ||
+            generation !== this.selectionGeneration ||
+            !this.watchingDismissal ||
+            this.panelState !== 'reading' ||
+            this.wheelOptions
+          )
+            return
+          try {
+            if (WindowManager.getActiveWindow()?.hwnd !== owner) return
+            this.currentClipboardContent = null
+            this.previewGeneration = generation
+            this.panelState = 'open'
+            this.loadPinnedCommands()
+            this.showWindow(cursorPoint.x, cursorPoint.y)
+          } catch (err) {
+            console.warn('[SuperPanel] Preview unavailable', err)
+          }
+        }, 80)
+        try {
+          newContent = await selection
+        } finally {
+          clearTimeout(firstPaint)
+        }
+        if (generation !== this.selectionGeneration || this.disposed) return
+        if (this.previewGeneration === generation) {
+          if (!newContent || this.superPanelWindow?.isFocused()) return
+        }
         if (owner) {
           const active = WindowManager.getActiveWindow()
           const pid = this.hotkeyTarget?.pid
-          if (active?.hwnd !== owner || (pid && (active.pid ?? active.processId) !== pid)) return
+          if (active?.hwnd !== owner || (pid && (active.pid ?? active.processId) !== pid)) {
+            if (this.previewGeneration === generation) this.hideWindow()
+            return
+          }
         }
       } else {
         const lastSequence = clipboardManager.getLastCopiedSequence()
@@ -1176,7 +1212,8 @@ export class SuperPanelManager {
 
       // 5. Allow this gesture to show only until explicitly dismissed.
       this.panelState = 'open'
-      this.showWindow(cursorPoint.x, cursorPoint.y)
+      if (this.previewGeneration !== generation) this.showWindow(cursorPoint.x, cursorPoint.y)
+      this.previewGeneration = -1
       if (generation !== this.selectionGeneration) return
 
       // 6. 根据剪贴板内容决定模式

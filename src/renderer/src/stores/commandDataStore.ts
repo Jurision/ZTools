@@ -9,7 +9,7 @@ import {
 } from '@shared/applicationIdentity'
 import { defineStore } from 'pinia'
 import { pinyin } from 'pinyin-pro'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import arrowBackwardIcon from '../assets/image/arrow-backward.png'
 import settingsFillIcon from '../assets/image/settings-fill.png'
 import {
@@ -361,6 +361,16 @@ export const useCommandDataStore = defineStore('commandData', () => {
    * - direct/app：先按 path + name 精确匹配，再按 path 回退，使 alias 删除后自动回退原名。
    * - 其它类型：保持名称级精确匹配。
    */
+  const directByPath = computed(() => {
+    const index = new Map<string, Command[]>()
+    for (const cmd of commands.value) {
+      if (cmd.type !== 'direct' || cmd.subType !== 'app') continue
+      const rows = index.get(cmd.path)
+      if (rows) rows.push(cmd)
+      else index.set(cmd.path, [cmd])
+    }
+    return index
+  })
   function findCurrentCommandMatch(storedCommand: Command): Command | undefined {
     if (storedCommand.type === 'plugin' && storedCommand.featureCode) {
       const isSamePlugin = (cmd: Command): boolean => {
@@ -386,18 +396,8 @@ export const useCommandDataStore = defineStore('commandData', () => {
       (storedCommand.type === 'direct' && storedCommand.subType === 'app')
 
     if (isStoredDirectApp) {
-      const exactMatch = commands.value.find(
-        (cmd) =>
-          cmd.type === 'direct' &&
-          cmd.subType === 'app' &&
-          cmd.path === storedCommand.path &&
-          cmd.name === storedCommand.name
-      )
-      if (exactMatch) return exactMatch
-
-      return commands.value.find(
-        (cmd) => cmd.type === 'direct' && cmd.subType === 'app' && cmd.path === storedCommand.path
-      )
+      const rows = directByPath.value.get(storedCommand.path)
+      return rows?.find((cmd) => cmd.name === storedCommand.name) ?? rows?.[0]
     }
 
     return commands.value.find(
@@ -807,9 +807,49 @@ export const useCommandDataStore = defineStore('commandData', () => {
         loadDisabledPlugins(),
         loadEnabledMainPushPlugins()
       ])
-      await loadCommands()
+      // Hydrate independent home data concurrently. Never prune history before the catalog arrives.
+      const earlyHistory = Promise.resolve(window.ztools.dbGet(HISTORY_DOC_ID)).catch(
+        () => undefined
+      )
+      const apps = Promise.resolve(window.ztools.getApps())
+      // Only expose launchable canonical entries from this session. Do not persist a partial list.
+      const firstRequest = loadCommandsRequestId + 1
+      void Promise.all([apps, earlyHistory])
+        .then(([entries, recent]) => {
+          if (
+            firstRequest !== loadCommandsRequestId ||
+            commands.value.length ||
+            isInitialized.value ||
+            !Array.isArray(entries)
+          )
+            return
+          const snapshot = annotateApplicationChoices(deduplicateApplications(entries))
+            .map(
+              (app) =>
+                ({
+                  ...app,
+                  applicationName: app.name,
+                  originalName: app.name,
+                  type: ('type' in app && app.type) || 'direct',
+                  subType: ('subType' in app && app.subType) || 'app',
+                  cmdType: 'text'
+                }) as Command
+            )
+            .filter(
+              (cmd) => cmd.type === 'direct' && cmd.subType === 'app' && !isCommandDisabled(cmd)
+            )
+          commands.value = snapshot
+          if (Array.isArray(recent)) {
+            const rows = recent.filter(isDirectAppRecord)
+            history.value = rows
+            applicationUsage.value = rows
+          }
+        })
+        .catch(() => {
+          /* full load owns errors */
+        })
       await Promise.all([
-        loadHistoryData(),
+        loadCommands(apps).then(async () => loadHistoryData(await earlyHistory)),
         loadPinnedData(),
         loadSearchPreference(),
         loadRecommendationPins(),
@@ -872,9 +912,9 @@ export const useCommandDataStore = defineStore('commandData', () => {
    * Load both home lists from a single history snapshot, without modifying stored records.
    * @returns Resolves when the history and application counters have been refreshed.
    */
-  async function loadHistoryData(): Promise<void> {
+  async function loadHistoryData(snapshot?: unknown): Promise<void> {
     try {
-      const data = await window.ztools.dbGet(HISTORY_DOC_ID)
+      const data = snapshot ?? (await window.ztools.dbGet(HISTORY_DOC_ID))
 
       // Keep former routes for usage matching, but never offer an obsolete launch target.
       applicationUsage.value = Array.isArray(data)
@@ -1326,13 +1366,18 @@ export const useCommandDataStore = defineStore('commandData', () => {
   }
 
   // 加载指令列表
-  async function loadCommands(): Promise<void> {
+  async function loadCommands(
+    initialApps?: ReturnType<typeof window.ztools.getApps>
+  ): Promise<void> {
     const requestId = ++loadCommandsRequestId
     loading.value = true
     try {
+      const localData = Promise.resolve()
+        .then(() => window.ztools.localShortcuts.getAll())
+        .catch(() => [])
       const [rawApps, plugins, disabledPlugins, enabledMainPushPlugins, commandAliases] =
         await Promise.all([
-          window.ztools.getApps(),
+          initialApps ?? window.ztools.getApps(),
           window.ztools.getAllPlugins(),
           window.ztools.getDisabledPlugins(),
           window.ztools.dbGet(ENABLED_MAIN_PUSH_PLUGINS_KEY),
@@ -1367,7 +1412,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
 
       let localShortcuts: any[] = []
       try {
-        localShortcuts = await window.ztools.localShortcuts.getAll()
+        localShortcuts = await localData
       } catch (error) {
         console.error('加载本地启动项失败:', error)
       }

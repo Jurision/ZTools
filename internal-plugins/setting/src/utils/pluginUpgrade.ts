@@ -15,14 +15,28 @@ export interface UpgradeResult {
 // 语义化版本比较：v1<v2 返回 -1，v1>v2 返回 1，相等返回 0
 export function compareVersions(v1: string, v2: string): number {
   if (!v1 || !v2) return 0
-  const parts1 = v1.split('.').map(Number)
-  const parts2 = v2.split('.').map(Number)
-  const len = Math.max(parts1.length, parts2.length)
-  for (let i = 0; i < len; i++) {
-    const n1 = Number.isNaN(parts1[i]) ? 0 : (parts1[i] ?? 0)
-    const n2 = Number.isNaN(parts2[i]) ? 0 : (parts2[i] ?? 0)
-    if (n1 < n2) return -1
-    if (n1 > n2) return 1
+  const parse = (value: string) => {
+    const m = /^v?(\d+(?:\.\d+)*)(?:-([a-zA-Z0-9.-]+))?(?:\+[a-zA-Z0-9.-]+)?$/.exec(value.trim())
+    return m && { core: m[1].split('.').map(Number), pre: m[2]?.split('.') }
+  }
+  const a = parse(v1),
+    b = parse(v2)
+  if (!a || !b) return 0
+  for (let i = 0; i < Math.max(a.core.length, b.core.length); i++) {
+    const x = a.core[i] ?? 0,
+      y = b.core[i] ?? 0
+    if (x !== y) return x < y ? -1 : 1
+  }
+  if (!a.pre || !b.pre) return a.pre ? -1 : b.pre ? 1 : 0
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const x = a.pre[i],
+      y = b.pre[i]
+    if (x === y) continue
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1
+    const xn = /^\d+$/.test(x),
+      yn = /^\d+$/.test(y)
+    if (xn !== yn) return xn ? -1 : 1
+    return (xn ? Number(x) < Number(y) : x < y) ? -1 : 1
   }
   return 0
 }

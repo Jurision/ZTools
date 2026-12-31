@@ -85,6 +85,7 @@ export interface ScreenCaptureOptions {
    * 默认 true：框选/点选完成即出图；传 false 才进入编辑态。
    */
   autoConfirm?: boolean
+  usePrimedFrame?: boolean
 }
 
 /** 区域截图结果 */
@@ -133,6 +134,7 @@ interface NativeAddon {
   registerOptimizedShortcut: (shortcut: string) => { success: boolean; error?: string }
   unregisterOptimizedShortcut: (shortcut: string) => { success: boolean; error?: string }
   getOptimizedShortcutCount: () => number
+  hideNativeWindowForScreenshot?: (hwnd: Buffer, hide: () => void) => boolean
   primeScreenshotFrame: () => boolean
   startRegionCapture: (
     callback: (result: { success: boolean; width?: number; height?: number }) => void
@@ -434,6 +436,12 @@ export class WindowMonitor {
  * 窗口管理类
  */
 export class WindowManager {
+  static hideNativeWindowForScreenshot(hwnd: Buffer, hide: () => void): boolean {
+    return (
+      platform === 'win32' &&
+      (addon as NativeAddon | null)?.hideNativeWindowForScreenshot?.(hwnd, hide) === true
+    )
+  }
   /**
    * 获取当前激活的窗口信息
    * @returns 窗口信息对象

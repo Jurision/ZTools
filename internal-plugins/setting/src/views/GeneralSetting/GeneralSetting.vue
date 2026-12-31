@@ -1217,7 +1217,7 @@ function isValidProxyUrl(url: string): boolean {
 // 获取平台信息（用于快捷键文案）
 async function getPlatformInfo(): Promise<void> {
   try {
-    const pf = await window.ztools.internal.getPlatform()
+    const pf = await bounded(window.ztools.internal.getPlatform())
     if (pf === 'darwin' || pf === 'win32' || pf === 'linux') {
       platform.value = pf
     }
@@ -1236,7 +1236,7 @@ async function getPlatformInfo(): Promise<void> {
 async function loadSettings(platformReady: Promise<void>): Promise<void> {
   try {
     // 加载数据库中的设置
-    const data = await window.ztools.internal.dbGet('settings-general')
+    const data = await bounded(window.ztools.internal.dbGet('settings-general'))
     await platformReady
     if (pageDisposed) return
 
@@ -1313,13 +1313,15 @@ async function loadSettings(platformReady: Promise<void>): Promise<void> {
     }
 
     // 获取当前实际注册的快捷键
-    const currentShortcut = await window.ztools.internal.getCurrentShortcut()
-    hotkey.value = currentShortcut || defaultHotkey.value
-
-    // 透明度由宿主启动时恢复，此处只读，避免打开页面时重新设置原生窗口图层。
-    // 获取开机启动状态
-    launchAtLogin.value = await window.ztools.internal.getLaunchAtLogin()
+    const [shortcut, login] = await Promise.allSettled([
+      bounded(window.ztools.internal.getCurrentShortcut()),
+      bounded(window.ztools.internal.getLaunchAtLogin())
+    ])
+    if (pageDisposed) return
+    if (shortcut.status === 'fulfilled') hotkey.value = shortcut.value || defaultHotkey.value
+    if (login.status === 'fulfilled') launchAtLogin.value = login.value
   } catch (error) {
+    settingsError.value = true
     console.error('加载设置失败:', error)
   }
 }
@@ -1329,6 +1331,7 @@ async function loadSettings(platformReady: Promise<void>): Promise<void> {
  * @returns 设置保存完成后结束的 Promise
  */
 async function saveSettings(): Promise<void> {
+  if (settingsError.value) return
   try {
     // 只有自定义头像才保存到数据库，默认头像不保存
     const avatarToSave = avatar.value === defaultAvatar ? undefined : avatar.value
@@ -1392,6 +1395,20 @@ async function saveSettings(): Promise<void> {
   }
 }
 
+const settingsError = ref(false)
+async function bounded<T>(value: T | Promise<T>): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      Promise.resolve(value),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('加载超时')), 3500)
+      })
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
 let pageDisposed = false
 
 /**
@@ -1401,6 +1418,8 @@ let pageDisposed = false
 async function initializeSettings(): Promise<void> {
   try {
     // 平台会影响快捷键默认值和平台专属选项，需在设置表单展示前确定。
+    settingsError.value = false
+    settingsLoaded.value = false
     await loadSettings(getPlatformInfo())
   } finally {
     settingsLoaded.value = true
@@ -1420,7 +1439,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="settingsLoaded" class="content-panel">
+  <div v-if="settingsError" class="content-panel">
+    <button @click="initializeSettings">设置读取失败，点击重试</button>
+  </div>
+  <div v-else-if="settingsLoaded" class="content-panel">
     <!-- ==================== 基础 ==================== -->
     <div class="setting-group">
       <h3 class="setting-group-title">基础</h3>
