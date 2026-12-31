@@ -32,6 +32,7 @@ import { mousePrefs, mouseKey, type MousePrefs } from '../../shared/mouseControl
 import { wheelSettings, wheelSettingsKey } from '../../shared/wheelSettings'
 import { copyPanelSelection, readPanelSelection } from './panelSelection'
 import { sendPanelHotkey } from './panelHotkey'
+import { panelLaunchPath } from './panelLaunchPath'
 import { resolvePanelIcons } from './superPanelIcons'
 import { app, BrowserWindow, ipcMain, Notification, screen, shell } from 'electron'
 import { randomUUID } from 'node:crypto'
@@ -1982,7 +1983,16 @@ export class SuperPanelManager {
 
       // direct 类型（系统应用/系统设置）直接在主进程启动，不唤出主窗口
       if (command.type === 'direct') {
-        await launchApp(command.path)
+        const route =
+          process.platform === 'win32' && (!command.subType || command.subType === 'app')
+            ? await panelLaunchPath(
+                command.path,
+                () => databaseAPI.dbGet('cached-commands'),
+                undefined,
+                (file) => shell.readShortcutLink(file)
+              )
+            : command.path
+        await launchApp(route)
         return { success: true }
       }
 

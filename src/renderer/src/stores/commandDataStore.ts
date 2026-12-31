@@ -811,7 +811,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
       const earlyHistory = Promise.resolve(window.ztools.dbGet(HISTORY_DOC_ID)).catch(
         () => undefined
       )
-      const apps = Promise.resolve(window.ztools.getApps())
+      const apps = prepareCatalog()
       // Only expose launchable canonical entries from this session. Do not persist a partial list.
       const firstRequest = loadCommandsRequestId + 1
       void Promise.all([apps, earlyHistory])
@@ -823,7 +823,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
             !Array.isArray(entries)
           )
             return
-          const snapshot = annotateApplicationChoices(deduplicateApplications(entries))
+          const snapshot = entries
             .map(
               (app) =>
                 ({
@@ -1366,9 +1366,11 @@ export const useCommandDataStore = defineStore('commandData', () => {
   }
 
   // 加载指令列表
-  async function loadCommands(
-    initialApps?: ReturnType<typeof window.ztools.getApps>
-  ): Promise<void> {
+  async function prepareCatalog() {
+    return annotateApplicationChoices(deduplicateApplications(await window.ztools.getApps()))
+  }
+
+  async function loadCommands(initialApps?: ReturnType<typeof prepareCatalog>): Promise<void> {
     const requestId = ++loadCommandsRequestId
     loading.value = true
     try {
@@ -1377,7 +1379,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
         .catch(() => [])
       const [rawApps, plugins, disabledPlugins, enabledMainPushPlugins, commandAliases] =
         await Promise.all([
-          initialApps ?? window.ztools.getApps(),
+          initialApps ?? prepareCatalog(),
           window.ztools.getAllPlugins(),
           window.ztools.getDisabledPlugins(),
           window.ztools.dbGet(ENABLED_MAIN_PUSH_PLUGINS_KEY),
@@ -1423,7 +1425,7 @@ export const useCommandDataStore = defineStore('commandData', () => {
 
       setDisabledPluginPaths(disabledPlugins)
       enabledMainPushPluginNames.value = normalizeConfigList(enabledMainPushPlugins)
-      rawAppsCache.value = annotateApplicationChoices(deduplicateApplications(rawApps))
+      rawAppsCache.value = rawApps
       const enabledPluginPaths = getEnabledPluginPaths(plugins)
       enabledPluginsCache.value = plugins.filter((plugin: any) =>
         enabledPluginPaths.has(plugin.path)

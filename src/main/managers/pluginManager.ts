@@ -1,3 +1,4 @@
+import { PluginIdleTimers } from '../core/pluginIdleTimers'
 import { BrowserWindow, session, shell, WebContents, WebContentsView } from 'electron'
 import fsSync from 'fs'
 import path from 'path'
@@ -408,7 +409,7 @@ export class PluginManager {
   private mainWindow: BrowserWindow | null = null
   private pluginView: WebContentsView | null = null
   private currentPluginPath: string | null = null
-  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly idleTimers = new PluginIdleTimers()
   private pluginViews: Array<PluginViewInfo> = []
   private activeLaunch: PluginLaunchRequest | null = null
   private nextLaunchId = 0
@@ -571,8 +572,7 @@ export class PluginManager {
     launchMode?: PluginMainWindowLaunchState['mode']
   ): Promise<void> {
     if (!this.mainWindow) return
-    clearTimeout(this.idleTimers.get(pluginPath))
-    this.idleTimers.delete(pluginPath)
+    this.idleTimers.cancel(pluginPath)
     const payload = structuredClone(enterParam ?? api.getLaunchParam(pluginPath))
     const mode = launchMode ?? this.getMainWindowLaunchState(pluginPath, featureCode, payload).mode
 
@@ -772,6 +772,7 @@ export class PluginManager {
       // 只释放崩溃实例，后台旧实例退出不能向当前其它插件发送退出通知。
       const index = this.pluginViews.findIndex((v) => v.view === view)
       if (index !== -1) {
+        this.idleTimers.cancel(pluginPath)
         this.pluginViews.splice(index, 1)
         this.pluginLastEnterState.delete(pluginPath)
         console.log('[Plugin] 已从缓存中移除崩溃的插件:', pluginPath)
@@ -871,11 +872,8 @@ export class PluginManager {
         }
         const cached = this.pluginViews.find((p) => p.path === pluginPath)
         if (!cached || cached.backgroundRunning) return
-        clearTimeout(this.idleTimers.get(pluginPath))
-        this.idleTimers.set(
-          pluginPath,
-          setTimeout(() => {
-            this.idleTimers.delete(pluginPath)
+        this.idleTimers.schedule(pluginPath, delay * 1000, () => {
+          try {
             // 计时期间可能已重开、切到独立窗口或改变设置。
             if (
               !this.pluginViews.includes(cached) ||
@@ -893,8 +891,10 @@ export class PluginManager {
               api.dbGet('settings-general')?.pluginGraceSeconds === delay
             )
               this.killPlugin(pluginPath)
-          }, delay * 1000)
-        )
+          } catch {
+            /* Keep the plugin alive when the preferences database is closing. */
+          }
+        })
       }
     } catch (error) {
       console.log('[Plugin] 读取 outKillPlugin 配置失败:', error)
@@ -1132,7 +1132,10 @@ export class PluginManager {
       console.log('[Plugin] 插件已在运行中，跳过预加载:', pluginPath)
       return
     }
-    if (existing) this.pluginViews.splice(this.pluginViews.indexOf(existing), 1)
+    if (existing) {
+      this.idleTimers.cancel(pluginPath)
+      this.pluginViews.splice(this.pluginViews.indexOf(existing), 1)
+    }
 
     try {
       console.log('[Plugin] 开始后台预加载插件:', { pluginPath })
@@ -1254,6 +1257,7 @@ export class PluginManager {
    */
   public killPlugin(pluginPath: string): boolean {
     try {
+      this.idleTimers.cancel(pluginPath)
       console.log('[Plugin] killPlugin 开始:', { pluginPath })
       const wasPreparing = this.preloadTasks.delete(pluginPath)
       if (this.activeLaunch?.pluginPath === pluginPath) this.activeLaunch = null
@@ -1337,6 +1341,7 @@ export class PluginManager {
    * @returns 无返回值
    */
   public killAllPlugins(): void {
+    this.idleTimers.clear()
     this.activeLaunch = null
     this.preloadTasks.clear()
     console.log('[Plugin] killAllPlugins 开始:', { total: this.pluginViews.length })
@@ -2190,6 +2195,7 @@ export class PluginManager {
       // 从缓存中移除
       const index = this.pluginViews.findIndex((v) => v.path === this.currentPluginPath)
       if (index !== -1) {
+        this.idleTimers.cancel(this.pluginViews[index].path)
         this.pluginViews.splice(index, 1)
       }
 
